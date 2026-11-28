@@ -12,7 +12,7 @@ import { AccessTab } from "./access.jsx";
 import { PortfoliosTab } from "./portfolios.jsx";
 import { AdoptionTab } from "./adoption.jsx";
 import { ScoringTab } from "./scoring.jsx";
-import { LensAdmin } from "./lens.jsx";
+import { LensAdmin, LensMark } from "./lens.jsx";
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 let onUnauthorized = () => {};
@@ -1074,7 +1074,7 @@ function AdminArea(props) {
     <div>
       <div style={{ padding: "12px 22px 0" }}>
         <div role="group" aria-label="Which application" style={{ display: "inline-flex", gap: 2, padding: 3, borderRadius: 999, background: "var(--s2)", border: "1px solid var(--b1)" }}>
-          {seg("hyperplane", "🛰 Hyperplane admin")}{seg("lens", "🔭 Lens admin")}
+          {seg("hyperplane", "🛰 Hyperplane admin")}{seg("lens", <><LensMark size={18}/>Lens admin</>)}
         </div>
       </div>
       {area === "lens" ? <LensAdmin api={api} notify={props.notify}/> : <HyperplaneAdmin {...props}/>}

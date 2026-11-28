@@ -1,4 +1,4 @@
-// Admin → 🔭 Lens admin (owner 2026-11-21: "the Admin tab split into 2: Hyperplane admin and Lens admin"). Hyperplane LENS is a separate
+// Admin → Lens admin (owner 2026-11-21: "the Admin tab split into 2: Hyperplane admin and Lens admin"). Hyperplane LENS is a separate
 // application (folder lens/, its own database and sign-in); this tab shows its data, asked from Lens's server by /api/admin/lens/* (main.py).
 //   People    everyone who asked for Lens access: Approve / Block (requests waiting come first)
 //   Sign-ins  every Lens sign-in attempt: who, when, result, device, address — filter by result, or one person's from People
@@ -10,7 +10,7 @@ import { fmtDay } from "./access/shared.jsx";
 import { FyersLab } from "./fyerslab.jsx";
 
 const CSS = `
-.ln-adm{padding:18px 22px 40px;display:flex;flex-direction:column;gap:14px}
+.ln-adm{padding:14px 18px 40px;display:flex;flex-direction:column;gap:12px}
 .ln-adm h2{margin:0;font-size:20px;color:var(--t1)}.ln-adm .sub{font-size:12.5px;color:var(--t2);margin-top:3px}
 .ln-k{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
 .ln-k>div{background:var(--s1);border:1px solid var(--b1);border-radius:12px;padding:12px 14px}
@@ -38,6 +38,12 @@ const CSS = `
 .ln-empty{padding:30px;text-align:center;color:var(--t2)}
 .ln-down{padding:18px;border:1px solid var(--b1);border-radius:12px;background:var(--s1);color:var(--t2);font-size:13px}
 @media (max-width:1100px){.ln-k{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.ln-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.ln-top h2{font-size:18px;white-space:nowrap}
+.ln-badge{font-style:normal;margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--mixed);color:#fff;font-size:11px;display:inline-grid;place-items:center}
+.ln-corner{margin-left:auto;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--b1);background:var(--s1);border-radius:999px;padding:5px 12px;font:600 12px inherit;color:var(--t1);cursor:pointer;white-space:nowrap}
+.ln-corner i{width:8px;height:8px;border-radius:50%;background:var(--short)}.ln-corner i.on{background:var(--long)}
+.ln-corner span{color:var(--t2);font-weight:500;padding-left:8px;border-left:1px solid var(--b1)}.ln-corner span.run{color:var(--acc);font-weight:700}
+.ln-corner:hover{border-color:var(--acc)}
 `;
 const fmtDT = s => s ? new Date(s).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const LABEL = { pending: "Waiting", approved: "Approved", blocked: "Blocked" };
@@ -111,27 +117,50 @@ function SignIns({ api, notify, who, onClear }) {
   </>);
 }
 
+// the Lens mark (owner 2026-11-25: "change the Lens icon everywhere") — the same drawing as Lens's own logo and tab icon
+// (lens/frontend/src/ui.jsx Logo, lens/frontend/public/favicon.svg): a small neural network rising over a bar chart
+export function LensMark({ size = 18 }) {
+  const id = "lnm" + size;
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="Hyperplane LENS" style={{ flexShrink: 0, display: "inline-block", verticalAlign: "middle" }}>
+      <defs><linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#132447"/><stop offset="1" stopColor="#070d1a"/></linearGradient>
+        <linearGradient id={`${id}l`} x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#7c7ff0"/><stop offset="1" stopColor="#22d3ee"/></linearGradient></defs>
+      <rect x="1" y="1" width="62" height="62" rx="15" fill={`url(#${id}b)`}/>
+      <g fill="#34507f"><rect x="15" y="40" width="7" height="14" rx="2"/><rect x="28.5" y="31" width="7" height="23" rx="2"/><rect x="42" y="22" width="7" height="32" rx="2"/></g>
+      <path d="M13 30L32 26M32 26L51 13M13 30L32 44" stroke="#5c7bd6" strokeWidth="2.6" strokeLinecap="round" opacity=".75"/>
+      <path d="M13 46L32 38L51 13" fill="none" stroke={`url(#${id}l)`} strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round"/>
+      <g stroke="#070d1a" strokeWidth="2"><circle cx="13" cy="30" r="5" fill="#7c7ff0"/><circle cx="13" cy="46" r="5.4" fill="#7c7ff0"/>
+        <circle cx="32" cy="26" r="5" fill="#3fa9e8"/><circle cx="32" cy="38" r="5.4" fill="#3fa9e8"/><circle cx="51" cy="13" r="6.4" fill="#22d3ee"/></g>
+      <circle cx="51" cy="13" r="2.4" fill="#e6f6ff"/>
+    </svg>
+  );
+}
+
 export function LensAdmin({ api, notify }) {
-  const [sum, setSum] = useState(null), [down, setDown] = useState(""), [tab, setTab] = useState("people"), [who, setWho] = useState(null);
+  const [sum, setSum] = useState(null), [down, setDown] = useState(""), [tab, setTab] = useState("data"), [who, setWho] = useState(null), [fst, setFst] = useState(null);
   const loadSum = () => api("/api/admin/lens/summary").then(s => { setSum(s); setDown(""); }).catch(e => setDown(e.message));
   useEffect(() => { loadSum(); }, []);
+  const fs = fst && fst.settings, stored = fst ? fst.manifest.reduce((a, r) => a + (["done", "no_data"].includes(r.status) ? +r.bytes : 0), 0) : 0;
+  const run = fst && fst.jobs.find(j => ["queued", "running"].includes(j.status) && ["bulk", "update", "nightly", "delete"].includes(j.kind));
+  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers & limits"], ["people", "People"], ["logins", "Sign-ins"]];
   return (
     <div className="ln-adm" id="adm-lens">
       <style>{CSS}</style>
-      <div><h2>🔭 Lens admin</h2><div className="sub">Hyperplane LENS, the back-testing lab: a separate application with its own sign-in and data. Approve who can use it and see every sign-in.</div></div>
+      {/* one row (owner 2026-11-24): the title, the tabs, and the status in the corner — no intro, no tiles */}
+      <div className="ln-top">
+        <h2 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><LensMark size={24}/>Lens admin</h2>
+        {!down && <div className="ln-chips" role="tablist">{tabs.map(([k, l]) =>
+          <button key={k} type="button" role="tab" aria-selected={tab === k} id={`ln-tab-${k}`} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}
+            {k === "people" && sum && sum.pending > 0 && <em className="ln-badge" title="waiting for approval">{sum.pending}</em>}</button>)}</div>}
+        {fs && <button type="button" className="ln-corner" id="ln-corner" title="Fyers & limits" onClick={() => setTab("fyers")}>
+          <i className={fs.connected ? "on" : "off"}/>{fs.connected ? `Fyers · ${fs.profile || "connected"}` : fs.token_bad ? "Fyers sign-in expired" : "Fyers not connected"}
+          <span>{fs.plan === "prime" ? "Prime" : "Standard"}</span><span>{fs.consent.on ? `consent ${fs.consent.on}` : "no consent"}</span>
+          <span>{(stored / 1e9).toFixed(2)} GB</span>{run && <span className="run">{run.kind === "nightly" ? "evening update" : "loading"} …</span>}</button>}
+      </div>
       {down ? <div className="ln-down" id="ln-down">{down}</div> : <>
-        <div className="ln-k" id="ln-kpis">
-          <div className={sum && sum.pending ? "warn" : ""}><span>Waiting for approval</span><b>{sum ? sum.pending : "…"}</b></div>
-          <div><span>Approved</span><b>{sum ? sum.approved : "…"}</b></div>
-          <div><span>Blocked</span><b>{sum ? sum.blocked : "…"}</b></div>
-          <div><span>Sign-ins today</span><b>{sum ? sum.signins_today : "…"}</b></div>
-          <div><span>Active this week</span><b>{sum ? sum.active_week : "…"}</b></div>
-        </div>
-        <div className="ln-chips" role="tablist">{[["people", "👥 People"], ["logins", "🔑 Sign-ins"], ["fyers", "📊 Fyers Data Lab"]].map(([k, l]) =>
-          <button key={k} type="button" role="tab" aria-selected={tab === k} id={`ln-tab-${k}`} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
         {tab === "people" && <People api={api} notify={notify} onChanged={loadSum} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
         {tab === "logins" && <SignIns api={api} notify={notify} who={who} onClear={() => setWho(null)}/>}
-        {tab === "fyers" && <FyersLab api={api} notify={notify}/>}
+        <FyersLab api={api} notify={notify} view={["data", "update", "blocks", "fyers"].includes(tab) ? tab : "none"} onStatus={setFst}/>
       </>}
     </div>);
 }
