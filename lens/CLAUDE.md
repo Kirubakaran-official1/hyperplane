@@ -2620,3 +2620,19 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   and a pair's other scripts, and fills only the minutes the stream never made (the decision and the finished bars). Checked on 11 Dec: an
   empty hub got 721 Crude future minutes; 96.6 % of closes equal the laptop's own stream, the rest a tick or two (these are the candles the
   backtest's day files are built from). Option chains are not filled. `catchup_unit.py`.
+- **Copy settings / Import** (owner 2026-12-11: "a copy-JSON button and an Import in the builder — copy the whole quant and paste it into any
+  Lens account", e.g. laptop → server): `ui.quantText(name, strategy)` = `{"lens_quant": 1, "name", "strategy"}`; `ui.readQuantText` (a bare
+  strategy also accepted; plain refusals); `ui.copyText` (clipboard, else a hidden text box). Result page `#r-copyjson`; builder `#b-copyjson`
+  and `#b-import` → a centred pop-up `#b-import-pop` (textarea) → fills the builder (an instrument this Lens has no data for is refused in
+  words); nothing runs until Run backtest, which makes a new quant with its own id. Test `quant_io_ui.py` (8: the imported quant = the
+  original — index, indicators, cases, options, dates).
+- **The slicer — one engine for every filter panel** (`frontend/src/slicer.jsx`, owner 2026-12-11 with a sample: "keep this slicer as the
+  common engine; anywhere in Lens it uses the same code"): `useSlicers(rows, defs, storeKey)` + `<SlicerBar sl id/>` (+ `Slicer` alone). A def =
+  `{key, title, get: row → value, label?, order?}`. Each slicer: select-all / clear box, title, search, clear-filter icon (accent while it
+  filters), ⋮ menu (default order, A → Z, Z → A, most first, select all shown, clear), a scrolling multi-select list with ✓ and counts. Slicers
+  filter each other (a value's count = rows with the OTHER slicers applied; zero-count values stay, dimmed); nothing chosen = no filter; the
+  choice is remembered per page (localStorage `lens_slicers_<key>`). Styles `SLICER_CSS` (main.jsx). Colour = the accent, not the sample's red
+  (red reads as a loss here).
+- **Live page slicers** (`deploy.jsx` `LIVE_SLICERS`): Market (NSE / MCX), Broker (Paper / Shoonya / Flattrade), Client, Mode (Live / Shadow /
+  Paper), Status, Instrument, Quant — the tiles and the table follow them. `/api/live/deployments` rows now carry idx, market, broker, client,
+  acc_label, shadow, kind; the "Trades on" column names the broker and client (+ market · instrument). Test `slicer_ui.py` (13 + console).

@@ -197,3 +197,21 @@ export function QuantName({ id, name, onSaved, onOpen, className = "", big, link
       <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button></span>;
 }
+
+
+// owner 2026-12-11 ("copy the whole quant as JSON in the local Lens and import it into any Lens account — the server"): the quant as text
+export const quantText = (name, strategy) => JSON.stringify({ lens_quant: 1, name, strategy }, null, 1);
+export function readQuantText(t) {                // → {name, strategy} or throws a plain message
+  let j;
+  try { j = JSON.parse(String(t || "").trim()); } catch (e) { throw new Error("That is not a copied quant — paste the whole text from Copy settings"); }
+  const st = j && j.strategy ? j.strategy : j;
+  if (!st || typeof st !== "object" || !Array.isArray(st.cases) || !Array.isArray(st.indicators) || !st.index)
+    throw new Error("That is not a copied quant — it has no instrument, indicators or cases");
+  return { name: String((j && j.name) || st.name || "Imported quant").slice(0, 80), strategy: st };
+}
+export async function copyText(t) {               // the clipboard, or a hidden text box where the clipboard is not allowed
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) {
+    const a = document.createElement("textarea"); a.value = t; a.style.position = "fixed"; a.style.opacity = "0"; document.body.appendChild(a); a.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (x) { ok = false; } a.remove(); return ok;
+  }
+}

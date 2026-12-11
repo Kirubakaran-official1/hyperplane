@@ -5,7 +5,7 @@
 // quants. Every number is worked out again in the browser from the trades (stats.js), so those two switches change everything at once.
 // /quants/:id shows the quant's result; /runs/:id one run.
 import React, { useEffect, useMemo, useState } from "react";
-import { api, fmtDT, inr, Info, QuantName, StatusChip } from "./ui.jsx";
+import { api, copyText, fmtDT, inr, Info, QuantName, quantText, StatusChip } from "./ui.jsx";
 import { go, markNav } from "./app.jsx";
 import { DrawdownChart, EquityChart, fmtDay, MonthlyPnl, SplitRow, TradeChart } from "./charts.jsx";
 import { legsOf, summarize, view, withSlippage } from "./stats.js";
@@ -180,7 +180,7 @@ export function Report({ trades: raw, runDays, strategy, rid, name, top, extraNo
 }
 
 export function Result({ quant, run, me }) {
-  const [dep, setDep] = useState(false), [q, setQ] = useState(null), [r, setR] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [det, setDet] = useState(false), [qmg, setQmg] = useState(false);
+  const [dep, setDep] = useState(false), [q, setQ] = useState(null), [r, setR] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [det, setDet] = useState(false), [qmg, setQmg] = useState(false), [copied, setCopied] = useState("");
   const load = async () => {
     try {
       let rid = run, qq = null;
@@ -210,6 +210,8 @@ export function Result({ quant, run, me }) {
           <button type="button" className="ghost sm" id="r-details" onClick={() => setDet(true)}>View details</button>
           <button type="button" className="ghost sm" id="r-qm" title="The quant as numbered steps to build it in Quantman — Math split one sign at a time, every step with Copy"
             onClick={() => setQmg(true)}>Build in Quantman</button>
+          <button type="button" className="ghost sm" id="r-copyjson" title="The whole quant as text — paste it with Import in the builder of any Lens (e.g. the server's)"
+            onClick={async () => { const ok = await copyText(quantText(q.name, q.strategy)); setCopied(ok ? "Copied — open Create quant → Import in the other Lens and paste" : "Copy did not work in this browser"); setTimeout(() => setCopied(""), 3500); }}>{copied ? "Copied ✓" : "Copy settings"}</button>
           <button type="button" className="primary sm" id="r-copy" onClick={() => go(`/quants/new?from=${qid}`)}>Copy and edit</button>
           {me && me.live_on && r && r.status === "done" && <button type="button" className="ghost sm" id="r-deploy" title="Run this quant on the live market — Paper, or later a broker account" onClick={() => setDep(true)}>Deploy</button>}</>}</div>
       {dep && <DeployDialog quant={qid} name={q.name} positional={!!(st.options || {}).positional} onClose={() => setDep(false)}/>}

@@ -2,6 +2,7 @@
 // conditions coloured, matched or not, not a list of indicator values"). DeployDialog = the result page's pop-up (Paper or a broker account,
 // lot multiplier, Qubit-style order settings); Deployments = the Live list; RunPage = one deployment today: P&L, the checklist (each Entry /
 // Exit term green = true now, red = false), open positions, today's trades and the log. Paper fills at the backtest's own prices.
+import { SlicerBar, useSlicers } from "./slicer.jsx";
 import React, { useEffect, useState } from "react";
 import { api, inr, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
@@ -99,6 +100,18 @@ export function LivePage({ id, tab }) {
   </div>);
 }
 
+// the Live page's slicers (owner 2026-12-11: "filter the live by NSE / MCX, the client, the broker — search, multi-select")
+const STATUS_ORDER = ["running", "paused", "stopping", "error", "stopped"];
+const LIVE_SLICERS = [
+  { key: "market", title: "Market", get: r => r.market, order: ["NSE", "MCX"] },
+  { key: "broker", title: "Broker", get: r => r.broker, order: ["Paper", "Shoonya", "Flattrade"] },
+  { key: "client", title: "Client", get: r => r.client, order: ["Paper"] },
+  { key: "mode", title: "Mode", get: r => r.kind, order: ["Live", "Shadow", "Paper"] },
+  { key: "status", title: "Status", get: r => r.status, order: STATUS_ORDER, label: v => v.charAt(0).toUpperCase() + v.slice(1) },
+  { key: "idx", title: "Instrument", get: r => r.idx },
+  { key: "quant", title: "Quant", get: r => r.quant_id ? `Q${r.quant_id} · ${r.name}` : r.name },
+];
+
 function Deployments() {
   const [d, setD] = useState(null), [err, setErr] = useState("");
   useEffect(() => {
@@ -106,12 +119,15 @@ function Deployments() {
     const load = () => api("/api/live/deployments").then(x => { if (!off) { setD(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
     load(); const t = setInterval(load, 5000); return () => { off = true; clearInterval(t); };
   }, []);
+  const all = d ? d.deployments || [] : null;
+  const sl = useSlicers(all, LIVE_SLICERS, "live");                 // the shared slicer engine (slicer.jsx) — tiles and table follow it
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
-  const rows = d.deployments || [];
+  const rows = sl.rows;
   const on = rows.filter(r => ["running", "paused", "stopping"].includes(r.status));
   const day = on.reduce((a, r) => a + (r.pnl || 0), 0);
   return (<>
     {err && <div className="err-box" role="alert">{err}</div>}
+    {all.length > 0 && <SlicerBar sl={sl} id="lv-slicers"/>}
     <div className="tiles" id="dp-tiles">
       <div className="tile"><span>Today's P&L</span><b className={day >= 0 ? "up" : "down"}>{inr(Math.round(day * 100) / 100)}</b><small>all running deployments</small></div>
       <div className="tile"><span>Running</span><b>{on.length}</b><small>of {d.max} at most</small></div>
@@ -121,14 +137,15 @@ function Deployments() {
       <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
       <tbody>{rows.map(r => <tr key={r.id} data-dep={r.id} className="dp-row" onClick={() => go(`/live/${r.id}`)}>
         <td><b>{r.name}</b><small className="muted"> · Q{r.quant_id}</small></td>
-        <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip">Account {r.account_id}</span>}</td>
+        <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip" title={r.acc_label || ""}>{r.shadow ? "Shadow · " : ""}{r.broker || "Account"} {r.client || r.account_id}</span>}
+          <small className="muted"> · {r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
         <td><Chip st={r.status}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
         <td className="num">{r.lot_mult}</td>
         <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.today ? inr(r.pnl) : "—"}</td>
         <td className="num">{r.today ? r.count : 0}{r.open ? <small> · {r.open} open</small> : null}</td>
         <td>{r.today && r.time ? `${r.time}` : "—"}</td>
         <td><button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></td></tr>)}
-        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">Nothing deployed yet — open a quant's result and press Deploy.</td></tr>}</tbody></table></div></div>
+        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? "Nothing matches the filters — clear them above." : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
   </>);
 }
 

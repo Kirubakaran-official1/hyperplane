@@ -412,9 +412,19 @@ def _dep_out(r, full=False):
 def deployments(u=Depends(current)):
     _live_user(u)
     with pool.connection() as c:
-        rows = c.execute(f"SELECT {DEP_COLS} FROM live_deployments WHERE user_id = %s ORDER BY (status IN ('stopped', 'error')), id DESC LIMIT 200",
-                         (u["id"],)).fetchall()
-    return {"deployments": [_dep_out(r) for r in rows], "max": MAX_DEPLOY}
+        rows = c.execute(f"SELECT {', '.join('d.' + x.strip() for x in DEP_COLS.split(','))}, d.strategy->>'index' AS idx, a.broker, a.client_id, a.label AS acc_label "
+                         "FROM live_deployments d LEFT JOIN live_accounts a ON a.id = d.account_id WHERE d.user_id = %s "
+                         "ORDER BY (d.status IN ('stopped', 'error')), d.id DESC LIMIT 200", (u["id"],)).fetchall()
+    from . import session as _ses
+    out = []
+    for r in rows:                                                # the Live page's slicers (2026-12-11): market, instrument, broker, client, mode
+        o = _dep_out(r)
+        shadow = bool((r.get("settings") or {}).get("shadow"))
+        o.update(idx=r["idx"], market="MCX" if r["idx"] and _ses.of(r["idx"])["kind"] == "mcx" else "NSE",
+                 broker=(r["broker"] or "").title() if r["mode"] == "live" else "Paper", client=r["client_id"] if r["mode"] == "live" else "Paper",
+                 acc_label=r["acc_label"], shadow=shadow, kind="Shadow" if r["mode"] == "live" and shadow else r["mode"].title())
+        out.append(o)
+    return {"deployments": out, "max": MAX_DEPLOY}
 
 
 @app.get("/api/live/deployments/{did}")

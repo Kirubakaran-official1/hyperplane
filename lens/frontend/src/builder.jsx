@@ -5,7 +5,7 @@
 // Owner 2026-11-22: the expiry choices, the ITM / OTM steps and the dates come from the stored data only; an indicator can run on an
 // option contract itself (the day's contract, chosen at 09:15), and a leg can trade exactly that contract.
 import React, { useContext, useEffect, useState } from "react";
-import { api, Pick } from "./ui.jsx";
+import { api, copyText, Pick, quantText, readQuantText } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { TemplateCard, SuggestPop, addBlock } from "./tpl.jsx";
 
@@ -600,7 +600,7 @@ function TargetPair({ v, onChange, units, id }) {
 export function Builder({ from, market }) {
   const [info, setInfo] = useState(null), [fs, setFs] = useState([]), [s, setS] = useState(null), [name, setName] = useState(""), [folder, setFolder] = useState("");
   const [sg, setSg] = useState(null), [period, setPeriod] = useState(from ? null : 1), [tplMode, setTplMode] = useState("manual");
-  const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null);
+  const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null), [imp, setImp] = useState(null);
   useEffect(() => {
     Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null]).then(([i, f, q]) => {
       setInfo(i); setFs(f);
@@ -667,8 +667,35 @@ export function Builder({ from, market }) {
     setName(`${t.index} ${kw} · ${sw} template`.slice(0, 80));
     setTimeout(() => { const el = document.getElementById("b-indicators"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 50);
   };
+  const doImport = () => {                        // owner 2026-12-11: a quant copied from any Lens (Copy settings) → this builder, to run here
+    try {
+      const { name: n, strategy: t } = readQuantText(imp.text);
+      if (!info.data[t.index]) throw new Error(`This Lens has no ${t.index} data yet — load it first (Hyperplane ⚙ Admin → Lens admin → Data console)`);
+      setPeriod(null); setS(fit(t, info.data[t.index], cat)); setCi(0); setName(n);
+      setImp(null); setToast({ k: Date.now(), text: `Imported “${n}” — check it, then Run backtest` });
+    } catch (e) { setImp({ ...imp, err: e.message }); }
+  };
+  const copyNow = async () => {
+    const tidy = t => t && Object.fromEntries(Object.entries(t).filter(([, v]) => v && v.value !== "" && v.value != null));
+    const strat = { ...s, name, cases: s.cases.map(c => c.targets ? { ...c, targets: tidy(c.targets) } : c) };
+    const ok = await copyText(quantText(name, strat));
+    setToast({ k: Date.now(), text: ok ? "Copied — in the other Lens: Create quant → Import, paste" : "Copy did not work in this browser" });
+  };
   return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className="bld" id="builder">
     <div className="card c-pad">
+      <div className="row b-io"><span className="muted small">Move a quant between Lens accounts (laptop ↔ server):</span>
+        <button type="button" className="ghost sm" id="b-copyjson" onClick={copyNow}>Copy settings</button>
+        <button type="button" className="ghost sm" id="b-import" onClick={() => setImp({ text: "", err: "" })}>Import</button></div>
+      {imp && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setImp(null)}><div className="modal" id="b-import-pop" role="dialog" aria-modal="true">
+        <div className="modal-h"><h3>Import a quant</h3></div>
+        <div className="modal-b"><p className="muted small">Paste the text from <b>Copy settings</b> (a quant's result page or this builder, in any Lens). It fills this builder;
+          nothing runs until you press Run backtest, and it becomes a new quant here with its own id.</p>
+          <textarea id="b-import-text" value={imp.text} onChange={e => setImp({ text: e.target.value, err: "" })} rows={10} spellCheck={false} autoFocus
+            placeholder='{"lens_quant": 1, "name": …, "strategy": {…}}' style={{ width: "100%", fontFamily: "ui-monospace, monospace", fontSize: 12 }}/>
+          {imp.err && <div className="err-box" id="b-import-err">{imp.err}</div>}</div>
+        <div className="modal-f"><button type="button" onClick={() => setImp(null)}>Cancel</button>
+          <button type="button" className="primary" id="b-import-ok" disabled={!imp.text.trim()} onClick={doImport}>Import</button></div>
+      </div></div>}
       <div className="g2">
         <label className="fld">Quant name<input id="b-name" value={name} onChange={e => setName(e.target.value)} maxLength={80}/></label>
         <label className="fld">Folder<select id="b-folder" value={folder} onChange={async e => {
