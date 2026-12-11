@@ -22,7 +22,10 @@ import urllib.request
 
 from .base import Broker, Network, OrderState, RateLimited, Rejected, SessionExpired, norm_status
 
-BASES = {"shoonya": {"classic": "https://api.shoonya.com/NorenWClientTP/", "api": "https://api.shoonya.com/NorenWClientAPI/"},
+# 2026-12-11 evening, probed from the laptop: NorenWClientTP answers 502 Bad Gateway (gone); NorenWClientAPI answers QuickAuth the Noren way
+# ({"stat":"Not_Ok","emsg":"Invalid Input : uid or pwd or factor2 …"}) — so "classic" (every saved account's default) now points there too
+BASES = {"shoonya": {"classic": "https://api.shoonya.com/NorenWClientAPI/", "api": "https://api.shoonya.com/NorenWClientAPI/",
+                     "old": "https://api.shoonya.com/NorenWClientTP/"},
          "flattrade": {"classic": "https://piconnect.flattrade.in/PiConnectTP/"}}
 UA = "Lens/1.0"
 

@@ -75,8 +75,18 @@ class Exec:
             return None, f"{und} {ref} is not in today's instrument map for {self.acc['broker'].title()}"
         if not r["ok"]:
             return None, f"{und} {ref}: the brokers' lists disagree ({r['note']}) — not traded"
+        # 2026-12-11 (owner: "the execution engine must work properly on all the segments"): Lens counts in its own lot (lot_sizes: one per
+        # script — NFO / BFO the exchange lot, MCX rupees a point = Fyers' qtyMultiplier); the broker counts in the CONTRACT's lot (NFO / BFO:
+        # the contract's own, which differs between expiries after a lot revision — SENSEX 20 / 25; MCX: Shoonya / Flattrade units — GOLD 1,
+        # GOLDM 100). The order = the number of lots × the contract's broker lot, never Lens's quantity as it is (GOLD 1 lot would have been 100)
+        blot = int(r["noren_lot"] or 0) if r["exch"] == "MCX" else int(r["lot"] or 0)
+        with self.pool.connection() as c:
+            e = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (und,)).fetchone()
+        if not e or not e["lot"] or not blot:
+            return None, f"{und}: the lot size at Lens or at {self.acc['broker'].title()} is not known — not traded"
+        mult = blot / int(e["lot"])
         return Contract(exch=r["exch"], tsym=r[self.col], lot=int(r["noren_lot"] or r["lot"]) if r["exch"] == "MCX" else int(r["lot"]),
-                        tick=float(r["tick"] or 0.05), freeze=r.get("freeze_qty"), inst=self.d.leg_inst(ref, script), label=str(ref)), None
+                        tick=float(r["tick"] or 0.05), freeze=r.get("freeze_qty"), inst=self.d.leg_inst(ref, script), label=str(ref), mult=mult), None
 
     def leg(self, tno, k):
         run = getattr(self.d, "last_run", None)
@@ -223,12 +233,16 @@ class Exec:
             if c is None:
                 self.alert(f"Trade {tno} leg {k + 1}: {why}")
                 n = 0
+            elif abs(float(qty) * c.mult - round(float(qty) * c.mult)) > 1e-6 or round(float(qty) * c.mult) % max(1, c.lot):
+                self.alert(f"Trade {tno} leg {k + 1}: {qty} at Lens is not whole lots of {c.tsym} at the broker (lot {c.lot}) — not sent")
+                n = 0
             else:
                 key = self.key(tno, k)
-                n, avg, why2 = await self.desk.enter(key, c, "B" if action == "buy" else "S", int(qty), self.s, self.product)
+                bq = int(round(float(qty) * c.mult))                 # the broker's quantity (NSE: the same number)
+                n, avg, why2 = await self.desk.enter(key, c, "B" if action == "buy" else "S", bq, self.s, self.product)
                 if n:
                     self.real[(tno, k)] = {"qty": n, "avg": avg, "key": key, "state": "open", "side": action}
-                    if n < int(qty):
+                    if n < bq:
                         self.alert(f"Trade {tno} leg {k + 1}: {why2} — Lens holds the {n} that filled")
                     if self.s.get("sl_at_broker", True) and L is not None:
                         sl, tp = self.levels(L, avg)

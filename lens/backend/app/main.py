@@ -1604,11 +1604,28 @@ def broker_connect(aid: int, u=Depends(current)):
 
 
 @app.get("/api/brokers/flattrade/callback")
-def flattrade_callback(code: str = Query("", max_length=200), client: str = Query("", max_length=40), u=Depends(current)):
+def flattrade_callback(request: Request, code: str = Query("", max_length=200), client: str = Query("", max_length=40),
+                       same: int = Query(0, ge=0, le=1)):
     """Flattrade's Redirect URL (owner 2026-12-11): https://<Lens>/api/brokers/flattrade/callback?code=…&client=… — the signed-in person's
-    Flattrade account with that client id gets the day's token; then back to the Brokers page"""
-    from fastapi.responses import RedirectResponse
+    Flattrade account with that client id gets the day's token; then back to the Brokers page.
+    The Lens cookie is SameSite=Strict, so the browser leaves it off the redirect coming from Flattrade's site ("Please sign in", 11 Dec):
+    the first answer is a tiny Lens page that opens the same address again from Lens itself (same=1) — that request carries the cookie.
+    (A meta refresh: the page's CSP allows no inline script.) The sign-in rule stays strict."""
+    from fastapi.responses import HTMLResponse, RedirectResponse
+    from html import escape
+    from urllib.parse import urlencode
     from .live.brokers.base import BrokerError
+    try:
+        u = current(request)
+    except HTTPException:
+        if same:
+            return HTMLResponse("<!doctype html><meta charset=utf-8><title>Lens</title><p style='font:15px system-ui;margin:40px'>Lens is not "
+                                "signed in in this browser. Open Lens from Hyperplane (⚙ Admin → Lens admin → Open Lens), then press Connect "
+                                "on Brokers → Flattrade again.</p>", 401)
+        again = "/api/brokers/flattrade/callback?" + urlencode({"code": code, "client": client, "same": 1})
+        return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url={escape(again)}\"><title>Lens</title>"
+                            f"<p style='font:15px system-ui;margin:40px'>Finishing the Flattrade sign-in … <a href=\"{escape(again)}\">continue</a></p>",
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     if not code:
         return RedirectResponse("/brokers?flattrade=no-code", 303)
     with pool.connection() as c:

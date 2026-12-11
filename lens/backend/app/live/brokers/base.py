@@ -34,6 +34,7 @@ class Contract:
     freeze: int | None = None # the most one order may carry (larger ones are sliced)
     inst: int | None = None   # the hub's instrument number (its live price)
     label: str = ""
+    mult: float = 1.0         # broker quantity per engine quantity (MCX: the broker's lot ÷ Lens's lot — GOLD 1 ÷ 100, GOLDM 100 ÷ 10)
 
 
 @dataclass

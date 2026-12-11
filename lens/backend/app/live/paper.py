@@ -432,6 +432,13 @@ class Deployment:
             last = self.hub.bars.last(2)[self.spot_i]
         return last[2] > 0 and time.time() - last[2] / 1000 < 120
 
+    def ever_priced(self):
+        """has this deployment's price line had any tick today? (none = the market is closed today — not a feed failure)"""
+        if self.spot_i is None:
+            return True
+        with self.hub.lock:
+            return self.hub.bars.last(2)[self.spot_i][2] > 0
+
     def step(self, t, hold=None, stop=False):
         """minute t of today (its close known now): the watcher's events so far, the engine on the day, the decisions due at t + 1, the
         checklist with each side's value, the legs armed again. hold = paused at that minute: trades entered after it are not taken (an open
@@ -442,6 +449,10 @@ class Deployment:
             return {"error": self.why, "rows": rows}
         if not stop and not self.fresh(t):
             self.arm_again_only(now_state)
+            if not self.ever_priced():                            # 2026-12-11: not one price today — the market is closed (a holiday, or MCX's
+                return {"error": f"No {self.mkt} prices yet today — the market looks closed (a holiday"     # evening-only session): it starts
+                        + (", or MCX opening only for its evening session" if self.mkt == "MCX" else "")    # by itself on the first price
+                        + "). Lens starts by itself on the first price.", "rows": rows, "stale": True, "closed": True}
             return {"error": "No live prices for 2 minutes — waiting for the feeds (no decision is taken on old prices)", "rows": rows,
                     "stale": True}
         if self.day_stop is not None and hold is None:
@@ -828,15 +839,30 @@ async def run(hub, stop, pool):
         quiet = [0.0]
         while not stop.is_set():
             await asyncio.sleep(15)
-            if deps and hours.in_session("NSE"):
-                with hub.lock:
-                    rec = hub.bars.last(2)[:, 2]
-                newest = float(np.nanmax(rec)) / 1000 if len(rec) else 0.0
-                if newest and time.time() - newest > 120:
+            # 2026-12-11 (owner: "MCX is sometimes closed in the morning and opens only in the evening — handle it automatically"): per market
+            # with deployments, in its session: not one price today since its open (15 min) = closed today (a holiday / MCX evening-only) →
+            # ONE message a day, no alarm; prices that came and then stopped for 2 minutes = the feeds → the alert, every 10 minutes
+            with hub.lock:
+                rec = hub.bars.last(2)[:, 2].copy()
+            used = {getattr(d, "mkt", "NSE") for d in deps.values()}
+            for m in sorted(used):
+                if not hours.in_session(m):
+                    continue
+                idx = [i for i, mm in hub.mkt.items() if mm == m]
+                newest = float(np.nanmax(rec[idx])) / 1000 if idx else 0.0
+                nowm = hours.now_ist()
+                since_open = nowm.hour * 60 + nowm.minute - hours.OPEN[m]
+                if not newest:
+                    if since_open >= 15:
+                        notify.send(f"No {m} prices since the open ({since_open} min) — {m} looks closed today (a holiday"
+                                    + (", or MCX opening only for its evening session" if m == "MCX" else "")
+                                    + "). Lens starts by itself on the first price. If it is NOT a holiday, check the feeds in Lens admin.",
+                                    key=f"closed-{m}-{nowm.date()}", every=86400)
+                elif time.time() - newest > 120:
                     if not quiet[0]:
                         quiet[0] = time.time()
-                    notify.send(f"No live prices for {int(time.time() - newest) // 60} min from either feed — no decisions are being taken "
-                                f"(Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: {(hub.health.get('dhan') or {}).get('status')})", key="feeds-down")
+                    notify.send(f"No live {m} prices for {int(time.time() - newest) // 60} min from either feed — no decisions are being taken "
+                                f"(Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: {(hub.health.get('dhan') or {}).get('status')})", key=f"feeds-down-{m}")
                 elif quiet[0]:
                     quiet[0] = 0.0
                     notify.send("Live prices are back", key="feeds-back")

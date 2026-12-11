@@ -2566,3 +2566,32 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
 - **Restart test bug fixed (2026-12-11):** `Exec.settle` skips legs decided in the same step (`L["eg"] >= D + t + 1`; their order goes out
   right after) — before, they were marked "not taken" (adjust quant, 8 Dec). `live_exec_unit.py` checks resting stops only when the quant
   has a leg SL (`has_sl`). All 7 quants × 2 days pass with automatic restarts.
+
+## Every segment + MCX evening-only days (2026-12-11 evening, owner: "the execution engine must work properly on all the segments …
+## MCX is sometimes closed in the morning and opens only in the evening — handle it automatically … Shoonya and Flattrade on the server tonight")
+- **Order quantity = lots × the CONTRACT's broker lot** (`execute.Exec.contract` → `Contract.mult` = broker lot ÷ Lens lot; `_enter_trade`
+  sends `qty × mult` and refuses (alert, nothing sent) a quantity that is not whole lots). Why: Lens has ONE lot per script (`lot_sizes`:
+  NFO / BFO the exchange lot, MCX rupees a point = Fyers' qtyMultiplier) but (1) NFO / BFO lots differ between expiries after a revision
+  (SENSEX 20 / 25, BHEL 2625 / 1250, IDEA 71475 / 36125) and (2) Shoonya / Flattrade count MCX in their own units (GOLD 1 — Lens 100: one lot
+  would have gone out as **100 lots**; GOLDM 100 — Lens 10: refused). Test `segments_unit.py` (real map, both brokers, NFO index + stock
+  options / futures, BFO, every MCX commodity: 2 Lens lots → the right broker quantity) and `live_exec_unit.py QIDS=335 BLOT=1 MULT=0.01`
+  (a GOLD-like lot through the whole order path with restarts).
+- **Test order** (`POST /api/brokers/{aid}/test-order`): NSE open → a cheap NIFTY CE as before; NSE closed and MCX open → the cheapest Crude Oil
+  CE with a live price (kind MOPT), at half its price, the broker's lot (`noren_lot`); both closed → 422 in words.
+- **A market with no price today = closed** (a holiday; MCX opening only for its 17:00 session — 12 such Crude days in 2026, e.g. 10 / 24 Nov):
+  the deployment's step says "No MCX prices yet today — the market looks closed … starts by itself on the first price" (`Deployment.ever_priced`,
+  `closed: True`), and the feeds watch (`paper.run.reconcile`) sends ONE message a day per market 15 min after its open (`notify.send(…,
+  every=86400)`); prices that came and stopped for 2 minutes keep the "no live prices" alert (per market now). The engine itself needs nothing:
+  replays on 10 Nov / 24 Nov / 20 Oct 2026 — every decision identical to the backtest (Q332 / Q335 / Q337).
+- **Crude Oil live = backtest**: `live_tick_replay.py 335,337` (7 – 9 Dec: 22 / 22 identical, none late); the replay / order tests now build
+  a commodity's instruments as the live universe does (futures kind MCX — the near one its price line, options MOPT, no index).
+- **One place downloads from Fyers**: the laptop and the server share the Fyers account's limits (each Lens counts only its own) — from the
+  move on, only the server runs the evening update; the laptop's evening update is switched off and its lens-live stopped once the server trades.
+- **Shoonya's address** (11 Dec evening, the server's first Connect: "QuickAuth: not JSON … 502 Bad Gateway"): probed — `NorenWClientTP`
+  answers 502 (gone), `NorenWClientAPI/QuickAuth` answers the Noren way. `noren.BASES["shoonya"]["classic"]` (every saved account's default)
+  now points to NorenWClientAPI (`old` = the dead one). Shoonya's Password and TOTP key are required fields (its API signs in only with them;
+  the old help "leave empty to use Connect" was wrong).
+- **Flattrade's callback lost the sign-in** ("Please sign in" with the code in the address): the Lens cookie is SameSite=Strict, so the
+  browser drops it on the redirect from flattrade.in. `flattrade_callback` now answers a request without a session by a tiny Lens page that
+  opens the same address again from Lens (`same=1`, a meta refresh — the CSP allows no inline script); that request carries the cookie. Still
+  no session → a plain 401 page. Checked: no cookie → the page; same=1 without → 401; signed in → on to the account.

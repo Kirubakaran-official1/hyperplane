@@ -30,8 +30,8 @@ FORMS = {
             ("client_id", "User ID", False, True, "e.g. FA12345", "The user ID you sign in to Shoonya with."),
             ("vendor_code", "Vendor code", False, True, "e.g. FA12345_U", "From Shoonya's API key mail / the API page in prism.shoonya.com."),
             ("api_key", "API key", True, True, "Paste the API key", "From the same API page (also called the app key / secret)."),
-            ("totp_secret", "TOTP secret key", True, False, "The text key under the QR code", "When you switch on TOTP in Shoonya, the key shown under the QR code. Lens makes the 6-digit code each morning to sign in."),
-            ("password", "Password", True, False, "Your Shoonya password", "Only if Lens should sign in by itself every morning. Leave empty to sign in yourself with the Connect button."),
+            ("totp_secret", "TOTP secret key", True, True, "The text key under the QR code", "When you switch on TOTP in Shoonya, the key shown under the QR code. Lens makes the 6-digit code itself at every sign-in."),
+            ("password", "Password", True, True, "Your Shoonya password", "Needed for every sign-in (Connect and the automatic morning sign-in): Shoonya's API signs in with the user ID, password and TOTP. Kept sealed, never shown again."),
             ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "SEBI: every API order must carry the Algo ID Shoonya gives you after you register. Needed before real orders."),
         ]},
 }

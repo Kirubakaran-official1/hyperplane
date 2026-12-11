@@ -17,14 +17,14 @@ def on():
     return bool(os.environ.get("LENS_TELEGRAM_TOKEN") and os.environ.get("LENS_TELEGRAM_CHAT"))
 
 
-def send(text, key=None):
-    """queue one alert (deduplicated by key or text)"""
+def send(text, key=None, every=600):
+    """queue one alert (deduplicated by key or text: the same one at most once in `every` seconds)"""
     if not on():
         return False
     now = time.time()
     k = key or text
     with _LOCK:
-        if now - _SENT.get(k, 0) < 600:
+        if now - _SENT.get(k, 0) < every:
             return False
         global _RECENT
         _RECENT = [t for t in _RECENT if now - t < 60]
