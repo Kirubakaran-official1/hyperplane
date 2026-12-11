@@ -2595,3 +2595,7 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   browser drops it on the redirect from flattrade.in. `flattrade_callback` now answers a request without a session by a tiny Lens page that
   opens the same address again from Lens (`same=1`, a meta refresh — the CSP allows no inline script); that request carries the cookie. Still
   no session → a plain 401 page. Checked: no cookie → the page; same=1 without → 401; signed in → on to the account.
+- **Noren request body = plain JSON** (`Noren._post`: `jData=<json>&jKey=<token>`, NOT url-encoded — Shoonya answered an encoded one "jData is
+  not valid json object"; probed raw → the normal "uid or pwd … Missing"); a value holding "&" is refused. **Flattrade's address** =
+  `https://piconnect.flattrade.in/PiConnectAPI/` (PiConnectTP/PlaceOrder answers 404; PiConnectAPI answers "Session Expired : Invalid
+  Session Key" without a session — the Noren way). noren_unit / orders_unit pass.

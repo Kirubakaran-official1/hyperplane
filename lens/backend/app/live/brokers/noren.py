@@ -26,7 +26,8 @@ from .base import Broker, Network, OrderState, RateLimited, Rejected, SessionExp
 # ({"stat":"Not_Ok","emsg":"Invalid Input : uid or pwd or factor2 …"}) — so "classic" (every saved account's default) now points there too
 BASES = {"shoonya": {"classic": "https://api.shoonya.com/NorenWClientAPI/", "api": "https://api.shoonya.com/NorenWClientAPI/",
                      "old": "https://api.shoonya.com/NorenWClientTP/"},
-         "flattrade": {"classic": "https://piconnect.flattrade.in/PiConnectTP/"}}
+         # Flattrade (probed 11 Dec 2026): PiConnectTP/PlaceOrder answers 404; PiConnectAPI answers the Noren way
+         "flattrade": {"classic": "https://piconnect.flattrade.in/PiConnectAPI/", "old": "https://piconnect.flattrade.in/PiConnectTP/"}}
 UA = "Lens/1.0"
 
 
@@ -58,11 +59,16 @@ class Noren(Broker):
 
     # ── the wire ──
     def _post(self, ep, values, key=True):
-        body = "jData=" + urllib.parse.quote(json.dumps(values, separators=(",", ":")))
+        # the JSON goes as plain text, NOT url-encoded — as Noren's own libraries send it (probed 11 Dec 2026: Shoonya answers an encoded
+        # one "jData is not valid json object"); so no "&" may appear inside it (it would cut the form)
+        data = json.dumps(values, separators=(",", ":"))
+        if "&" in data:
+            raise Rejected("a value holds '&' — not sent")
+        body = "jData=" + data
         if key:
             if not self.token:
                 raise SessionExpired("Not signed in")
-            body += "&jKey=" + urllib.parse.quote(self.token)
+            body += "&jKey=" + self.token
         req = urllib.request.Request(self.base + ep, data=body.encode(), method="POST",
                                      headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA, "Accept": "application/json"})
         t0 = time.perf_counter()
