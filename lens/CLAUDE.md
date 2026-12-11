@@ -2611,3 +2611,12 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
 - **Exchange / SEBI rules kept as defaults** (retail algo framework, in force 1 Apr 2026): LMT and SL-LMT only (no market orders); ≤ 10 orders a
   second (Lens 8); every order from the server's static IP registered at the broker; the Algo ID on every order when the broker gives one
   (Brokers → account → Algo ID); a daily 2-factor sign-in (Connect each morning); product NRML by default (brokers refuse direct MIS option buys).
+- **Paste to finish a sign-in** (owner: "if the post back is refused, the option there itself to paste the token or the whole URL"): Brokers →
+  a Shoonya / Flattrade account not signed in shows a box "Paste the whole address here (or the code)" → `POST /api/brokers/{aid}/code {text}`
+  takes `code=` / `request_code=` / `auth_code=` from an address or the code alone → `Noren.exchange` (as the callback). Shoonya's return
+  address is accepted as `/api/brokers/shoonya/postback` too (what the owner registered) besides `/callback`.
+- **Today's missed minutes** (`live/catchup.py`, owner: "how will live work — the server started at 19:00"): a deployment built in the middle
+  of a session (not the tests: `today` given) asks Fyers ONCE a day per instrument for today's 1-minute candles of its price line, futures
+  and a pair's other scripts, and fills only the minutes the stream never made (the decision and the finished bars). Checked on 11 Dec: an
+  empty hub got 721 Crude future minutes; 96.6 % of closes equal the laptop's own stream, the rest a tick or two (these are the candles the
+  backtest's day files are built from). Option chains are not filled. `catchup_unit.py`.

@@ -8,6 +8,7 @@ Hyperplane accounts and Hyperplane cookies mean nothing here. Security follows H
 Lens has no admin page of its own (owner 2026-11-21): Hyperplane's admin dashboard shows "Lens admin". Its server calls /internal/admin/*
 here over the private docker network with LENS_ADMIN_KEY; Lens's web server (lens-web) only passes /api/*, so /internal is never public.
 """
+import urllib.parse
 import copy
 import hmac
 import json
@@ -1603,6 +1604,40 @@ def broker_connect(aid: int, u=Depends(current)):
     return {"account": _acc.out(r), "name": who.get("name"), "funds": funds}
 
 
+class BrokerCodeIn(BaseModel):
+    text: str = Field(min_length=4, max_length=2000)
+
+
+@app.post("/api/brokers/{aid}/code")
+def broker_code(aid: int, body: BrokerCodeIn, u=Depends(current)):
+    """owner 2026-12-11 ("if the post back is refused, let me paste the token or the whole address there itself"): the address the broker's
+    sign-in page ended on (…?code=…), or the code alone → the day's session, exactly as the callback does"""
+    import re
+    from .live.brokers.base import BrokerError
+    _rate("broker_login", str(aid), 6, 3600)
+    t = body.text.strip()
+    m = re.search(r"[?&#](?:code|request_code|auth_code)=([^&#\s]+)", t)
+    code = urllib.parse.unquote(m.group(1)) if m else t
+    if not re.fullmatch(r"[A-Za-z0-9._~\-]{8,400}", code):
+        raise HTTPException(422, "Paste the whole address the broker's page ended on (it holds code=…), or the code alone")
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        if row["broker"] not in ("flattrade", "shoonya"):
+            raise HTTPException(422, "This broker signs in with Connect")
+        n = _acc.broker_of(row)
+        try:
+            who = n.exchange(code)
+        except BrokerError as e:
+            _acc.keep_session(c, aid, n, note=f"Sign-in failed: {e}"[:300])
+            _order_log(c, aid, "connect", {"ok": False, "why": str(e), "how": "pasted"})
+            c.commit()
+            raise HTTPException(422, f"{row['broker'].title()} refused the code: {e} (a code works once and only for a few minutes — Connect again)")
+        _acc.keep_session(c, aid, n, who)
+        _order_log(c, aid, "connect", {"ok": True, "name": who.get("name"), "how": "pasted"})
+    return {"ok": True, "name": who.get("name")}
+
+
+@app.get("/api/brokers/shoonya/postback")                         # the address the owner registered at Shoonya (11 Dec): the same
 @app.get("/api/brokers/shoonya/callback")
 def shoonya_callback(request: Request, code: str = Query("", max_length=400), client: str = Query("", max_length=40),
                      same: int = Query(0, ge=0, le=1)):
@@ -1633,7 +1668,8 @@ def _broker_callback(broker, request, code, client, same):
             return HTMLResponse("<!doctype html><meta charset=utf-8><title>Lens</title><p style='font:15px system-ui;margin:40px'>Lens is not "
                                 "signed in in this browser. Open Lens from Hyperplane (⚙ Admin → Lens admin → Open Lens), then press Connect "
                                 "on Brokers again.</p>", 401)
-        again = f"/api/brokers/{broker}/callback?" + urlencode({"code": code, "client": client, "same": 1})
+        # the same address it came to (callback or postback)
+        again = request.url.path + "?" + urlencode({"code": code, "client": client, "same": 1})
         return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url={escape(again)}\"><title>Lens</title>"
                             f"<p style='font:15px system-ui;margin:40px'>Finishing the broker sign-in … <a href=\"{escape(again)}\">continue</a></p>",
                             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})

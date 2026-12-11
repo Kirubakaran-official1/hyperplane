@@ -52,8 +52,15 @@ export function Brokers() {
 
 // owner 2026-12-11 ("I want to test placing the order in Shoonya"): sign in (read-only) and a real test order that cannot fill, cancelled at once
 function Orders({ a, reload }) {
-  const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false);
+  const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
   const p = a.public || {};
+  const web = a.broker === "flattrade" || a.broker === "shoonya";         // their sign-in is the broker's own page
+  const finish = async () => {                                            // owner: if the return to Lens fails, paste the address (or the code) here
+    setBusy("code"); setMsg(null);
+    try { const r = await api(`/api/brokers/${a.id}/code`, { method: "POST", json: { text: paste } }); setPaste("");
+      setMsg({ ok: true, lines: [`Signed in${r.name ? ` as ${r.name}` : ""} for today`] }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); reload(); } finally { setBusy(""); }
+  };
   const connect = async () => {
     setBusy("connect"); setMsg(null);
     try { const r = await api(`/api/brokers/${a.id}/connect`, { method: "POST" });
@@ -75,6 +82,11 @@ function Orders({ a, reload }) {
         <button type="button" className="sm" id={`bk-connect-${a.id}`} disabled={!!busy} onClick={connect}>{busy === "connect" ? "Signing in…" : a.connected ? "Sign in again" : "Connect"}</button>
         <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button></span>
     </div>
+    {web && !a.connected && <div className="bk-paste">
+      <input id={`bk-paste-${a.id}`} value={paste} onChange={e => setPaste(e.target.value)} placeholder="Back from the sign-in but not signed in? Paste the whole address here (or the code)"
+        aria-label="The address the broker's sign-in page ended on" autoComplete="off" spellCheck={false} maxLength={2000}/>
+      <button type="button" className="sm" id={`bk-paste-go-${a.id}`} disabled={!!busy || paste.trim().length < 8} onClick={finish}>{busy === "code" ? "Finishing…" : "Finish sign-in"}</button>
+    </div>}
     {msg && <div className={msg.ok ? "note-box" : "err-box"} id={`bk-msg-${a.id}`}>{msg.lines.map((l, i) => <div key={i}>{l}</div>)}</div>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>

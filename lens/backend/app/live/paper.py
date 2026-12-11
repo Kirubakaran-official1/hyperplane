@@ -272,6 +272,9 @@ class Deployment:
         # a positional trade held overnight: the state it ended yesterday with (kept as "carry_in" all day, so a restart starts from it again)
         st0 = row.get("state") or {}
         self.carry_in = (st0.get("carry_in") if st0.get("day") == self.today.isoformat() else st0.get("carry")) if self.s["options"].get("positional") else None
+        if not self.why and today is None:                       # started in the middle of a session: today's missed minutes, once (catchup.py)
+            from . import catchup
+            catchup.fill(hub, c, [self.spot_i, self.fut_i, self.fut2_i] + [x for fo in self.others.values() for x in (fo.spot_i, fo.fut_i)])
 
     def _history(self):
         """the stored Market up to the last stored day before today (warm-up + 40 days of history, as engine.day_market)"""
