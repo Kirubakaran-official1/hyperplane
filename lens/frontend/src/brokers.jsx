@@ -9,8 +9,9 @@ export function Brokers() {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [edit, setEdit] = useState(null);       // edit: {broker} new · {acc} existing
   const load = () => api("/api/brokers").then(setD).catch(e => setErr(e.message));
   useEffect(() => { load(); }, []);
-  const back = new URLSearchParams(window.location.search).get("flattrade");      // back from Flattrade's sign-in page
-  const BACK = { ok: "Flattrade is signed in for today.", failed: "Flattrade refused the sign-in — see the account's note.", "no-account": "No Flattrade account here has that client ID — add it first.", "no-code": "Flattrade sent no code back." };
+  const qs = new URLSearchParams(window.location.search);                          // back from the broker's own sign-in page (Flattrade, Shoonya)
+  const who = ["flattrade", "shoonya"].find(b => qs.get(b)), back = who && qs.get(who), Name = who === "shoonya" ? "Shoonya" : "Flattrade";
+  const BACK = { ok: `${Name} is signed in for today.`, failed: `${Name} refused the sign-in — see the account's note.`, "no-account": `No ${Name} account here has that client ID — add it first.`, "no-code": `${Name} sent no code back.` };
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
   const del = async a => {
     if (!window.confirm(`Remove ${a.name} ${a.client_id}? Its saved keys are deleted.`)) return;
@@ -43,7 +44,8 @@ export function Brokers() {
         <li>SEBI: API orders are accepted only from a <b>static IP registered with the broker</b>. Register the Lens server's IP with each broker
           {d.server_ip ? <>: <b id="bk-ip">{d.server_ip}</b></> : " (shown here once Lens runs on the server)"}.</li>
         <li>Ask each broker for an <b>Algo ID</b> and add it here — every API order must carry it.</li>
-        <li>Flattrade's API key needs a Redirect URL: <code id="bk-redirect">{`${window.location.origin}/api/brokers/flattrade/callback`}</code> (on the server: https://lens.quantfriday.in/api/brokers/flattrade/callback). Then Connect opens Flattrade's sign-in each morning.</li>
+        <li>Flattrade's API key needs a Redirect URL: <code id="bk-redirect">{`${window.location.origin}/api/brokers/flattrade/callback`}</code>. Then Connect opens Flattrade's sign-in each morning.</li>
+        <li>Shoonya's API key (Profile → API Key) needs the Redirect URL <code id="bk-redirect-sh">{`${window.location.origin}/api/brokers/shoonya/callback`}</code>. Then Connect opens Shoonya's sign-in each morning (SEBI's daily 2-factor rule).</li>
       </ul></div>
   </div>);
 }

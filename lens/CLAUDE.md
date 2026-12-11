@@ -2599,3 +2599,15 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   not valid json object"; probed raw → the normal "uid or pwd … Missing"); a value holding "&" is refused. **Flattrade's address** =
   `https://piconnect.flattrade.in/PiConnectAPI/` (PiConnectTP/PlaceOrder answers 404; PiConnectAPI answers "Session Expired : Invalid
   Session Key" without a session — the Noren way). noren_unit / orders_unit pass.
+- **Shoonya = browser sign-in since April 2026** (OAuth; its QuickAuth answers "Invalid Vendor code"; the old NorenWClientTP is gone —
+  shoonya.com/api-documentation/manual-authentication-oauth): Connect → `https://api.shoonya.com/OAuthlogin/authorize/oauth?client_id=<vendor
+  code>` → Shoonya's own page (user ID, password, TOTP) → the Redirect URL registered at Shoonya (Profile → API Key) =
+  `https://lens.quantfriday.in/api/brokers/shoonya/callback?code=…` → `Noren.exchange`: POST `NorenWClientAPI/GenAcsTok`, text/plain,
+  `jData={"code","checksum": sha256(vendor code + secret code + code)}` → `susertoken`. Orders send the session as jKey AND
+  `Authorization: Bearer` (Shoonya's pages disagree). `login()` refuses for Shoonya and Flattrade ("Connect once each morning" — SEBI's daily
+  2-factor rule), so a session lost mid-day means Connect again (an alert). Shoonya's fields: user ID, vendor code (= client_id), secret code;
+  the password / TOTP are no longer asked. Both callbacks share `_broker_callback` (the same=1 cookie step). Test order = NRML (Flattrade
+  refused "OPTION MIS DIRECT BUY NOT ALLOWED" on MCX). noren_unit (19) against a stand-in built to the documentation.
+- **Exchange / SEBI rules kept as defaults** (retail algo framework, in force 1 Apr 2026): LMT and SL-LMT only (no market orders); ≤ 10 orders a
+  second (Lens 8); every order from the server's static IP registered at the broker; the Algo ID on every order when the broker gives one
+  (Brokers → account → Algo ID); a daily 2-factor sign-in (Connect each morning); product NRML by default (brokers refuse direct MIS option buys).

@@ -28,10 +28,8 @@ FORMS = {
         "name": "Shoonya (Finvasia)", "role": "orders", "about": "Places Lens's orders (Noren OMS).",
         "fields": [
             ("client_id", "User ID", False, True, "e.g. FA12345", "The user ID you sign in to Shoonya with."),
-            ("vendor_code", "Vendor code", False, True, "e.g. FA12345_U", "From Shoonya's API key mail / the API page in prism.shoonya.com."),
-            ("api_key", "API key", True, True, "Paste the API key", "From the same API page (also called the app key / secret)."),
-            ("totp_secret", "TOTP secret key", True, True, "The text key under the QR code", "When you switch on TOTP in Shoonya, the key shown under the QR code. Lens makes the 6-digit code itself at every sign-in."),
-            ("password", "Password", True, True, "Your Shoonya password", "Needed for every sign-in (Connect and the automatic morning sign-in): Shoonya's API signs in with the user ID, password and TOTP. Kept sealed, never shown again."),
+            ("vendor_code", "Vendor code (client ID)", False, True, "e.g. FA12345_U", "Shoonya → Profile → API Key: the Vendor code (your user ID with _U). It is the client_id of Shoonya's sign-in page."),
+            ("api_key", "Secret code", True, True, "Paste the API secret code", "Shoonya → Profile → API Key: the Secret Code. Set the Redirect URL there to the address shown below; Connect opens Shoonya's sign-in each morning (SEBI's daily 2-factor rule)."),
             ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "SEBI: every API order must carry the Algo ID Shoonya gives you after you register. Needed before real orders."),
         ]},
 }

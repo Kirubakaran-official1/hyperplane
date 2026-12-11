@@ -69,8 +69,10 @@ class Noren(Broker):
             if not self.token:
                 raise SessionExpired("Not signed in")
             body += "&jKey=" + self.token
-        req = urllib.request.Request(self.base + ep, data=body.encode(), method="POST",
-                                     headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA, "Accept": "application/json"})
+        hdr = {"Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA, "Accept": "application/json"}
+        if key and self.broker == "shoonya":                      # Shoonya's API Structure page: "Authorization: Bearer <AccessToken>"; its
+            hdr["Authorization"] = f"Bearer {self.token}"         # endpoint pages show jKey in the body — both are sent
+        req = urllib.request.Request(self.base + ep, data=body.encode(), method="POST", headers=hdr)
         t0 = time.perf_counter()
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -105,8 +107,9 @@ class Noren(Broker):
     # ── sign-in ──
     def login(self):
         """the classic sign-in with the TOTP (no browser) → the session token"""
-        if self.broker == "flattrade":
-            raise SessionExpired("Flattrade's sign-in is its own page — Brokers → Flattrade → Connect (once each morning)")
+        if self.broker in ("flattrade", "shoonya"):
+            # Shoonya too since April 2026 (OAuth, SEBI's daily 2-factor sign-in; QuickAuth answers "Invalid Vendor code" — 11 Dec 2026)
+            raise SessionExpired(f"{self.broker.title()}'s sign-in is its own page — Brokers → {self.broker.title()} → Connect (once each morning)")
         for k in ("password", "api_key", "totp_secret"):
             if not self.sec.get(k):
                 raise Rejected(f"Save the {k.replace('_', ' ')} in Brokers first (automatic sign-in needs it)")
@@ -119,13 +122,40 @@ class Noren(Broker):
         self.token, self.actid = tok, j.get("actid") or self.uid
         return {"name": j.get("uname"), "actid": self.actid, "broker": j.get("brkname")}
 
-    # ── Flattrade: the browser sign-in (its API has no password sign-in) ──
+    # ── the browser sign-in: Flattrade, and Shoonya since April 2026 (neither API has a password sign-in any more) ──
     def auth_url(self):
-        """Flattrade's sign-in page for this API key; it comes back to the Redirect URL with ?code=…&client=…"""
+        """the broker's own sign-in page; it comes back to the Redirect URL registered there with ?code=…
+        Shoonya (shoonya.com/api-documentation/manual-authentication-oauth): api.shoonya.com/OAuthlogin/authorize/oauth?client_id=<vendor code>"""
+        if self.broker == "shoonya":
+            return f"https://api.shoonya.com/OAuthlogin/authorize/oauth?client_id={urllib.parse.quote(self.pub.get('vendor_code') or self.uid)}"
         return f"https://auth.flattrade.in/?app_key={urllib.parse.quote(self.sec.get('api_key', ''))}"
 
     def exchange(self, code, url="https://authapi.flattrade.in/trade/apitoken"):
-        """the one-time code → the day's token: api_secret = sha256(api key + code + API secret)"""
+        """the one-time code → the day's token. Flattrade: api_secret = sha256(api key + code + API secret). Shoonya: POST GenAcsTok with
+        jData={"code", "checksum": sha256(client_id + secret + code)} (text/plain, the JSON as plain text) → susertoken"""
+        if self.broker == "shoonya":
+            vc, sec = self.pub.get("vendor_code") or self.uid, self.sec.get("api_key", "")
+            if not sec:
+                raise Rejected("Save the Shoonya secret code (API key) first")
+            data = json.dumps({"code": code, "checksum": sha(vc + sec + code)}, separators=(",", ":"))
+            req = urllib.request.Request(self.base + "GenAcsTok", data=("jData=" + data).encode(), method="POST",
+                                         headers={"Content-Type": "text/plain", "User-Agent": UA, "Accept": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                    raw = r.read()
+            except urllib.error.HTTPError as e:
+                raw = e.read()
+            except (urllib.error.URLError, OSError) as e:
+                raise Network(f"no answer from Shoonya: {e.__class__.__name__}")
+            try:
+                j = json.loads(raw or b"{}")
+            except ValueError:
+                raise Network(f"GenAcsTok: not JSON ({raw[:80]!r})")
+            tok = j.get("susertoken")
+            if not tok:
+                raise Rejected(str(j.get("emsg") or "Shoonya gave no session"))
+            self.token, self.actid = tok, j.get("actid") or j.get("uid") or self.uid
+            return {"name": j.get("uname") or j.get("uid") or self.uid, "actid": self.actid}
         key, sec = self.sec.get("api_key", ""), self.sec.get("api_secret", "")
         body = json.dumps({"api_key": key, "request_code": code, "api_secret": sha(key + code + sec)}).encode()
         req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json", "User-Agent": UA})

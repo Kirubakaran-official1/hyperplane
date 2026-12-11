@@ -1584,9 +1584,9 @@ def broker_connect(aid: int, u=Depends(current)):
     with pool.connection() as c:
         row = _own_account(c, aid, u)
         n = _acc.broker_of(row)
-        if row["broker"] == "flattrade":                          # its sign-in is Flattrade's own page: it comes back to the callback below
+        if row["broker"] in ("flattrade", "shoonya"):             # their sign-in is the broker's own page: it comes back to the callback below
             if "api_key" not in (row["sealed"] or {}):
-                raise HTTPException(422, "Save the API key first")
+                raise HTTPException(422, "Save the API key / secret code first")
             return {"url": n.auth_url()}
         try:
             who = n.login()
@@ -1603,9 +1603,20 @@ def broker_connect(aid: int, u=Depends(current)):
     return {"account": _acc.out(r), "name": who.get("name"), "funds": funds}
 
 
+@app.get("/api/brokers/shoonya/callback")
+def shoonya_callback(request: Request, code: str = Query("", max_length=400), client: str = Query("", max_length=40),
+                     same: int = Query(0, ge=0, le=1)):
+    """Shoonya's Redirect URL (OAuth since April 2026): https://<Lens>/api/brokers/shoonya/callback?code=… — the same way as Flattrade's"""
+    return _broker_callback("shoonya", request, code, client, same)
+
+
 @app.get("/api/brokers/flattrade/callback")
-def flattrade_callback(request: Request, code: str = Query("", max_length=200), client: str = Query("", max_length=40),
+def flattrade_callback(request: Request, code: str = Query("", max_length=400), client: str = Query("", max_length=40),
                        same: int = Query(0, ge=0, le=1)):
+    return _broker_callback("flattrade", request, code, client, same)
+
+
+def _broker_callback(broker, request, code, client, same):
     """Flattrade's Redirect URL (owner 2026-12-11): https://<Lens>/api/brokers/flattrade/callback?code=…&client=… — the signed-in person's
     Flattrade account with that client id gets the day's token; then back to the Brokers page.
     The Lens cookie is SameSite=Strict, so the browser leaves it off the redirect coming from Flattrade's site ("Please sign in", 11 Dec):
@@ -1621,28 +1632,31 @@ def flattrade_callback(request: Request, code: str = Query("", max_length=200), 
         if same:
             return HTMLResponse("<!doctype html><meta charset=utf-8><title>Lens</title><p style='font:15px system-ui;margin:40px'>Lens is not "
                                 "signed in in this browser. Open Lens from Hyperplane (⚙ Admin → Lens admin → Open Lens), then press Connect "
-                                "on Brokers → Flattrade again.</p>", 401)
-        again = "/api/brokers/flattrade/callback?" + urlencode({"code": code, "client": client, "same": 1})
+                                "on Brokers again.</p>", 401)
+        again = f"/api/brokers/{broker}/callback?" + urlencode({"code": code, "client": client, "same": 1})
         return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url={escape(again)}\"><title>Lens</title>"
-                            f"<p style='font:15px system-ui;margin:40px'>Finishing the Flattrade sign-in … <a href=\"{escape(again)}\">continue</a></p>",
+                            f"<p style='font:15px system-ui;margin:40px'>Finishing the broker sign-in … <a href=\"{escape(again)}\">continue</a></p>",
                             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     if not code:
-        return RedirectResponse("/brokers?flattrade=no-code", 303)
+        return RedirectResponse(f"/brokers?{broker}=no-code", 303)
     with pool.connection() as c:
-        row = c.execute("SELECT * FROM live_accounts WHERE user_id = %s AND broker = 'flattrade' AND (upper(client_id) = upper(%s) OR %s = '') "
-                        "ORDER BY id LIMIT 1", (u["id"], client, client)).fetchone()
+        row = c.execute("SELECT * FROM live_accounts WHERE user_id = %s AND broker = %s AND (upper(client_id) = upper(%s) "
+                        "OR upper(coalesce(public->>'vendor_code', '')) = upper(%s) OR %s = '') ORDER BY id LIMIT 1",
+                        (u["id"], broker, client, client, client)).fetchone()
+        if not row and broker == "shoonya":                       # Shoonya's return may name the client differently: the person's account
+            row = c.execute("SELECT * FROM live_accounts WHERE user_id = %s AND broker = 'shoonya' ORDER BY id LIMIT 1", (u["id"],)).fetchone()
         if not row:
-            return RedirectResponse("/brokers?flattrade=no-account", 303)
+            return RedirectResponse(f"/brokers?{broker}=no-account", 303)
         n = _acc.broker_of(row)
         try:
             who = n.exchange(code)
         except BrokerError as e:
             _acc.keep_session(c, row["id"], n, note=f"Sign-in failed: {e}"[:300])
             _order_log(c, row["id"], "connect", {"ok": False, "why": str(e)})
-            return RedirectResponse("/brokers?flattrade=failed", 303)
+            return RedirectResponse(f"/brokers?{broker}=failed", 303)
         _acc.keep_session(c, row["id"], n, who)
         _order_log(c, row["id"], "connect", {"ok": True, "name": who.get("name")})
-    return RedirectResponse("/brokers?flattrade=ok", 303)
+    return RedirectResponse(f"/brokers?{broker}=ok", 303)
 
 
 @app.post("/api/brokers/{aid}/test-order")
@@ -1697,7 +1711,7 @@ def broker_test_order(aid: int, u=Depends(current)):
                            tick=float(inst["tick"] or 0.05))                # MCX: the broker's own lot, as the live orders use (execute.contract)
             tag = f"LENS-TEST-{int(_t.time())}"
             step(True, f"Chosen: {pick['label']} ({inst[col]}), last price ₹{ltp:,.2f} — a buy limit at ₹{px:,.2f} for 1 lot ({con.lot}), which cannot fill")
-            oid = n.place(con, "B", con.lot, "LMT", px, product="I", tag=tag)
+            oid = n.place(con, "B", con.lot, "LMT", px, product="M", tag=tag)     # NRML: brokers refuse a direct MIS option buy (Flattrade, MCX)
             _order_log(c, aid, "test", {"step": "placed", "tsym": con.tsym, "price": px, "qty": con.lot}, tag, oid)
             step(True, f"Order placed — {row['broker'].title()} order number {oid}")
             _t.sleep(1.0)
