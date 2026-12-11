@@ -76,7 +76,7 @@ function Orders({ a, reload }) {
     {msg && <div className={msg.ok ? "note-box" : "err-box"} id={`bk-msg-${a.id}`}>{msg.lines.map((l, i) => <div key={i}>{l}</div>)}</div>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>
-      <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option of the nearest expiry at <b>half its last price</b>,
+      <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option (after 15:30: a Crude Oil option on MCX) of the nearest expiry at <b>half its last price</b>,
         so it cannot fill, reads it back from the order book, and cancels it at once. It shows whether sign-in, your IP, the Algo ID and the order path work.</p>
         <p className="muted">The broker accepts API orders only from the IP registered with it — from any other place it is refused, and Lens shows the broker's words.</p></div>
       <div className="modal-f"><button type="button" onClick={() => setAsk(false)}>Cancel</button><button type="button" className="primary" id="bk-test-ok" onClick={test}>Place and cancel</button></div>

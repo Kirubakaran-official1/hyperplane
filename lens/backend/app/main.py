@@ -1630,8 +1630,8 @@ def flattrade_callback(code: str = Query("", max_length=200), client: str = Quer
 
 @app.post("/api/brokers/{aid}/test-order")
 def broker_test_order(aid: int, u=Depends(current)):
-    """owner 2026-12-11 ("I want to test placing the order in Shoonya"): a REAL order that cannot fill — buy 1 lot of a cheap NIFTY option of the
-    nearest expiry at half its last price — read back from the order book, then cancelled at once. Every step is returned and logged."""
+    """owner 2026-12-11 ("I want to test placing the order in Shoonya"): a REAL order that cannot fill — buy 1 lot of a cheap NIFTY option (in the
+    evening a Crude Oil option on MCX) of the nearest expiry at half its last price — read back from the order book, then cancelled at once. Every step is returned and logged."""
     _rate("broker_test", str(aid), 10, 3600)
     from .live.brokers.base import BrokerError, Contract, round_tick
     import time as _t
@@ -1651,23 +1651,33 @@ def broker_test_order(aid: int, u=Depends(current)):
                 step(True, f"Signed in as {who.get('name') or row['client_id']}")
             else:
                 step(True, "Using today's session")
-            snap = _live("/snapshot?kind=OPT&q=NIFTY&limit=2000").get("rows") or []
+            # NSE open → a NIFTY option; NSE closed but MCX open (the evening) → a Crude Oil option on MCX (2026-12-11, owner: "MCX is running —
+            # test Shoonya now"); the cheapest one with a live price on MCX (its lot is 100 barrels), as before on NIFTY
+            from .live import hours as _hours
+            if _hours.in_session("NSE"):
+                und, kind, lo, hi = "NIFTY", "OPT", 2.0, 30.0
+            elif _hours.in_session("MCX"):
+                und, kind, lo, hi = "CRUDEOIL", "MOPT", 1.0, 1e9
+            else:
+                raise HTTPException(422, "The markets are closed — the test order needs a live price (NSE 09:15 – 15:30, MCX 09:00 – 23:55)")
+            snap = _live(f"/snapshot?kind={kind}&q={und}&limit=2000").get("rows") or []
             day = datetime.now(fy.IST).date()
-            exp = min((r["label"].split(" ")[1:3] for r in snap if r["label"].startswith("NIFTY ")), default=None,
+            exp = min((r["label"].split(" ")[1:3] for r in snap if r["label"].startswith(und + " ")), default=None,
                       key=lambda x: datetime.strptime(" ".join(x) + f" {day.year}", "%d %b %Y"))
-            cands = [r for r in snap if r["label"].startswith("NIFTY ") and exp and r["label"].split(" ")[1:3] == exp and r.get("merged")
-                     and 2.0 <= r["merged"]["ltp"] <= 30.0 and r["label"].endswith(" CE")]
+            cands = [r for r in snap if r["label"].startswith(und + " ") and exp and r["label"].split(" ")[1:3] == exp and r.get("merged")
+                     and lo <= r["merged"]["ltp"] <= hi and r["label"].endswith(" CE")]
             if not cands:
-                raise HTTPException(422, "No cheap NIFTY option with a live price right now (the market must be open)")
-            pick = max(cands, key=lambda r: r["merged"]["ltp"])
+                raise HTTPException(422, f"No {und} option with a live price right now — are the price feeds connected?")
+            pick = max(cands, key=lambda r: r["merged"]["ltp"]) if und == "NIFTY" else min(cands, key=lambda r: r["merged"]["ltp"])
             _, dd, mon, strike, cp = pick["label"].split(" ")
-            inst = c.execute("SELECT * FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND underlying = 'NIFTY' AND kind = 'OPT' "
-                             "AND to_char(expiry, 'DD Mon') = %s AND abs(strike - %s) < 0.01 AND cp = %s", (f"{dd} {mon}", float(strike), cp)).fetchone()
+            inst = c.execute("SELECT * FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND underlying = %s AND kind = 'OPT' "
+                             "AND to_char(expiry, 'DD Mon') = %s AND abs(strike - %s) < 0.01 AND cp = %s", (und, f"{dd} {mon}", float(strike), cp)).fetchone()
             if not inst or not inst.get(col) or not inst["ok"]:
                 raise HTTPException(422, f"{pick['label']} has no checked {row['broker'].title()} symbol in today's instrument map")
             ltp = float(pick["merged"]["ltp"])
             px = max(0.05, round_tick(ltp * 0.5, float(inst["tick"] or 0.05), up=False))
-            con = Contract(exch=inst["exch"], tsym=inst[col], lot=int(inst["lot"]), tick=float(inst["tick"] or 0.05))
+            con = Contract(exch=inst["exch"], tsym=inst[col], lot=int(inst["noren_lot"] or inst["lot"]) if inst["exch"] == "MCX" else int(inst["lot"]),
+                           tick=float(inst["tick"] or 0.05))                # MCX: the broker's own lot, as the live orders use (execute.contract)
             tag = f"LENS-TEST-{int(_t.time())}"
             step(True, f"Chosen: {pick['label']} ({inst[col]}), last price ₹{ltp:,.2f} — a buy limit at ₹{px:,.2f} for 1 lot ({con.lot}), which cannot fill")
             oid = n.place(con, "B", con.lot, "LMT", px, product="I", tag=tag)

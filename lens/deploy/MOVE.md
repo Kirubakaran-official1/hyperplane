@@ -64,8 +64,9 @@ Lens is opened at **lens.quantfriday.in** (the owner's domain), served by Hyperp
 1. **Server** — check the name points to this server: `dig +short lens.quantfriday.in` must print the same IP as `curl -s ifconfig.me`.
    If not: at the domain's DNS provider, an **A record** `lens` → the server's public IP.
 2. **Server** — `grep LENS_DOMAIN ~/hyperplane/.env` must print `LENS_DOMAIN=lens.quantfriday.in`. If nothing: add that line
-   (`nano ~/hyperplane/.env`), then `cd ~/hyperplane && docker compose up -d web` (Hyperplane's front door reloads in a few seconds;
-   Caddy gets the HTTPS certificate by itself).
+   (`nano ~/hyperplane/.env`), then `cd ~/hyperplane && docker compose up -d api web` — BOTH: the front door (web) serves the
+   address and the admin server (api) builds the Open Lens link from it; without api the button opens a broken link. Caddy gets the
+   HTTPS certificate by itself.
 3. Flattrade (if used): its Redirect URL = `https://lens.quantfriday.in/api/brokers/flattrade/callback`.
 
 ## 4. Load everything (Server)
