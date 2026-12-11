@@ -1,0 +1,177 @@
+"""Broker accounts (owner 2026-12-09: "a frontend to enter those details in Lens as the broker integration … not in the chat … proper
+placeholders based on the broker I choose"). Data sources (Fyers, Dhan) are the admin's, in Hyperplane ⚙ Admin → Lens admin — not here. Each person's own accounts (multi-tenant): secrets sealed with AES-256-GCM (HKDF from LENS_SECRET,
+its own salt; the field name is the associated data, so a sealed value can't be moved to another field), never returned to the screen — the
+page only learns whether a field is set. The fields per broker come from FORMS (the page draws them; the server checks them).
+"""
+import base64
+import json
+import os
+import re
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+MAX_ACCOUNTS = 10
+
+# key, label, secret, required, placeholder, help
+FORMS = {
+    "flattrade": {
+        "name": "Flattrade", "role": "orders", "about": "Places Lens's orders (Noren OMS).",
+        "fields": [
+            ("client_id", "Client ID", False, True, "e.g. FT012345", "The ID you sign in to Flattrade with."),
+            ("api_key", "API key", True, True, "Paste the API key", "wall.flattrade.in → Pi menu → New API Key → API Key. Set its Redirect URL to the address shown below."),
+            ("api_secret", "API secret", True, True, "Paste the API secret", "Shown with the API key when you create it (Secret Key)."),
+            ("algo_id", "Algo ID", False, False, "e.g. given by Flattrade", "SEBI: every API order must carry the Algo ID Flattrade gives you after you register. Needed before real orders."),
+        ]},
+    "shoonya": {
+        "name": "Shoonya (Finvasia)", "role": "orders", "about": "Places Lens's orders (Noren OMS).",
+        "fields": [
+            ("client_id", "User ID", False, True, "e.g. FA12345", "The user ID you sign in to Shoonya with."),
+            ("vendor_code", "Vendor code", False, True, "e.g. FA12345_U", "From Shoonya's API key mail / the API page in prism.shoonya.com."),
+            ("api_key", "API key", True, True, "Paste the API key", "From the same API page (also called the app key / secret)."),
+            ("totp_secret", "TOTP secret key", True, False, "The text key under the QR code", "When you switch on TOTP in Shoonya, the key shown under the QR code. Lens makes the 6-digit code each morning to sign in."),
+            ("password", "Password", True, False, "Your Shoonya password", "Only if Lens should sign in by itself every morning. Leave empty to sign in yourself with the Connect button."),
+            ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "SEBI: every API order must carry the Algo ID Shoonya gives you after you register. Needed before real orders."),
+        ]},
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_accounts (
+  id bigserial PRIMARY KEY,
+  user_id bigint NOT NULL REFERENCES lens_users(id) ON DELETE CASCADE,
+  broker text NOT NULL,
+  label text NOT NULL DEFAULT '',
+  client_id text NOT NULL,
+  public jsonb NOT NULL DEFAULT '{}'::jsonb,
+  sealed jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'saved',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, broker, client_id));
+CREATE INDEX IF NOT EXISTS live_accounts_user ON live_accounts (user_id);
+-- every order Lens sends or the broker reports for an account (2026-12-11): placed / order (a status) / cancel / modify / entry / exit / alert / test
+CREATE TABLE IF NOT EXISTS live_orders (
+  id bigserial PRIMARY KEY,
+  account_id bigint NOT NULL REFERENCES live_accounts(id) ON DELETE CASCADE,
+  dep_id bigint,
+  at timestamptz NOT NULL DEFAULT now(),
+  day date NOT NULL DEFAULT (now() AT TIME ZONE 'Asia/Kolkata')::date,
+  kind text NOT NULL,
+  tag text,
+  oid text,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb);
+CREATE INDEX IF NOT EXISTS live_orders_acc ON live_orders (account_id, id DESC);
+CREATE INDEX IF NOT EXISTS live_orders_dep ON live_orders (dep_id, id DESC);
+"""
+
+
+def broker_of(row, base=None):
+    """a saved account → its signed (or not yet signed) broker client; the session token, when one is kept, comes with it"""
+    from .brokers.noren import Noren
+    sec = {k: unseal(k, v) for k, v in (row["sealed"] or {}).items() if k != "session"}
+    tok = unseal("session", row["sealed"]["session"]) if (row["sealed"] or {}).get("session") else None
+    pub = row["public"] or {}
+    return Noren(row["broker"], row["client_id"], sec, pub, base=base or pub.get("base") or os.environ.get("LENS_NOREN_BASE") or "classic",
+                 token=tok, actid=pub.get("actid"))
+
+
+def keep_session(c, aid, n, who=None, note=""):
+    """the signed-in session (sealed) and who it is → the account row"""
+    from datetime import datetime, timezone
+    row = c.execute("SELECT sealed, public FROM live_accounts WHERE id = %s", (aid,)).fetchone()
+    sealed, public = dict(row["sealed"]), dict(row["public"])
+    if n.token:
+        sealed["session"] = seal("session", n.token)
+    else:
+        sealed.pop("session", None)
+    public.update(actid=n.actid, session_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), note=note,
+                  **({"name": who.get("name")} if who and who.get("name") else {}))
+    c.execute("UPDATE live_accounts SET sealed = %s::jsonb, public = %s::jsonb, status = %s, updated_at = now() WHERE id = %s",
+              (to_json(sealed), to_json(public), "connected" if n.token else "error", aid))
+
+
+
+def _key():
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"lens-live-accounts", info=b"lens-live-v1").derive(os.environ["LENS_SECRET"].encode())
+
+
+def seal(field, text):
+    n = os.urandom(12)
+    return base64.b64encode(n + AESGCM(_key()).encrypt(n, text.encode(), field.encode())).decode()
+
+
+def unseal(field, blob):
+    raw = base64.b64decode(blob)
+    return AESGCM(_key()).decrypt(raw[:12], raw[12:], field.encode()).decode()
+
+
+def forms():
+    """for the page: each broker's fields (no values)"""
+    return {k: {"name": f["name"], "role": f["role"], "about": f["about"],
+                "fields": [{"key": a, "label": b, "secret": s, "required": r, "placeholder": p, "help": h} for a, b, s, r, p, h in f["fields"]]}
+            for k, f in FORMS.items()}
+
+
+def out(row):
+    """an account for the page: never a secret — only whether each secret field is set"""
+    spec = FORMS[row["broker"]]
+    pub = {k: v for k, v in (row["public"] or {}).items() if k not in ("base",)}
+    return {"id": row["id"], "broker": row["broker"], "name": spec["name"], "role": spec["role"], "label": row["label"], "client_id": row["client_id"],
+            "public": pub, "set": {a: a in row["sealed"] for a, _b, s, *_ in spec["fields"] if s},
+            "status": row["status"], "updated_at": row["updated_at"], "connected": "session" in (row["sealed"] or {}) and row["status"] == "connected"}
+
+
+class Bad(ValueError):
+    pass
+
+
+_ID = re.compile(r"^[A-Za-z0-9_.@-]{2,40}$")
+
+
+def check(broker, values, old=None):
+    """→ (client_id, public, sealed) after the checks. old = the stored row on an edit (an empty secret keeps the saved one)"""
+    spec = FORMS.get(broker)
+    if not spec:
+        raise Bad("Choose Flattrade or Shoonya")
+    known = {f[0] for f in spec["fields"]}
+    extra = set(values) - known
+    if extra:
+        raise Bad(f"Unknown field: {sorted(extra)[0]}")
+    public, sealed = dict(old["public"]) if old else {}, dict(old["sealed"]) if old else {}
+    cid = (old or {}).get("client_id")
+    for key, label, secret, required, _p, _h in spec["fields"]:
+        v = values.get(key)
+        v = v.strip() if isinstance(v, str) else None
+        if v and len(v) > 300:
+            raise Bad(f"{label} is too long")
+        if key == "client_id":
+            if v:
+                if not _ID.match(v):
+                    raise Bad("The client / user ID has letters, digits and _ . - @ only")
+                cid = v
+            if not cid:
+                raise Bad(f"{label} is needed")
+            continue
+        if secret:
+            if v:
+                sealed[key] = seal(key, v)
+            elif required and key not in sealed:
+                raise Bad(f"{label} is needed")
+        else:
+            if v:
+                public[key] = v
+            elif v == "" and key in public:                       # an emptied optional field is removed
+                public.pop(key)
+            if required and not public.get(key):
+                raise Bad(f"{label} is needed")
+    return cid, public, sealed
+
+
+def secrets(row):
+    """the engine's view (never the page's): every saved field in clear text"""
+    return {"client_id": row["client_id"], **row["public"], **{k: unseal(k, v) for k, v in row["sealed"].items()}}
+
+
+def to_json(d):
+    return json.dumps(d)

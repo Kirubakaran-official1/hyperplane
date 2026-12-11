@@ -1,0 +1,17 @@
+# lens_core — the engine's hot loops in Rust (owner 2026-11-26: "extreme speed with absolute accuracy … move the most time-taking part
+# to Rust"). Plain C functions (no crates, no Python headers) loaded by backend/app/engine/core.py with ctypes; the Python engine stays the
+# exact reference and the fallback. Built by the builder stage of backend/Dockerfile (x86 laptop and the ARM server alike).
+[package]
+name = "lens_core"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false

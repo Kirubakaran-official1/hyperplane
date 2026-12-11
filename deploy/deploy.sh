@@ -9,9 +9,10 @@ docker network create qf-edge >/dev/null 2>&1 || true      # shared with Hyperpl
 docker compose up -d --build --remove-orphans
 # Hyperplane LENS (folder lens/, its own docker stack): updated AFTER Hyperplane, and only once it is set up (lens/.env, made by
 # bash lens/deploy/setup.sh). A Lens problem only prints a warning — it never stops or undoes Hyperplane's deploy.
+# Lens's own script never restarts its live service in market hours (live trading keeps running): bash lens/deploy/deploy.sh [--live]
 if [ -f lens/.env ]; then
   echo "▶ Updating Hyperplane LENS..."
-  (cd lens && docker compose up -d --build --remove-orphans) || echo "⚠ Lens did not update — Hyperplane is fine. See: cd lens && docker compose logs"
+  bash lens/deploy/deploy.sh < /dev/null || echo "⚠ Lens did not update — Hyperplane is fine. See: cd lens && docker compose logs"
 fi
 docker image prune -f >/dev/null
 echo "✓ Deployed $(git log -1 --format='%h %s')"

@@ -1,0 +1,125 @@
+// Brokers (owner 2026-12-09: "a frontend to enter those details in Lens as the broker integration … not in the chat … proper placeholders
+// based on the broker I choose"). Each person's own accounts; the server seals every key and never sends it back — a saved key shows as "saved".
+import React, { useEffect, useState } from "react";
+import { api, Info } from "./ui.jsx";
+
+const fmt = s => (s ? new Date(s).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+
+export function Brokers() {
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [edit, setEdit] = useState(null);       // edit: {broker} new · {acc} existing
+  const load = () => api("/api/brokers").then(setD).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const back = new URLSearchParams(window.location.search).get("flattrade");      // back from Flattrade's sign-in page
+  const BACK = { ok: "Flattrade is signed in for today.", failed: "Flattrade refused the sign-in — see the account's note.", "no-account": "No Flattrade account here has that client ID — add it first.", "no-code": "Flattrade sent no code back." };
+  if (!d) return <p className="muted">{err || "Loading…"}</p>;
+  const del = async a => {
+    if (!window.confirm(`Remove ${a.name} ${a.client_id}? Its saved keys are deleted.`)) return;
+    try { await api(`/api/brokers/${a.id}`, { method: "POST", json: { delete: true } }); load(); } catch (e) { setErr(e.message); }
+  };
+  return (<div className="bk" id="brokers">
+    <div className="card c-pad bk-hero">
+      <div><h3>Brokers</h3>
+        <p className="muted">Connect the brokers Lens places orders with. Your keys are encrypted on the server and never shown
+          again — not even to you; type a new value to replace one.</p></div>
+      {!edit && <button type="button" className="primary" id="bk-add" onClick={() => setEdit({})}>+ Add a broker</button>}
+    </div>
+    {err && <div className="err" id="bk-err">{err}</div>}
+    {back && BACK[back] && <div className={back === "ok" ? "note-box" : "err-box"} id="bk-back">{BACK[back]}</div>}
+    {edit && <BrokerForm d={d} edit={edit} onDone={() => { setEdit(null); setErr(""); load(); }} onCancel={() => setEdit(null)}/>}
+    {!d.accounts.length && !edit ? <div className="card empty" id="bk-empty">No broker yet — “Add a broker” to start.</div> :
+      <div className="bk-list" id="bk-list">{d.accounts.map(a => <div key={a.id} className="card c-pad bk-acc" data-acc={a.id} data-broker={a.broker}>
+        <div className="bk-acc-h"><b>{a.name}</b><span className={`chip tag ${a.role === "orders" ? "run" : ""}`}>{a.role === "orders" ? "Orders" : "Data"}</span>
+          {a.label && <span className="muted">{a.label}</span>}</div>
+        <div className="bk-kv"><span>ID <b>{a.client_id}</b></span>
+          {Object.entries(a.public).filter(([k]) => d.forms[a.broker].fields.some(f => f.key === k)).map(([k, v]) => <span key={k}>{d.forms[a.broker].fields.find(f => f.key === k).label} <b>{v}</b></span>)}
+          {Object.entries(a.set).map(([k, on]) => <span key={k} className={on ? "" : "muted"}>{d.forms[a.broker].fields.find(f => f.key === k).label} <b>{on ? "saved" : "—"}</b></span>)}</div>
+        {a.role === "orders" && <Orders a={a} reload={load}/>}
+        <div className="bk-acc-f"><small className="muted">Saved {fmt(a.updated_at)}</small>
+          <button type="button" className="sm" data-edit={a.id} onClick={() => setEdit({ acc: a })}>Edit</button>
+          <button type="button" className="sm" data-del={a.id} onClick={() => del(a)}>Remove</button></div>
+      </div>)}</div>}
+    <div className="card c-pad bk-note" id="bk-note"><h4>Before real orders</h4>
+      <ul>
+        <li>SEBI: API orders are accepted only from a <b>static IP registered with the broker</b>. Register the Lens server's IP with each broker
+          {d.server_ip ? <>: <b id="bk-ip">{d.server_ip}</b></> : " (shown here once Lens runs on the server)"}.</li>
+        <li>Ask each broker for an <b>Algo ID</b> and add it here — every API order must carry it.</li>
+        <li>Flattrade's API key needs a Redirect URL: <code id="bk-redirect">{`${window.location.origin}/api/brokers/flattrade/callback`}</code> (on the server: https://lens.quantfriday.in/api/brokers/flattrade/callback). Then Connect opens Flattrade's sign-in each morning.</li>
+      </ul></div>
+  </div>);
+}
+
+// owner 2026-12-11 ("I want to test placing the order in Shoonya"): sign in (read-only) and a real test order that cannot fill, cancelled at once
+function Orders({ a, reload }) {
+  const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false);
+  const p = a.public || {};
+  const connect = async () => {
+    setBusy("connect"); setMsg(null);
+    try { const r = await api(`/api/brokers/${a.id}/connect`, { method: "POST" });
+      if (r.url) { window.location.href = r.url; return; }             // Flattrade: its own sign-in page, then back here through the callback
+      setMsg({ ok: true, lines: [`Signed in as ${r.name || a.client_id}`, ...Object.entries(r.funds || {}).map(([k, v]) => `${k}: ${v}`)] }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); reload(); } finally { setBusy(""); }
+  };
+  const test = async () => {
+    setAsk(false); setBusy("test"); setMsg(null);
+    try { const r = await api(`/api/brokers/${a.id}/test-order`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(s => `${s.ok ? "✓" : "✗"} ${s.text}`) }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); } finally { setBusy(""); }
+  };
+  useEffect(() => { if (!ask) return; const k = e => e.key === "Escape" && setAsk(false); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [ask]);
+  return (<div className="bk-conn" data-conn={a.id}>
+    <div className="bk-conn-row">
+      <span className={`dp-dot ${a.connected ? "on" : "off"}`} aria-hidden="true">{a.connected ? "✓" : "–"}</span>
+      <span>{a.connected ? <>Signed in{p.name ? <> as <b>{p.name}</b></> : null} · {fmt(p.session_at)}</> : p.note ? <span className="bk-bad">{p.note}</span> : "Not signed in today"}</span>
+      <span className="bk-conn-acts">
+        <button type="button" className="sm" id={`bk-connect-${a.id}`} disabled={!!busy} onClick={connect}>{busy === "connect" ? "Signing in…" : a.connected ? "Sign in again" : "Connect"}</button>
+        <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button></span>
+    </div>
+    {msg && <div className={msg.ok ? "note-box" : "err-box"} id={`bk-msg-${a.id}`}>{msg.lines.map((l, i) => <div key={i}>{l}</div>)}</div>}
+    {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
+      <div className="modal-h"><h3>Place a real test order?</h3></div>
+      <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option of the nearest expiry at <b>half its last price</b>,
+        so it cannot fill, reads it back from the order book, and cancels it at once. It shows whether sign-in, your IP, the Algo ID and the order path work.</p>
+        <p className="muted">The broker accepts API orders only from the IP registered with it — from any other place it is refused, and Lens shows the broker's words.</p></div>
+      <div className="modal-f"><button type="button" onClick={() => setAsk(false)}>Cancel</button><button type="button" className="primary" id="bk-test-ok" onClick={test}>Place and cancel</button></div>
+    </div></div>}
+  </div>);
+}
+
+function BrokerForm({ d, edit, onDone, onCancel }) {
+  const acc = edit.acc;
+  const [broker, setBroker] = useState(acc ? acc.broker : null), [label, setLabel] = useState(acc ? acc.label : "");
+  const [vals, setVals] = useState(() => (acc ? { client_id: acc.client_id, ...acc.public } : {})), [show, setShow] = useState({}), [clear, setClear] = useState([]);
+  const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const f = broker && d.forms[broker];
+  const save = async () => {
+    setBusy(true); setErr("");
+    try {
+      const values = Object.fromEntries(f.fields.map(x => [x.key, vals[x.key] ?? (x.secret ? null : "")]).filter(([k, v]) => v !== null && !(acc && f.fields.find(x => x.key === k).secret && v === "")));
+      if (acc) await api(`/api/brokers/${acc.id}`, { method: "POST", json: { label, values, clear } });
+      else await api("/api/brokers", { method: "POST", json: { broker, label, values } });
+      onDone();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (<div className="card c-pad bk-form" id="bk-form">
+    <div className="bk-sh"><h4>{acc ? `Edit ${acc.name}` : "Add a broker"}</h4></div>
+    {!acc && <div className="bk-pick" id="bk-pick">{Object.entries(d.forms).map(([k, x]) => <button key={k} type="button" data-broker={k}
+      className={`bk-card ${broker === k ? "on" : ""}`} onClick={() => { setBroker(k); setVals({}); setShow({}); }}>
+      <b>{x.name}</b><span className={`chip tag ${x.role === "orders" ? "run" : ""}`}>{x.role === "orders" ? "Orders" : "Data"}</span><small>{x.about}</small></button>)}</div>}
+    {f && <>
+      <div className="bk-fields" id="bk-fields">
+        <label className="fld"><span>Name for this account <small className="muted">(optional)</small></span>
+          <input id="bk-f-label" value={label} maxLength={60} placeholder={`e.g. My ${f.name}`} onChange={e => setLabel(e.target.value)}/></label>
+        {f.fields.map(x => { const saved = acc && x.secret && acc.set[x.key] && !clear.includes(x.key);
+          return <label key={x.key} className="fld" data-field={x.key}><span>{x.label}{x.required ? <em className="bk-req"> *</em> : <small className="muted"> (optional)</small>} <Info>{x.help}</Info></span>
+            <span className="bk-in"><input id={`bk-f-${x.key}`} type={x.secret && !show[x.key] ? "password" : "text"} autoComplete="off" spellCheck={false} maxLength={300}
+              value={vals[x.key] ?? ""} placeholder={saved ? "Saved — type a new value to replace it" : x.placeholder}
+              onChange={e => setVals({ ...vals, [x.key]: e.target.value })}/>
+              {x.secret && <button type="button" className="sm bk-eye" aria-label={show[x.key] ? "Hide" : "Show"} onClick={() => setShow({ ...show, [x.key]: !show[x.key] })}>{show[x.key] ? "Hide" : "Show"}</button>}
+              {saved && !x.required && <button type="button" className="sm" data-clear={x.key} onClick={() => setClear([...clear, x.key])}>Remove</button>}</span></label>; })}
+      </div>
+      {err && <div className="err" id="bk-form-err">{err}</div>}
+      <div className="pm-foot"><small className="muted">Encrypted on the server — never shown again.</small>
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="primary" id="bk-save" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button></div></>}
+    {!f && <div className="pm-foot"><button type="button" onClick={onCancel}>Cancel</button></div>}
+  </div>);
+}

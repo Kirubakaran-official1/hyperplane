@@ -134,3 +134,2435 @@ worker.
   pause / resume / worker restart, packing, RSS < 500 MB, the data checks, Standard's day allowance, an expired sign-in, and the screens.
 - `lab_test.py` points Lens at the stand-in through `FYERS_API_BASE` in `lens/.env` and removes that line afterwards.
 - **Real Fyers is never called by the tests.**
+
+## Backtest engine, step 1: data blocks + engine core (2026-11-21)
+**Owner decisions:**
+- superseded the same day (see "The Lens app" below): backtests live in the Lens app for every approved Lens user;
+- strikes by premium (nearest / at or below / at or above ₹X) or ATM / ITM n / OTM n, mirrored for CE and PE;
+- **today's lot size always** (`lot_sizes`, refreshed daily from Fyers' public NSE_FO / BSE_FO symbol lists: column 4 = lot,
+  column 14 = underlying, futures rows);
+- build order: blocks + engine core first; then the full indicator set, legs / adjustments / options, the builder screens, and the
+  results page (equity curve, heatmap). Probability testing comes later.
+
+**Download plan (lab.py):**
+- `parse_option` reads the exact Fyers formats: monthly `NAME YY MON strike CE`, weekly `NAME YY [1-9OND] DD strike CE`.
+- Option windows cover each expiry's whole life: weekly 14 days, monthly 60, with strikes ± width around the index range of that window.
+
+**Data blocks (`app/blocks.py`):**
+- `{BLOCKS}/{IDX}/{YYYY}/{date}/`:
+  - `spot.npy` (375, 5);
+  - `fut.npy` (k, 375, 6), nearest expiry first;
+  - `opt_{expiry}.zst`: (S, 2, 375, 4) float32, byte-shuffled + zstd, with only the strikes within ± width of that day's range;
+  - `meta.json`.
+- Built from the Parquet **files only** (no database): a futures contract's expiry = its last trading day; monthly = the last option
+  expiry of its month.
+- Missing minutes take the previous close (volume 0). Before the first trade an option stays NaN.
+- Built into `{IDX}.building`, then swapped in.
+
+**Engine (`app/engine/`):**
+- `indicators.py`: catalogue `candle` (shift = previous candle), `sma`, `ema`, `rsi`, `atr`, `supertrend`, `macd`, `bollinger`, `vwap`,
+  `cpr`, `cci`, `donchian`.
+  - Timeframes 1 / 3 / 5 / 10 / 15 / 30 / 45 / 60 minutes; source spot or fut; candle or heikin_ashi.
+  - A bar's value is visible from its last minute (no look-ahead). Warm-up: 40 trading days.
+- `strategy.py`: the strategy as data (documented in the file), validated by `normalize` with plain messages; `SAMPLE`.
+- `sim.py`:
+  - conditions are whole-array maths; the minute loop runs only while looking for an entry or while a trade is open;
+  - signal at minute t, fill at the open of t + 1; one trade at a time; the first case whose entry is true trades;
+  - exit when the case's exit condition is true (next minute's open), when all legs hit SL / TP (SL first in the same minute), or at the
+    end time;
+  - intraday only in this version.
+- `metrics.py`: the owner's results numbers.
+  - Risk per trade = Kelly × 5 (matches the owner's 2.45).
+  - Drawdown days = trading days from the peak until the curve is back at that peak.
+  - Breakdowns are stored as lists, because JSONB re-sorts object keys.
+- `runner.py` (container **lens-engine**, ENGINE_WORKERS = 2 by default): a process pool working the `bt_runs` queue (kinds backtest and
+  blocks), with at most 20 waiting.
+
+**Routes:** Lens `/internal/admin/bt/{info, runs, runs/{id}, blocks}` ← Hyperplane `/api/admin/lens/bt/*` (path allow-list, admin_user).
+
+**Tests (Hyperplane scratchpad):**
+- `engine_unit.py`, in a one-off lens container with MARKET_DIR / BLOCKS_DIR in /tmp:
+  - a made-up NIFTY market (Black-Scholes chains) written via `lab.write_parquet` + `pack_expiry`, cached in the docker volume
+    `lens_test_market`;
+  - checks the blocks against the source, the indicators against plain step-by-step calculations, no look-ahead, every trade's
+    strike / times / P&L re-computed from the source prices, ITM / OTM / premium, SL, TP, max trades, today's lot, and speed.
+- `engine_e2e.py`: `LENS_MARKET_DIR` / `LENS_BLOCKS_DIR` in `lens/.env` point at `data/blocks/_t`. It covers the build button,
+  4 parallel runs, the limits, cancel, delete, the screens, and the clean-up.
+
+## The Lens app (2026-11-21): backtests for every approved Lens user; the admin keeps only the control
+**Owner:**
+- "all the backtest features in the Lens app, not under the admin"; "the admin app only for the major control";
+- "a side nav like Hyperplane — Dashboard, Quants"; "folders one level"; "create quant on top"; "the builder user-friendly, not code";
+- "the result page like the image".
+
+**Admin (Hyperplane):**
+- People, Sign-ins and the Fyers Data Lab, including **Backtest data**: build the day blocks, lot sizes and a 7-day usage count, from
+  `GET /api/admin/lens/bt/info` and `POST …/blocks`.
+- The admin never sees strategies or results.
+
+**Data (`db.py`):**
+- `lens_folders` (one level, unique name per person);
+- `lens_quants`: name, folder, strategy (the builder's own JSON, with display names), favourite, `last_run_id`;
+- `bt_runs.user_id` + `quant_id`; deleting a quant deletes its runs.
+
+**API (`main.py`, all `Depends(current)`, own rows only):**
+- `/api/dash`;
+- `/api/folders` (+ `/{id}` rename / delete; the quants stay);
+- `/api/quants` (+ `/{id}` GET; POST rename / move / favourite, run only a never-run quant; `/{id}/delete`; `/{id}/optimise` GET / POST);
+- `/api/bt/info`;
+- `/api/bt/runs/{id}` (one run's result), plus cancel / delete; `/api/bt/runs/{id}/trades/{no}` (one trade minute by minute); `/api/opt/{id}`;
+- `/api/account/profile`, `/api/account/password` (bumps `session_ver`, re-issues this device's cookie).
+
+**Limits:** 3 open runs per person, 20 overall.
+
+**Screens (`frontend/src`):**
+- `app.jsx`: shell; side rail copied from Hyperplane's `.sn`; account menu (Account, dark mode, sign out); routes `/`, `/quants`,
+  `/quants/new` (`?from=<id>` = Copy and edit), `/quants/:id`, `/quants/:id/optimise` (`?job=<id>`), `/portfolio?q=<ids>`, `/runs/:id`.
+- `dashboard.jsx`; `quants.jsx` (folder sections, row numbers, tick boxes for a portfolio, Copy and edit, ⋯ menu: Move / Delete).
+- `builder.jsx` (form; an indicator pop-up; Entry / Exit rows with AND/OR; the legs table; trading window).
+- `results.jsx` + `charts.jsx`:
+  - the profit curve with crosshair;
+  - hit/miss and profit/loss bars, colours validated with the dataviz validator;
+  - the year × month heat grid (full width; hover = profit only, click = the month's details);
+  - transactions with CSV, each with peak · low and a minute-by-minute chart.
+- Styles in `app.css.js`.
+
+**Tests:**
+- `lens_app_test.py` (Selenium click-through, 30+ checks, phone widths);
+- `engine_e2e.py` (API, privacy, limits, admin);
+- `engine_unit.py`.
+
+## Round 30 (2026-11-21): the owner's 21 points
+**Quants:**
+- One quant = one id (shown as `Q12`) = one result. Once run, its strategy never changes and it never runs again (the API answers 409).
+- Edit and Run again are gone; **Copy and edit** (`/quants/new?from=<id>`) builds a new quant. The builder's only action is
+  **Run backtest**.
+- Name, folder and star can still change.
+
+**Engine (`engine/`):**
+- Premium strikes: `sim.by_premium` walks out from the ATM and stops at the first crossing of ₹X. Far strikes with stale prices are never
+  reached.
+- Slippage: `options.slippage_pct`, 0 – 5. A buy fills higher, a sell lower, at entry and at exit. SL / TP are measured from the filled
+  entry.
+- Illiquid: a leg whose open, high, low and close stayed one price from entry to exit; a trade with such a leg is `illiquid`.
+  - Left out of the stored metrics and, by default, of the result page.
+  - The page has a tick box to include them.
+- Each trade stores `em` / `xm`, its legs' `ref` / `xm`, and `peak` / `low`, marked at each minute's close. `sim.trade_path` rebuilds
+  the minute path from the blocks.
+- Warm-up:
+  - `indicators.warmup_bars` / `warmup_days`: Wilder 5×, EMA 3×, windows 1× the period; days = bars ÷ bars per day + 1.
+  - `strategy.normalize` adds `warmup`.
+  - `Market(warm, history)` always loads at least `HISTORY` = 40 days before the start, and trading starts at `max(start, warm)`.
+  - The result says when trading began later.
+- Metrics:
+  - Sharpe = mean ÷ sd of the daily profit × √252, over every run day (0 on days without a trade).
+  - The equity series covers traded days only.
+  - Results also keep `run_days`, `illiquid`, `slippage_pct` and `warmup`.
+
+**Result page:**
+- `stats.js` recomputes every number in the browser (the tests check it equals `metrics.py`), so these filters change everything at once:
+  - the illiquid tick box;
+  - the leg chooser (multi-leg);
+  - a portfolio.
+- The curve: green above zero, red below.
+- The drawdown chart: Cumulative / Daily.
+- 8 metric cards, each explanation behind an "i" (`ui.Info`).
+- Per-trade chart pop-up.
+
+**Shell:**
+- The side nav folds to icons («, remembered in localStorage).
+- New aperture logo, also used as `public/favicon.svg`.
+
+**Portfolio** (`portfolio.jsx`, nothing stored):
+- The ticked quants' trades together.
+- What each quant brought.
+- The worst fall together vs added up.
+
+**Optimiser** (`engine/optimise.py`, `optimise.jsx`, bt_runs kind `optimise`):
+- Knobs (≤ 6):
+  - indicator params and tf;
+  - condition numbers;
+  - SL / TP values;
+  - ITM / OTM steps;
+  - premium.
+- Search:
+  - every combination (≤ 2,000);
+  - or a genetic search (budget ≤ 1,000; population ≤ 24, tournament of 3, uniform crossover, mutation ±1 – 2 steps, one newcomer a
+    generation, stops after 8 generations without a better setting).
+- Each setting runs once over the whole period:
+  - ranked on the first part only (in-sample);
+  - the last 20 / 30 / 40 % stays unseen;
+  - "holds up" = an unseen profit > 0 with at least half the in-sample Sharpe.
+- Also reported:
+  - anchored walk-forward in 5 pieces;
+  - Monte Carlo (the best setting's trades bootstrapped 2,000 times: chance of a loss, profit and drawdown ranges);
+  - η² per knob;
+  - a two-knob grid.
+- Runs and limits:
+  - computed indicators are shared between tests (`Run(cache=)`, ≤ 300 MB);
+  - `Market(chains=400)`;
+  - at most `ENGINE_WORKERS − 1` searches at once, so one worker always stays free for backtests;
+  - one search per person;
+  - `OPT_SECONDS` = 1,800.
+- **Run as a new quant** creates and runs a quant with those settings; with 40+ days of history it gives exactly the search's numbers.
+
+**Tests:**
+- `engine_unit.py`: 60 checks;
+- `opt_unit.py`: the optimiser, re-computed from ordinary backtests;
+- `engine_e2e.py`: the trade chart, privacy, and the browser numbers equal the engine's;
+- `lens_app_test.py`: the whole app, including the optimiser and the portfolio.
+
+## Round 31 (2026-11-22): the market data plan, indicators on an option, the move to production
+**Download plan** (`lab.plan_bulk`; owner: "options from 1 Jan 2020, 3 months before as buffer; ±20 strikes; spot and futures from 2017"):
+- **Start dates:**
+  - the index from `spot_from`, default `INDICES.spot_from` = 2017-07-01 (Fyers' first 1-minute data);
+  - futures from `fno_from` (Fyers keeps expired contracts from Oct 2018; BSE from Aug 2023);
+  - options from `opt_from`, default `OPT_FROM` = 2019-10-01.
+- **Strikes:** ±`WIDTH` = 20 around the index's range over each contract's window.
+- **Windows** (`WINDOW`):
+  - weekly contracts: their last 16 days (their own week + the week before, as history for indicators on the option);
+  - monthly contracts: their last 66 days;
+  - futures: their last 95 days.
+- **Weekly or monthly:**
+  - "weekly" takes every expiry (the month's last weekly is that week's contract);
+  - "monthly" only = futures-expiry dates.
+- **Expiries** are listed up to end + 95 days, so contracts alive on the end date are included up to it. Running contracts come from
+  Fyers' public symbol list (`fy.SYMBOLS`, `live_contracts`; column 8 = expiry, 9 = symbol, 13 = underlying).
+- **Only missing days are planned** (`_gaps`: anything planned counts, keyed by index / kind / expiry / strike / CE-PE, not by symbol).
+  - "Bring the data up to a date" = the last bulk job's params with a new `end`.
+  - `nightly` = the same up to `data_end()` (today after 15:45 IST).
+- **Files:**
+  - futures are named `{expiry}.parquet`; a later piece is merged in (`merge_into`); older symbol-named files are renamed
+    (`_rename_old_futures`);
+  - option pieces land in `_parts/{strike}{cp}_{from}.parquet`;
+  - `pack_expiry` merges them with the expiry's file (`DISTINCT ON strike, cp, ts`).
+- **Dashboard:** `lab.coverage()` feeds Market data (in `/internal/admin/fyers/status` → `market`).
+
+**Blocks** (`blocks.py`):
+- Options are `(S, 2, 375, 6)` with volume and OI.
+- OI carries forward over missing minutes (`ffill(carry=)`), and the futures' OI does too.
+- Monthly = a futures expiry.
+- `summary.kinds` = for current / next week and month, the days, first and last; plus `opt_first` / `opt_last`.
+
+**Engine:**
+- `engine/optind.py`: indicators with `source: "opt"` and `option: {expiry, cp, strike}`.
+  - Each day the contract is fixed at 09:15: ATM / ITM n / OTM n by the index's open, premium by the 09:15 opens.
+  - The indicator runs on that contract's own minutes, with its earlier stored days as warm-up.
+  - It keeps `_exp` / `_k` per day.
+- A leg with `strike: {"by": "ind", "ind": id}` trades that contract; `normalize` copies the indicator's expiry and CE / PE to the leg.
+- `optind.pick` is shared with `sim.open_leg`.
+- The optimiser can vary an option indicator's strike `n` / premium.
+
+**Builder:**
+- Expiry choices are offered when they exist on ≥ 90% of the option days (`kindOk`).
+- ITM / OTM go 1 – 20.
+- Field: Option opens `OptionPick`.
+- Strike "Same as <indicator>".
+- From / to are limited and clamped to the days the quant's option choices exist (`span`, `fit`).
+- Trading times 09:15 – 15:29.
+
+**Move to production:**
+- `deploy/export-market.ps1` (local) packs:
+  - `market.tar` (data/market + data/blocks);
+  - `catalogue.sql` (the market tables only: manifest, expiries, spot_daily, depth, quality, jobs — loaded as one transaction);
+  - SHA-256 files.
+- `deploy/import-market.sh` (server):
+  1. checks the checksums;
+  2. pauses the downloader and the engine;
+  3. loads the list (`psql -1`; a failure changes nothing);
+  4. replaces the data folders;
+  5. restarts.
+
+**Tests:**
+- `data_test.py` runs in a throwaway stack (`dt/compose.yml`, own DB + folders, the stand-in Fyers with a symbol list). It covers:
+  - the plan, the download and the update to today;
+  - merges, nightly, blocks and coverage.
+- `engine_unit.py` §6: option blocks, option indicators recomputed independently, legs on the indicator's contract.
+- `lens_app_test.py`: the option indicator and "Same as" in the builder.
+- `admin_market_check.py`: a read-only check of Market data and Bulk download.
+- Export/import tried end to end on a throwaway "server" stack (a broken list changes nothing; a good one gives identical counts).
+
+## Round 32 (2026-11-24): the data console (Hyperplane ⚙ Admin → Lens admin → Fyers Data Lab → Data console)
+Owner: "a better data management console in the admin — what data I have, from and to; load specific data before and after what I have;
+one index alone; very user friendly; for governance and maintenance". It replaces the Market data and Bulk download tabs.
+
+**What the console shows:**
+- One card per index, with a row per data set (index minutes, futures, weekly options, monthly options).
+- Each row (`lab.coverage`):
+  - its state (Complete / Has gaps / Loading / Not loaded), from → to;
+  - a time line since Fyers' first day (`avail_from`: the History depth finding for the index, else `fno_from`);
+  - contracts, strikes per expiry, size;
+  - missing: trading days without index minutes, or unstored expiries between the first and last stored one.
+
+**Load pop-up** (a `bulk` job):
+- Which days:
+  - Newer days: `starts` per index = the data sets' own first days, up to a date;
+  - Older days: from a date to the day before the newest first day;
+  - A date range;
+  - Everything Fyers has.
+- Before it starts, `POST /internal/admin/fyers/estimate` shows requests, time (Fyers' recent ms per request) and size.
+  - It uses the known expiry lists and what is stored, and a calendar count for stretches not listed yet.
+
+**Delete pop-up** (a `delete` job, run by the worker):
+- Index (or all), data set (or all), everything / before / after a date. Whole pieces only (index pieces; futures and options by expiry).
+- `POST /preview` shows what goes first.
+- "Clear everything" needs `confirm: "CLEAR"`. It keeps the index levels and expiry lists.
+- If an index has no minutes left, the block build removes its blocks.
+
+**Bring everything up to a date** (an `update` job):
+- `lab.update_params` = every index and data set that has data, from its own first day.
+- Monthly counts only when monthly contracts were loaded over their full window; a weekly load also stores the month's last contract for 16 days.
+- The evening `nightly` job uses it too; the admin can switch it off (`fyers_settings.nightly_on`).
+
+**Rules and record:**
+- One data job at a time (bulk / update / delete / speed / nightly).
+- Activity log = `fyers_jobs` (the last 200: who, what in words, result), with Excel export.
+- Hyperplane proxy allowlist: `estimate`, `preview`.
+
+**Tests:**
+- `data_test.py` §6 (throwaway stack): the console's coverage, the estimate against what is planned, older days, update, delete before / after, clear everything.
+- `console_test.py` (real local, read-only except the owner's requested Clear everything).
+
+## Round 33 (2026-11-24): futures from 2019 in the builder, faster loading, smooth growth, search limits from the admin
+**Builder:** with an option leg or option indicator, the dates stop at the option data. The hint says the index and futures go further back;
+**Use all stored dates** sets the widest range.
+
+**Loading:** `blocks.build` also writes `{INDEX}/_year/{YYYY}.npz` + `.json` (index and futures minutes plus day metas). `Market` reads them,
+and falls back to the day files for older blocks. A 7-year load took 22 s from about 5,000 small files.
+
+**Search (`engine/optimise.py`):**
+- Each tested setting keeps one compact row (`FIELDS` for first part / unseen part / whole period / the 4 walk-forward pieces), not its
+  trades, so lakhs fit. The best setting and the walk-forward choices are re-run at the end for their curves and Monte Carlo.
+- New target **smooth** (default): the R² of the cumulative daily profit × 100, cut by (⅓ ÷ the best day's share of the profit) when one
+  day made more than a third. `best_day` is shown too.
+- Values per number up to 10,000; up to 8 numbers; indicator settings 0 – 1,00,000.
+
+**Limits:**
+- `lens_limits` holds `opt_max_combos` (default 2,00,000) and `opt_max_hours` (default 12).
+- Set in Hyperplane ⚙ Admin → Lens admin → Fyers Data Lab → Backtest data → Search limits (`POST /internal/admin/bt/limits`).
+- Lens enforces them, and shows the expected time from the quant's measured seconds per test.
+
+**The api() error** names the field and the reason (no bare "Something went wrong").
+
+## Round 34 (2026-11-24): machine & speed from the admin (the laptop uses 12 cores; the server stays small)
+**Docker shares** come from `lens/.env`:
+- `ENGINE_CPUS` / `ENGINE_MEM` and `WORKER_CPUS` / `WORKER_MEM`;
+- server defaults are 1.5 / 1536m and 1.0 / 768m;
+- the owner's laptop (Ultra 9, 32 GB; Docker on Windows has 16 GB) uses 12 / 12g and 2 / 2g.
+
+**Admin settings** live in `lens_limits`: `dl_at_once`, `engine_workers`, `search_cores`. The engine reports what its container may use in
+`machine` (cgroup cpu.max / memory.max). They are set in Hyperplane ⚙ Admin → Lens admin → Fyers Data Lab → Backtest data → **Machine & speed**:
+- the server: 1 · 2 · 1;
+- the laptop: 6 · 4 · 10.
+
+**Downloads** (`lab.run_bulk`):
+- `at_once` lanes, each with its own DB connection, each claiming pieces with `FOR UPDATE SKIP LOCKED` (`_claim`).
+- Per-file locks guard the futures merges and the option packing.
+- One shared limiter in `fyers.py` (`_SEC` / `_MIN` / `_PAUSE`): 80 % of the plan for all lanes together, and a limit hit pauses every lane.
+- A job reads `at_once` when it starts (pause and resume to change it).
+- Measured on the laptop: 43 → ~310 requests a minute, 0 failures.
+
+**Engine:**
+- The pool is 16; "backtests at once" is read every turn; one worker stays free while a search runs.
+- A search uses `min(search_cores, the container's cores)` forked processes (`optimise._eval`, the market data shared copy-on-write), and
+  gives the same result as one core (`opt_unit.py`).
+
+The Intel Arc graphics chip is not used (numpy on the CPU).
+
+
+## Round 35 (2026-11-24): goals with priority, slippage on the result page, Local / Server switch, a safer Fyers rate
+**Goals** (optimiser), in `engine/optimise.py` `GOALS`:
+- Steady growth `smooth`, Less drawdown `max_dd`↓, More profit, Good Kelly, Good Sharpe ratio, Fewer trades↓, Winning probability, Profit ÷ drawdown.
+- They are picked in order on the search page (`GoalPicker`, ↑ ↓ ×). The n goals weigh n, n−1 … (3 goals: 50 · 33 · 17 %).
+- The score (0 – 100) = the weighted percentile of each setting among the settings with enough trades (`score`, `pct`; ties share their place).
+- The smart search rescoring runs every generation (`rescore`); walk-forward picks by the score on its training days.
+- The job stores `goals` and `target: "score"`. Old jobs with one target still show.
+
+**Slippage** is no longer in the builder:
+- On the result page (`#r-slip`), `stats.withSlippage` takes the run's own slippage out of every fill and puts the typed one in.
+- The exits stay where the run made them. It is exact for exits by rule or end time (the engine at 0.5 % vs the page: within ₹0.01 a trade). With
+  a stop loss or take profit in %, the engine's levels would move with the fill, so the result there is close, not exact.
+- Portfolio trades carry `_slip0` from their own run. The search page has its own slippage (`OptIn.slippage_pct` → `base.options`).
+
+**Machine & speed** has a Local / Server switch (`lens_limits.profile`: server / local / custom):
+- Server: 1 · 2 · 1 · 20,000 · 4 h;
+- Local: 6 · 4 · 10 · 2,00,000 · 12 h;
+- editing a number makes it "custom". The laptop is set to Local.
+
+**Fyers rate:**
+- At ~390 requests a minute Prime returned 429 twice (18:16 and 18:29 IST), although the plan says 500.
+- `fyers._CAP` now holds every lane to ≤ 300 a minute (`FYERS_MAX_PER_MIN`), and after a hit to 80 % of the rate that hit.
+- Job 43 (NIFTY weekly) is waiting until 00:05 because of the 2-hits-a-day stop.
+
+Tests: `opt_unit.py` (goals), `lens_app_test.py` (goal picker, result-page slippage, `slip_check.mjs` vs the engine) pass.
+
+**Internet drops are never "no data"** (found the same evening):
+- When the laptop's internet dropped (15:21–15:39 and 17:00–17:20), `fyers.call` used to give back the failed answer.
+  - 77 NIFTY weekly expiries (Nov 2020 – Nov 2022) were cached with empty contract lists, so none of their pieces were planned.
+  - 214 pieces were marked `no_data`.
+- Now, after 4 tries, `call` raises `fy.Offline` (a `NotConnected`). The piece goes back to pending and the job waits 2 minutes, then goes on.
+  - `lab.contracts` never keeps or trusts an empty list.
+- Repaired: the empty lists were cleared, every `no_data` / `failed` piece was reset to pending, and job 43 was resumed (it re-plans). All 374 real
+  expiries 2019-10 → 2026-11 now have pieces.
+- 2023-03-30 and 2023-06-29 are holiday dates: those contracts expired the day before and are included.
+- Test: `offline_unit.py`.
+
+## Round 36 (2026-11-24): many more indicators, CPR by day / week / month and category, Math and Previous value
+**The owner's request:** "CPR works only on the daily — and I need the weekly CPR; Fibonacci CPR, classic as default, other CPRs as well"; "the
+indicator count is very less — ADX, Half Trend, Chandelier exit"; plus the list of indicators they use.
+
+**`engine/indicators.py`** has 32 types:
+- **Price:** candle (shift), last N candles, yesterday's candle (days back), candle at a time (start–end, end not included; known from its last
+  minute), VWAP (price typical / close / hl2 / ohlc4).
+- **Moving averages:** SMA, EMA, WMA, HMA.
+- **Trend:** Super Trend, Half Trend (everget), Chandelier exit (everget, use_close), Parabolic SAR (TradingView's ta.sar), ADX (+DI / −DI),
+  Aroon, Ichimoku (the cloud now = span shifted displacement − 1, plus the spans ahead), MACD.
+- **Momentum:** RSI, Stochastic, Stochastic RSI, CCI, Williams %R, Fisher, ROC, Momentum.
+- **Volatility:** ATR (smoothing Wilder / SMA / EMA; SMA is our reading of the owner's "Moving Average For ATR" — to confirm), Bollinger,
+  Keltner (EMA ± k × ATR, TradingView), Donchian (lag = the N candles before).
+- **Levels:** CPR — basis day / week / month, category classic (default) / Fibonacci / Camarilla / Woodie.
+  - Outputs: pivot, BC, TC (TC the upper edge), R1–R4, S1–S4, width % = (TC − BC) ÷ pivot × 100, and range 1 narrow (≤ narrow) / 2 moderate /
+    3 wide (> wide).
+- **Volume:** MFI, OBV (futures / options only).
+
+**Day-based types** (`DAILY`: cpr, yesterday, candle_at) ignore the candle interval: tf is forced to 1. `compute(spec, base, days)` now gets the
+dates (week = ISO week, month = calendar month).
+
+**Choice settings** are strings (`CHOICES`); the candle-at times are `TIMES`. The `/api/bt/info` catalogue sends `choices` and `daily`.
+
+**Strategy** (`strategy.py`):
+- `{"type": "math", "left", "op", "right"}` and `{"type": "prev", "of", "out", "n"}` are items in the indicators list. Each may use only the
+  items above it (prev only of a real indicator).
+- `normalize` turns them into operand trees: math → `{"math": …}`, prev → `{"ind", "out", "ago": n}`. The engine sees only real indicators.
+- Each real indicator gets `agos` ([output, k] pairs). `compute` returns `"<out>@<k>"` (k of its own candles back, at bar level), and
+  `sim.operand` reads it. Option indicators do the same per contract: at 09:15 "1 back" is that contract's previous day.
+- Warm-up adds the candles back. Weekly CPR = 10 days, monthly = 45.
+
+**Builder:**
+- The type list is grouped (optgroups).
+- Math shows left [+ − × ÷] right from the items above. Previous value: indicator / output / candles back.
+- Choice settings are selects; the candle-at times are time inputs. No interval for CPR / yesterday / candle at; there is a CPR note.
+- An item a Math / Previous value uses cannot be deleted, and renames carry over.
+
+**Optimiser:** `knobsOf` skips math / prev and the interval of the day-based types. More whole-number settings were added to `INT_PARAMS` / `INT`.
+
+**Checked:**
+- `ind_ref.py` (pandas-ta + TA-Lib in a throwaway python:3.12 container): ADX / ±DI, Williams %R, CCI, MFI, OBV equal TA-Lib to 1e-9. Keltner,
+  Aroon, Fisher, Ichimoku, Stochastic, Stoch RSI, WMA, HMA, ROC, Momentum, RSI, ATR and Donchian lag also match.
+  - Parabolic SAR = TA-Lib on > 90 % of candles and the same side on > 97 %. TradingView tests the reversal before the two-candle limit, so a
+    flip can be one candle apart.
+  - Half Trend and Chandelier are checked by their rules. CPR is checked by hand for every kind and basis; candle at, yesterday and last N too.
+  - pandas-ta 0.4.71b0's own CCI is wrong, so the test uses TA-Lib.
+- `ind_engine.py` (on the made-up market): Gap % via three math steps, RSI − previous value, weekly Fibonacci CPR = the previous week, all 32
+  types with "2 back", an option RSI one candle back, and the checker's refusals.
+- `engine_unit`, `opt_unit` and `lens_app_test` (+ the new builder section) pass.
+
+**Fyers, the same evening:**
+- A third limit hit came at a steady 300 a minute after 27 minutes. Two of the three hits were lost from the count: the 429's log row was rolled
+  back with the piece.
+- Now a 429 is committed at once. The limiter is ≤ 5 a second (`FYERS_MAX_PER_SEC`) and ≤ 250 a minute; after a hit, one a second fewer.
+- The two lost hits were written into `fyers_calls`. Jobs 43 and 45 wait until 00:05 / 00:10.
+
+## Round 37 (2026-11-24): builder Phase 1 and the Parameter Sweep page
+**The owner's list, built phase by phase** (owner's choice):
+1. The UI: full width, legs, search, brackets, pairs — done this round.
+2. Trailing stop loss (+ book profit P1 / P2, then X / Y) and transaction / daily targets.
+3. Leg-performance conditions (Case 1 Leg 1 Profit %, Already exited …) and adjustments ("Adjust when …" → open / close legs).
+4. Positional trades.
+
+**The owner's answers:**
+- Transaction SL / TP in % = combined P&L ÷ (Σ entry price × qty) × 100; ₹ = rupees; Pts = the legs' points added.
+- Each adjustment runs at most **once per trade**.
+- A positional trade closes **N trading days before expiry** (0 = on expiry day) at the close time.
+
+**Phase 1:**
+- **Page width:** `.page` has no max-width.
+- **Search picker:** `ui.jsx Pick` — type to narrow, ↑ ↓ Enter, Esc; fixed-position pop-up. It is used for the condition values and the indicator type.
+- **Conditions:** each block reads as a sentence (`.cond-say`).
+- **Legs:** one line each (`.legs .opnd` nowrap).
+- **Straddle / strangle:** + Straddle (ATM CE + PE, sell) and + Strangle (OTM 2) add two legs linked by `pair`.
+  - A change to one leg is made to both, except CE / PE. Choosing OTM n names it a strangle.
+  - Unlink; removing one leg unlinks the other. A future or "same as" strike unpairs. The engine ignores `pair`.
+- **Math formula:** `{"type": "math", "expr": [operand | {"op"} | {"paren"}]}`. `strategy._expr` parses it with shunting-yard: brackets, then × ÷, then + −, left to right.
+  - Plain refusals: an unclosed bracket, a sign with no value, two values side by side. The old left / op / right still works.
+  - UI `Formula`: chips, + Value… picker, ( ) + − × ÷ ⌫ Clear, and "✓ Complete / Close n brackets".
+
+**Parameter Sweep** (the optimiser renamed — owner: "a name the top quant companies use"). Each run is "Sweep S<id>" under its quant.
+- **Setup:** sections Indicators (grouped per indicator, with "used in the entry / the exit") · Entry levels · Exit levels · Legs; one compact
+  grid row per number.
+  - An indicator read directly by both the entry and the exit gets "Entry + exit / Entry only / Exit only". `optimise.split_scope` gives
+    that side its own copy (`<id>_exit`, "RSI 14 (exit)"), repoints that side's conditions and moves the knob.
+  - Math / prev keep the original.
+  - "Rank and test" is compact (segmented Search / Unseen). A sticky bar holds the total, the time and Start.
+- **Report:**
+  - The top 10 settings' curves (`top_equity`, `TopCurves`): #1 in --c1, the chosen one in --c2, the rest grey. Click a line or #n → the
+    setting's details and Run.
+  - Sortable ranking: click a column; Shift + click adds the next sort; "Back to the ranking".
+  - Monte Carlo bars are buttons: range, share, % lower / higher, where the actual result falls.
+  - "Robustness" heading over importance, grid, walk-forward and Monte Carlo.
+  - **Run as a new quant opens a new tab** (`window.open` before the API call); the dashboard stays.
+
+**Checked:** `ind_engine` (formula order / refusals), `opt_unit` (split_scope, top curves), `lens_app_test` (135 checks: pickers, sentence,
+formula with brackets, straddle → strangle linked edits, sections, scope control, curves pick, multi-column sort, MC bar, Run in a new tab).
+
+## Round 38 (2026-11-24): the data and Lens always in step; dates inside the data; safe rebuilds
+**Always in step:**
+- The backtest data had been built at 15:11, before the NIFTY weekly load, so Lens saw options only from Jul 2026.
+- `lab.blocks_sync` now queues a build of every index whose manifest changed since the last build:
+  - after every data job, however it ended;
+  - every 30 minutes inside a long download (`run_bulk`'s progress loop);
+  - from the worker loop.
+- `/api/bt/info` gives each index `dates`, `built_at`, `behind` and `refreshing`. The builder says "Backtest data as of …".
+
+**Dates:**
+- `main.date_window(s)`: the index's days ∩ every option kind the quant uses (legs + option indicators). The start is moved past the warm-up
+  (`blocks.trading_days`).
+- `_check_strategy` refuses dates outside it in plain words; the builder clamps From / To the same way (`span` / `fit` with `warmOf`).
+
+**Safe rebuilds:**
+- A run started before a swap read files of the new build ("No such file … opt_2026-11-17.zst").
+- `blocks.build` now keeps the replaced copy as `<idx>.v<built_at digits>` for `KEEP_OLD` (3 h). `Market` remembers `built_at` and reads via
+  `version_dir`, so a running backtest finishes on the copy it started on. Test: `swap_unit.py`.
+
+**Console:**
+- An expiry date on a market holiday (Fyers lists both, e.g. 30 Mar / 29 Jun 2023) is not "missing".
+- Expiries Fyers answers "no data" for are shown as "n with no data at Fyers".
+  - NIFTY Jun-2023 monthly options (23–28 Jun 2023) are not at Fyers: checked with the normal name, a month's range and the weekly-style
+    names (refused).
+- "Fill gaps" loads the range of that row (only what is missing).
+- The load estimate says how many contracts already have days stored (a monthly contract's last week came with the weekly load) and uses
+  the lanes and the limiter for its time.
+- A quant whose run failed may run again unchanged (`Run again`).
+
+## Round 39 (2026-11-24): NIFTY checked end to end on the real data
+**Expiries:** every one of 1,761 option days' current-week and current-month expiry equals Fyers' list (holiday dates removed): 0 wrong.
+Thursday until mid-2025 (Wednesday before a Thursday holiday), Tuesday from Sep 2025 (Monday before a holiday).
+
+**Monthly in the builder:** a near-contract-only weekly load keeps a monthly contract only for its last week (424 of 1,761 days). Partly
+stored expiries are now offered with "(stored on n of m days)" (`kindTxt`, `avail.some`) instead of hidden. The admin's monthly load adds
+the earlier weeks (~9,239 requests).
+
+**Strikes** (`optind.pick(…, step)`):
+- ATM = the index close of the signal minute rounded to the index's strike step; ITM / OTM n = exactly n steps from it.
+- A strike not stored that day → the trade is skipped ("the chosen strike is not stored that day"), never a neighbour counted along the
+  list. Fyers has no NIFTY 23-Mar-2023 17000 CE / PE, so the old index counting picked 50 points off there.
+- Checked on the real data: 14,970 ATM / ITM / OTM picks, 0 wrong (4 skips, those days). The premium "nearest / at or below / at or above"
+  equals a brute force on 825 picks of steadily falling chains.
+
+**Start date:** when an indicator or an option choice needs a later start, the builder moves From and shows "The start date moved" — which
+indicator, how many trading days, from when the data is stored (`#b-moved`).
+
+Tests: `engine_unit`, `ind_engine`, `opt_unit`, `swap_unit` and `lens_app_test` (139 checks) pass.
+
+## Round 40 (2026-11-24): the Lens admin redesigned; every F&O stock in the data console
+**The script list:**
+- `fy.INDICES` is now the live list of every script. `BASE_INDICES` (NIFTY, BANKNIFTY, SENSEX) is always first, then the rows of
+  `lens_scripts` (`load_scripts`, every ≤ 30 s: the API middleware, the worker loop, each engine job).
+- `refresh_scripts` reads Fyers' public NSE_FO / NSE_CM lists (no sign-in, not counted): 222 underlyings with futures. The F&O stocks get
+  their -EQ spot symbol, today's lot and the strike step (the commonest gap of the nearest options); the other F&O indices get their -INDEX one.
+- A stock's options are off until the admin switches them on (`options_on`). A spot-only stock can be added by hand (`grp = 'spot'`).
+- `optind.STEP` reads the live list.
+
+**Stocks work through the same paths:**
+- Checked with RELIANCE: Fyers' expiry-dates / underlying-symbols / historical-data accept `NSE:RELIANCE-EQ`.
+- A stock's futures are named directly (`NSE:<SYM><YY><MON>FUT`), so no contract-list request is needed.
+- `GROUP_SETS`: an index has spot · futures · weekly · monthly; an F&O stock spot · futures · monthly; a spot stock spot only.
+- Probes (depth / coverage) stay on the three base indices.
+- The coverage summary gives scripts with nothing stored a quick empty row (no queries).
+- Fyers renames old stock option contracts for corporate actions (RELIANCE Jan-2024 strikes ~1,240 while the future traded ~2,600) but
+  does not adjust prices. Spot / futures across a split or bonus jump — to handle before stock backtests are trusted.
+- **Size:** a first load of all 218 F&O stocks (spot from Jul 2017 + futures from Oct 2018) ≈ 29,900 requests, ~2 h, ~11 GB.
+
+**Admin** (Hyperplane `lens.jsx` / `fyerslab.jsx`):
+- **Header:** one row — the title, the tabs Data console · Up to date · Backtest data · Fyers & limits · People (badge = waiting) ·
+  Sign-ins, and the status in the corner (Fyers · name · plan · consent · GB · "loading …"). The intro line and the five tiles are gone.
+- **Data console:** search; groups With data · Indices · F&O stocks · Spot · All (with counts); one row per script (spot / futures /
+  options state and dates, size, updated, Load…).
+  - "Add options" on a stock; a row opens its data sets (Timeline, Missing, Fill gaps / Load / Delete, the backtest data).
+  - Refresh list, + Add a stock (spot), Upkeep, Activity log.
+- **Up to date:** bring stored data up to a date, or the first load of scripts not loaded yet. Choose all / groups / scripts (search +
+  chips) and the data (spot · futures · options — options only where switched on), sized before it starts (`estimate` with `pick`; the
+  update job reads `params.pick`). The evening-update switch and the jobs list are there too.
+- The Load / Delete dialogs choose any script (a filter + a grouped list).
+
+**Lens builder:** the instrument list = the three indices + every script with backtest data. The cumulative P&L chart is taller (320 px).
+
+**Checked:** `admin_ui_check.py` (read-only: header, corner, tabs, groups, search, options on → off, a row opened, Up to date sized for
+picked scripts and for groups, Fyers & limits, nothing started).
+
+## Round 41 (2026-11-24): the Parameter Sweep's robust pick
+**The owner's ask:** "not more charts — a really meaningful way to identify the best one"; chosen: all four checks. In `engine/optimise.py`:
+- **FIELDS** gains `skew` and `kurt` (of the daily returns). Each row also carries Σ and Σ² of daily profit in `BLOCKS` = 8 equal
+  stretches of the ranked part (the last 16 numbers).
+- **`Search.robustness`** — each check 0 – 1:
+  - **plateau:** the mean standing (percentile of the ranking number) of the setting and its tested ±1 neighbours on every knob, × (0.5 +
+    0.5 × the share of neighbours tested). Vectorised with mixed-radix keys.
+  - **walk-forward:** ½ × the profit rate on the unseen days ÷ the rate on the ranked days (0 – 1) + ½ × the later walk-forward pieces it
+    made money in (of 4).
+  - **deflated Sharpe (Bailey & López de Prado 2014):** Φ((SR − SR₀)·√(T−1) / √(1 − γ₃SR + (γ₄−1)/4·SR²)), with the daily SR,
+    SR₀ = √Var(SR)·((1−γ)Φ⁻¹(1−1/N) + γΦ⁻¹(1−1/(Ne))) and N = the settings with enough trades. Normal quantile by Acklam.
+  - **consistency:** ½ × the profitable stretches + ½ × the mean standing per stretch.
+  - **score** = 100 × the average of the four.
+- **PBO (CSCV):** for the 70 ways to take 4 of the 8 stretches, the best Sharpe on those 4 is ranked on the other 4; λ = logit(rank);
+  PBO = share of λ ≤ 0.
+- **The recommended setting** = the most robust among the top quarter by the ranking (`summary.robust`, with `checks` ✓ / ✗ and
+  `same_as_best`). `summary.best` stays the raw top. Monte Carlo is of the recommended setting (`mc_of`); the top curves include it
+  (`robust: true`).
+- **The smart search** also tests the ±1 neighbours of its 10 best (`probe`).
+
+**Screen:**
+- "Recommended settings" with "Robustness n / 100" and the checklist, incl. the sweep's PBO.
+- When the raw top differs, a note names it, says it is less robust, and that it stays #1 in the ranking.
+- The ranking gets a sortable Robust column; "★ Recommended" among the top curves.
+- A Robustness card: PBO with a verdict, settings tried, the luck bar (SR₀ annualised), recommended vs the top score.
+
+**Run as a new quant** sends `fit_dates`: a winner needing a longer warm-up gets its start moved to the earliest allowed day (`moved` in
+the answer) instead of a refusal.
+
+**Checked:**
+- `opt_unit.py` on made-up numbers with known answers: a broad hill + a lone spike that ranks first → the plateau favours the hill top and
+  the recommended setting comes from the hill; steady blocks beat one good block; a standout Sharpe > 0.95 deflated, the crowd < 0.35;
+  PBO of pure noise ≈ 50 %, of one truly better setting ≈ 0 %.
+- On the market: Monte Carlo = the recommended setting's trades; the checklist; PBO present.
+- `lens_app_test` (140) passes.
+
+## Round 42 (2026-11-25): inside a trade — trailing stop loss, transaction / daily targets, adjustments, leg numbers in conditions
+**The owner's ask (with the Tradetron screenshots):** trailing SL (X / Y, Book profit P1 / P2), transaction and daily SL / TP, any number of
+adjustments (open a new leg / close a leg) with the legs' own performance in the conditions. Rules chosen by the owner: transaction % = of
+the money at entry; each adjustment runs once a trade. Positional trades are still to come.
+
+**Strategy** (`strategy.py`):
+- **Leg:** `trail: {x, y(, book: {p1, p2})}`. Without Book profit a stop loss is needed; P2 must be below P1.
+- **Case:**
+  - `targets: {sl, tp}` (unit pct / rs / pts);
+  - `adjustments: [{name, when, actions: [{do: "open", leg} | {do: "close", leg: n}]}]` — ≤ 20, ≤ 10 actions each;
+  - legs are numbered 1 … n, then the opened legs in order (≤ 30 in all).
+- **Options:** `daily: {sl, tp}` in ₹.
+- **Operand:** `{"leg": n, "field": f}` — `LEG_FIELDS`: profit / loss %, ₹ and points, LTP, entry / exit price and time, minutes since
+  entry / exit, entered, exited, exited in profit / loss, moved to cost, stop-loss trails. Only in Exit when and adjustments.
+
+**Simulation** (`sim.py`, `manage`), each minute:
+1. The legs' SL / TP inside the minute, then `trail`: the best profit % so far (the minute's high for a buy, low for a sell) moves the stop,
+   never back.
+2. Only while a leg is open: transaction targets on the trade's profit at the minute's close (`mtm`: profit, points added, money at entry),
+   then the daily ones (the day's closed trades + this one → closes and stops the day).
+3. Exit when.
+4. The adjustments not yet run: their orders at the next minute's open; an opened leg chooses its strike then.
+
+A condition that reads a leg is worked out minute by minute (`reads_legs`, `cond_at`, `sval`, `leg_value`); the others stay whole-array.
+- A trade whose legs are all closed stays open only while an adjustment that opens legs has not run (until the end time).
+- Leg records carry `em`, `entry_time`, `adj`, `trails`. `leg_curve` takes the leg's own entry minute (zeros before).
+
+**Builder:**
+- A Trailing SL column (a pop-up like Tradetron's: Book profit, P1 / P2, X / Y, Clear).
+- Transaction targets per case and Daily targets in Trading (`TargetPair`).
+- Adjustments: "Adjust when" + orders — Open a new leg (the legs row, numbered) / Close a leg (a list of every leg with its number).
+- The search picker offers each leg's numbers in Exit when and the adjustments. Empty targets are left out on saving.
+
+**Result:** the trade's legs show when each opened ("by Adjustment …") and "stop trailed n×". The leg chooser names adjustment legs.
+
+**Checked:**
+- `adj_unit.py` — each feature against a separate minute-by-minute working of the raw prices:
+  - trailing plain (82 trades, 48 trailed exits) and Book profit (65 locked, each kept ≥ the lock);
+  - transaction SL ₹900 on a straddle; transaction TP 8 %; daily SL ₹600 (65 days stopped);
+  - leg 1 exits in loss → leg 2 opens next minute, once; leg 1 20 % up → leg 2 closes; exit after 30 minutes in;
+  - the checker's refusals.
+- `engine_unit`, `opt_unit`, `swap_unit` and `lens_app_test` (144) pass.
+
+## Round 43 (2026-11-25): stock splits and bonuses
+**Why:** Fyers keeps a stock's old prices as they were. RELIANCE, for example, halves at its 1:1 bonus of 28 Oct 2024, so an indicator or
+a backtest across that day sees a fake crash. Indices are never adjusted.
+
+**Blocks** (`blocks.py`):
+- `detect_actions(days, spot)`: the day's open against the day before's close, and the day's middle close against the day before's, both
+  within 3.5 % of one standard ratio (`SPLIT_RATIOS` — ½, ⅓, ¼, ⅕, ⅒, ⅔, ⅖, 1/20).
+  Small ratios (a 1:3 bonus = ¾, 1:4 = ⅘) look like real falls, so the admin adds them by hand.
+- `build(idx, …, actions)`: every price before an ex-date × the ratios of the ex-dates after it; volume and OI ÷ the same.
+  Spot and futures, for `grp` fno / spot only. The summary keeps `corp_actions` and `detected`.
+
+**Table `lens_corp_actions`** (`fyers.CORP_SCHEMA`): symbol, ex_date, ratio (0 – 1 = price after ÷ before), source detected / admin, `on_`,
+note. The blocks job passes a stock's rows to `build` and stores newly detected ones. Rows switched off are neither applied nor found again.
+
+**Admin:** `/internal/admin/corp` (add / switch on-off / remove → queues that stock's blocks rebuild); status `market.corp`; Hyperplane
+`/api/admin/lens/corp`. In the data console, an expanded stock row has a Splits & bonuses panel (list, applied switch, add by hand). An index
+row has none.
+
+**Checked:** `corp_unit.py` (8):
+- a 1-for-2 split is found and applied, with no jump left;
+- volume × 2 before it;
+- switched off → the raw jump stays;
+- a ⅘ bonus added by hand is applied;
+- no false alarm on index data, and an index is never adjusted.
+
+`admin_ui_check` (17) covers the panel and the ratio refusal. Still to do with real data: compare RELIANCE around 28 Oct 2024 once the
+stock data is loaded.
+
+## Round 44 (2026-11-25): positional trades, sweep over the newer settings, quick re-entry
+**Positional** (owner: "based on the expiry it needs to close"; rule chosen: close N trading days before the expiry):
+- **Option:** `options.positional = {days_before: 0 – 20}`.
+- **Holding overnight:** a trade isn't closed at the end time. It is watched to 15:29, and the next day continues from 09:15; stop losses
+  are checked at the open as usual, so a gap fills at the open.
+- **Closing:** at the end time of the trading day N before the nearest expiry of its open legs (`close_plan`). If that day is already past
+  at entry, it closes the same day. At the latest it closes on the last day of the test ("end of the test").
+- **Contracts:** a held leg keeps its contract (`roll`: the same expiry and strike, a futures leg by its expiry string, ref
+  `["fut", k, expiry]`). Missing minutes keep the last price (`L["last"]`).
+- **State across days:** the trade's state (`tr`: legs, done adjustments, cross memory, leg numbers, `segs`) carries over. Legs keep
+  `eg` / `xg` (day index × 375 + minute), so `since_entry` counts across days.
+- **Daily targets:** count only the held trade's change since the previous close (`base`).
+- **Records:**
+  - the trade gets `exit_day` and `days`; its legs get `ed` / `xd`;
+  - `trade_curves` draws every day, and `trade_path` labels the times with the day;
+  - metrics, the optimiser and `stats.js` count a held trade on the day it closed.
+
+**Re-entry** per leg: `reentry: {after: sl | tp | any, mode: asap | cost, times: 1 – 10}`.
+- **asap:** at the next minute's open, by the leg's own strike rule (a fresh pick).
+- **cost:** the same contract, the minute after a minute closes back at the entry price; the trade stays open meanwhile.
+- **Leg number:** a re-entered leg keeps it (conditions read the newest one), has its own SL / TP and records `re`.
+- **What does not re-enter:** a leg closed by the exit condition, a target or an adjustment.
+
+**Sweep** (`knob_path`): these can also vary:
+- the trailing X / Y and Book profit P1 / P2;
+- the re-entry times;
+- the trade's SL / TP and the daily SL / TP;
+- the positional days;
+- the adjustments' levels.
+
+A knob's `also` gives other numbers the same value. The setup screen makes a straddle / strangle one row per number, "varied together".
+New sections: Adjustment levels, Trade & day.
+
+**Builder:** a Positional switch with "close N trading days before the expiry" ("Close on the last day at"), and a Re-entry column (6 choices
++ times; a pair changes together). **Result:** exit day, "held N days", the leg's day, "re-entry n"; the trade chart over the days.
+
+**Checked:**
+- `pos_unit.py` (14) against a separate day-by-day working of the raw minutes:
+  - held to expiry, 0 / 1 / 2 days before;
+  - a stop loss on a later day;
+  - futures;
+  - the chart of a 5-day trade;
+  - the daily SL counting only the day's change.
+- `re_unit.py` (11): asap (a fresh ATM pick), cost (the same contract), after a TP, none after the exit, positional with cost re-entry.
+- `knob2_unit.py` (10).
+- `ui_new_test.py` (16, browser).
+- No regressions: `adj_unit`, `opt_unit`, `engine_unit`, `ind_engine`, `swap_unit`, `offline_unit`, `corp_unit` and `lens_app_test` (144)
+  all pass.
+
+## Round 45 (2026-11-25): 100 % data — the SENSEX futures failures, wrong "no data", short contract lists; console polish; tab icon
+**What failed:** 77 SENSEX futures pieces, plus 2 SENSEX index pieces.
+- **Futures:** Fyers' expiry list gives a futures contract for every SENSEX weekly (`BSE:SENSEX23908FUT`). These have no minutes at Fyers;
+  the few that answered hold other days (`24N01FUT` ends a month before its date). It also lists one monthly contract under two dates
+  (`25JANFUT` on 28 and 31 Jan 2025; it stopped on the 28th).
+- **Knock-on effect:** that list also decided "monthly" for options, so every SENSEX expiry looked monthly.
+- **Index pieces:** the 2 SENSEX index pieces lie before Fyers' minute history (Feb 2019).
+
+**Fixes** (`lab.py`):
+- **`monthly_futures`:** a futures expiry stays only when its contract is month-named (`MONTH_FUT`) and this is the contract's first date.
+  The others are dropped with their pieces and files. It runs in `plan_bulk` for the 3 base indices.
+  Result: SENSEX 129 → 43 futures expiries; BANKNIFTY drops its 2 holiday / rule-moved duplicates (29 Jun 2023, 28 Mar 2024); NIFTY is
+  unchanged.
+- **Before-history refusals:** "outside the available historical data" → `no_data` ("before Fyers' minute history").
+- **Wrong "no data":** `BANKNIFTY24MAR47000CE` and `NIFTY23JUN18800CE` returned 1,875 / 2,625 rows when asked again, though their pieces
+  had all come back empty.
+  - New status `recheck`: a first empty answer is asked once more at the end of the job (`_claim` orders rechecks last); only a second
+    empty answer is `no_data`.
+  - Every earlier `no_data` was set to `recheck` once (1,541 pieces).
+- **Short contract lists:** `repair_list` runs inside `contracts()`. Fyers listed 12 options and no future for SENSEX 24 Sep 2026, though
+  `SENSEX26SEP75100CE` and `SENSEX26SEPFUT` have minutes.
+  - When a list has under half the options of the expiries around it, the strikes of the two nearest expiries are added under this
+    expiry's own name.
+  - A month-named list on the month's last expiry gets its future. The list is marked `repaired`.
+  - Sept 2026: 414 contracts and the future (22,147 rows).
+
+**Console** (`fyerslab.jsx`):
+- **List cells:** every list cell is one width (176 px) with a coverage bar (Fyers' first day → today). The options column always has a
+  Weekly and a Monthly slot, so rows line up.
+- **Running card:** four tiles are back (pieces %, speed, time left, stored GB / failed).
+- **Stock options:** a stock has Remove options in its row (asks; stored options stay unless deleted).
+- **Upkeep:** each button says what it does.
+
+**Tab icon:** the Lens web image never copied `public/` (Dockerfile), so `/favicon.svg` answered with the page. Fixed, and drew a new icon:
+a small neural network whose path rises over a bar chart.
+
+**Checked:**
+- `fut_fix_unit.py` (9), on a scratch copy of the tables, never the real database.
+- The probes: 13 single Fyers calls in all.
+- `dc_shots.py` (read-only screenshots).
+- **"SENSEX shows a huge gap / Fill gaps does nothing":**
+  - The 3 SENSEX "missing" expiries (1 Nov 2024, 10 Jan 2025, 31 Jan 2025) are dates whose Fyers contract list has no options; they came
+    with the weekly-futures dates. Nothing can be fetched, which is why Fill gaps planned nothing.
+  - `coverage` now leaves such dates out (`no_opts`).
+  - After the fixes every set of NIFTY / BANKNIFTY / SENSEX is ok: 0 missing, 0 failed.
+  - The earlier mix of SENSEX weekly / monthly came from the futures list.
+- **Late archives:**
+  - SENSEX 12 / 19 Nov 2026 strikes above 81,700 (at the money) answered empty three times. Fyers' archive of a recent expiry can come late.
+  - `update` / `nightly` now re-ask the empty option pieces of the last 30 days' expiries, at most once a day.
+- **Recovered by the re-ask:** NIFTY 99 contracts (June 2023 monthly), BANKNIFTY 130 (March 2024 monthly).
+- **"Why so many waiting for Up to date — just one day is pending"** (1,349 requests):
+  - The day was 24 Nov 2026, a market holiday (Guru Nanak Jayanti), and some contract windows started on holidays (29 Jun 2023, 28 Mar
+    2024). Each such day was counted as a gap: one request per contract for nothing.
+  - `known_days` gives the daily candles plus the stored index minutes; a day up to there without a daily candle is a holiday.
+    `trading_span` narrows each contract window to its trading days, in both the planner and `estimate`. The estimate also skips listed
+    expiries without options.
+  - Now 134 requests: the one real gap, BANKNIFTY's April 2024 contracts on 28 Mar 2024 (lost to the old duplicate-date mix-up). A normal
+    new day is one request per option contract: about 120–140 per index expiry.
+- **Load all F&O… (data console bar):** spot + futures for all 218 F&O stocks (a stock's options only where switched on), sized first —
+  29,866 requests, about 2 h, about 10.7 GB. Stored days are skipped.
+  2026-12-02 (owner: "load all only the scripts under the selected tab"): the button follows the tab and the search — "Load all commodities…",
+  "Load all indices…" … (`GroupDialog`, `GRP_LOAD`); each script's own sets (`setsOf`), options only where switched on, ±20 strikes, nearest expiry.
+- **The Optimizer** (owner: "a better name than sweep"): page title "Optimizer", runs "optimizations" with ids O…, the button "Optimize".
+  - **The page:** a quant's optimizations are listed at the top (scrolls inside, All / ★ Starred), with ☆ / ★ on each row and on the open
+    run (`bt_runs.starred`, POST `/api/opt/{id}` {starred}).
+  - **Counts:** the quant list has an Optimizations column (count, ★ starred) that opens them; the result page's button reads
+    "Optimizer · n runs · ★k" (`QUANT_COLS` optimizations / optimizations_starred).
+  - **Checked:** `ui_new_test` (21).
+
+## Round 46 (2026-11-25): no signal on the 09:15 close; fills like Quantman, checked against its BANKNIFTY trade list
+**09:15:** "no entry on the 09:15 close — trades start from the 09:16 close, intraday and positional".
+- `sim.FIRST = 1`: entries are searched from the 09:16 close, filled at 09:17. A "Trade from 09:15" quant counts as 09:16
+  (`strategy` clamps `start`; the builder's minimum is 09:16).
+- A held positional trade's 09:15 minute: Exit when, adjustments, transaction / daily targets and re-entries are not read on it. Its stop
+  loss / take profit act from the open.
+- `first_unit.py` (6).
+
+**Fills** (owner: "the same simulation on Lens as Quantman — make it equal"), from the owner's Quantman export (`banknifty copy-1`, 628
+trades, 1 Jan 2020 – 25 Oct 2026). The quant:
+- 3-min candle close above SuperTrend 10/2, above the Bollinger 20/2 upper band and above CPR R1 (daily, traditional), with RSI 14 > 70;
+- exit RSI < 59;
+- buy the current-month ATM CE, 1 lot, SL 18 %;
+- 09:15 – 15:14, 1 trade a day.
+
+What Quantman does, measured on 2020:
+- entries at the last traded price at the signal (hh:mm:00 = the close of the minute before): 85 / 94;
+- exit-condition exits the same way: 88 / 88;
+- the stop loss exactly at entry × 0.82: 6 / 6.
+
+`options.fill` implements it:
+- **`"signal"` (the default):** entries, exit condition, adjustments and the end time fill at `ltp` of minute t; a stop loss / take profit
+  fills at its exact level. A premium-based strike reads each strike's last traded price at the signal (`ltp_rows`).
+- **`"next_open"`:** the earlier fills — the next minute's open, a gap through the stop at the open.
+- **Either way:** a held positional trade's 09:15 minute fills a gap at the open.
+- **Builder:** Trading → Fills.
+
+**Result over 2020 – 2026** (`qm_compare.py`, read-only on the real blocks):
+
+| | Same days | Identical (times, strike, both prices) | Profit |
+|---|---|---|---|
+| Quantman | 628 trades | — | ₹2,49,792 |
+| Lens, next_open (before) | 617 | 48 | ₹1,88,973 |
+| Lens, signal (now) | 617 | 517 | ₹2,35,254 |
+
+**What remains is the data, not the rules:**
+- **ATM:** rounding the index close at the signal = Quantman's strike on 619 / 628.
+- **Indicators:** RSI is the same Wilder RSI — history length changes nothing (`qm_rsi.py`).
+- **Threshold flips:** the other entry / exit times are decisions right at a threshold — RSI 69.9 vs 70, the close 0.1 – 3 points from
+  R1 / the band. Quantman's index data differs by a few paise.
+- **Option prints:** some 2020 option prints Quantman has do not exist in Fyers' minutes (e.g. 7 Apr 2020 18300 CE: no trade until after
+  09:19, Quantman ₹815 at 09:18).
+- **Official daily candle:** tried — CPR from the official daily candle (exchange close = weighted average of the last 30 minutes)
+  matched fewer (450). Quantman builds CPR from its minutes' 15:29 close, as Lens does. Reverted.
+
+**Tests:**
+- The older engine suites assume next-open fills and now set `"fill": "next_open"`.
+- `fill_unit.py` (7) checks the signal fills against the raw minutes.
+
+**Later the same day — pushing towards 99 %** (owner: "identify the pattern and make it happen"; a second export, premium nearest ₹300):
+- **Yesterday's price.** In 11 of the 14 trades where Quantman's contract had not traded yet that day in Fyers' minutes, its entry =
+  that contract's last price the day before. `Market.prev_last(di, expiry, strikes)` gives it, and the chosen contract fills at it when
+  it has no trade yet today.
+  - This fixed 7 / 15 Apr 2020 (Quantman 18300 CE ₹815 at 09:18 = the day before's last).
+  - **ATM quant:** 2020 – 2026 Lens ₹2,48,457 vs Quantman ₹2,49,792 (99.5 %), 519 / 617 identical; 2021 on ₹1,70,275 vs ₹1,73,696
+    (98 %), 433 / 523.
+- **Strike choice uses today's trades only.** With yesterday's prices in the premium pick, a gap morning's stale quotes win: 4 Oct
+  2022 40100 CE ₹265.85 from the day before, trading at ₹420. Quantman picked 40500 at today's ₹309.80.
+  - Lens's walk from the ATM is kept: Quantman's picks fit it (478 / 523) no better than the overall nearest (473).
+  - **Premium quant:** 2021 on 417 / 523 identical, strikes 471 / 523; profit ₹1,43,595 vs ₹1,66,908 — thin far-OTM contracts, one
+    pick can swing ₹10,000.
+- **What does not match, measured:**
+  - **Indicators:** SuperTrend ATR by SMA / EMA changes nothing (the close is far above it whenever the other three hold). Bollinger
+    with the sample std matches fewer (423 vs 433).
+  - **Threshold flips:** RSI ±1 point around 70 / 59, R1 / the band within a few points — index data differences.
+  - **Tick prices:** same-minute entries differ by ₹0.3 – 2 (the price is not in Fyers' minute bars at all in 18 of 20 cases).
+  - **Reading time:** reading the chain 1 – 3 minutes earlier matches far fewer (368 / 287 / 174 of 531).
+- **Fyers' own holes:** BANKNIFTY / NIFTY options on 12 – 13 Sep 2023 and BANKNIFTY on 28 Sep 2023 (asked again: Fyers returns
+  none). Quantman traded those days.
+- **Ours:**
+  - 28 Mar 2024 (BANKNIFTY April contracts) was never asked;
+  - premium-₹300 strikes sit 20 – 25 steps out, beyond the ±20 loaded (7 of Quantman's picks).
+  - A BANKNIFTY monthly load at ±40 strikes is queued after the F&O load.
+- **Windows swap:** a blocks rebuild failed "Permission denied" while a backtest held NIFTY's files (Windows cannot rename a folder with an
+  open file). `blocks._swap` now tries every 15 s for up to an hour; `Market` closes the yearly files at once (`with np.load`).
+- **Tests:** `fill_unit` (8, + yesterday's price).
+- **More strikes, added to what is stored** (owner: "add ±20 → ±40 directly instead of a new download"). A load at a wider band was
+  already additive: the planner fetches only strikes without pieces. Job 53 left BANKNIFTY's 13,338 stored pieces untouched and added
+  ~6,200 for strikes 21 – 40 (Dec 2023 expiry: 83 → 123 strikes).
+  - **`stored_widths(c)`:** each script's widest band from its loads.
+  - **`update_params` → `widths`:** "Up to date" / the evening update keep each script at its own band. Before, they took the last load's
+    `strikes`, so BANKNIFTY's ±40 would have widened NIFTY / SENSEX that evening.
+  - **`estimate`:** counts a wider band's new strikes, `4 × (new − stored)` per stored expiry. NIFTY weekly ±20 → ±40 ≈ 29,920 requests;
+    before, it showed almost nothing.
+  - **Console:** the Strikes column shows "±N around the money", and each options row has **More strikes…** (the same dates, the band
+    +20). The load dialog starts from the stored band and says "±20 is stored — only ±21 to ±40 are fetched".
+- **Fyers "Something went wrong"** (IDEA futures Apr 2024 – Nov 2026, 31 pieces; short ranges answer). One broken day breaks a whole
+  range, so after two such answers a piece is split in halves. A single day that still errors becomes no data: "Fyers errors on this day".
+  `split_unit.py` (4, scratch DB, fake Fyers).
+- **"Don't show less drawdown and more profit — it gives false hope":** after the fills, the differences go both ways. Every differing
+  day, by cause (`qm_bias.py`):
+  - ATM: Lens better 45 days (+₹36,153), worse 85 (−₹32,762), net +1.4 %.
+  - Premium: better 60 (+₹42,695), worse 98 (−₹59,052).
+  - The drawdowns differ by where a few such days fall. ATM: 21 Dec 2023 alone is ₹4,948 — Lens entered one candle earlier (a threshold
+    flip) and held to the close; Quantman was stopped out.
+  - The one leaning part was the days Fyers has no options: a losing Quantman day is simply missing in Lens. The skip now says "no
+    option data at Fyers that day — a live trade would have happened", is counted once a day, and that day is not retried every minute.
+- **The missing days are missing at Fyers itself, not missed by Lens:** BANKNIFTY / NIFTY options on 12 – 13 Sep 2023, BANKNIFTY on 28 Sep
+  2023. The month's pieces came back without them, and asking for only 11 – 14 Sep / 26 – 28 Sep returns the days around them and none
+  of these (2 contracts, both indices).
+
+
+## Round 47 (2026-11-25): the Optimizer 10× faster and no more "Cannot allocate memory"; machine & speed tied to the machine
+**Why it was slow and failed** (owner: "why does the optimization take so long, and now it fails"):
+- Every setting replays every day. Through a 400-chain cache, six years of BANKNIFTY (~1,000 – 1,700 option chains) were read from disk
+  and unpacked again for every setting: 23 – 25 s a test. O398 (5 knobs, 28,350 combinations) was a quarter done after 8½ hours.
+- Each of the 10 search cores held its own 400 chains. O408 (Q183) failed after 45 s with `OSError: [Errno 12] Cannot allocate memory`:
+  Docker Desktop's link to the Windows drive (9p) refuses reads under many parallel reads (it happened once more with memory at 2.5 of
+  12 GB — the drive link, not the container limit).
+
+**Fix** (`engine/market.py`, `optimise.py`):
+- `Market.keep(nbytes)` / `keep_all()`: before the cores split, the search reads every option chain of the period once (~1.65 GB
+  BANKNIFTY, ~1.44 GB NIFTY for six years), shared by the forked cores. If they do not fit the budget, the quant itself is run once and
+  the chains it reads are kept; the rest go through the small 24-chain cache.
+- `prev_last` has its own small dict (it no longer pushes chains out of the cache).
+- `_read` asks again (up to 4 times) after a passing ENOMEM; other read errors still fail.
+- Measured: 1.5 s (BANKNIFTY) and 0.7 s (NIFTY) a setting a core, against 25 s. O408's 192 settings take ~70 s on 12 cores; the memory
+  peak is 3.9 – 5.4 GB. Results are identical to the old way (`opt_mem.py` cmpA = cmpC; `speed_unit.py` §4).
+
+**Machine & speed** (owner: "local — the laptop's full power; the server — Oracle's free 2 OCPU — never hit its peak or go down"):
+- The engine works out what its Docker share can safely take: `runner.safe(machine)` → `machine.safe` {workers, search_cores, keep_gb}.
+  Three quarters of the memory are planned: one search (a quarter for its chains + 0.5 GB + 0.3 GB a core) and 0.5 GB per other backtest.
+- `speed()` uses min(the admin's numbers, safe). One search runs at a time (it takes the search cores). The admin page shows the limit,
+  warns above it ("runs N"), and the presets follow it: **Local** = all of it (laptop: 6 · 3 · 16 · 2,00,000 · 12 h), **Server** =
+  1 · ≤2 · 1 · 20,000 · 4 h.
+- `docker-compose.yml`: the server defaults are `ENGINE_CPUS=1.0`, `ENGINE_MEM=3g` (was 1.5 / 1536m), so Hyperplane always keeps one
+  OCPU. lens-engine and lens-worker have `cpu_shares: 256` (Hyperplane first when the CPU is busy) and `oom_score_adj: 500` (Lens stops
+  first when memory runs short). The laptop's `lens/.env` is `ENGINE_CPUS=16` (all of Docker's cores) and `ENGINE_MEM=12g`.
+- Lens Optimizer, Automatic: the full grid only when it fits the admin's combinations **and** hours, else the smart search.
+
+Tests: `speed_unit.py` (18), `opt_unit.py`, `engine_unit.py` (73), first / fill / pos / re / adj / knob2 units, `speed_ui.py` (the panel,
+the warning, Local saved). Blocks job 405 was trimmed to the 129 stocks not yet built before the engine restart.
+
+
+## Round 48 (2026-11-25): the owner's "__Bn Ce New copy-38" — Quantman's rules learned from its 299 trades
+**The quant** (Quantman: folder LIVE TRADE Backtest, 11 Oct 2021 – 9 Oct 2026, BANKNIFTY 1-minute futures, 46 indicators incl. Math / Previous
+value / Candle At / Yesterday, 24 entry terms, 4 exit terms OR'd, a CE premium below ₹310 with SL 18 % and TSL X 40 / Y 24, an adjustment
+closing leg 1, 10 trades a day) is Q185 in the owner's Lens account, folder "LIVE TRADE Backtest" (scratchpad `qm38.py` builds it).
+Lens: 296 trades · ₹2,63,876 · max drawdown ₹4,116 · max loss ₹1,600.5 — Quantman: 299 · ₹2,65,218 · ₹4,116 · ₹1,600.5; 260 of 287
+trades starting the same minute are identical in strike, prices and exit (`qm38_cmp.py`).
+
+**What the trades showed, now in the engine:**
+- **The 09:15 candle:** 41 entries at 09:16:00 — Quantman acts on the 09:15 candle's close. Lens keeps the owner's rule as the default (first
+  signal on the 09:16 close) and a quant can switch it: `options.signal_0915` (builder: "Act on the 09:15 candle, as Quantman", `#b-0915`;
+  Trade from may then be 09:15). Q185 has it on.
+- **AND / OR read left to right:** the adjustment "A OR B AND C" is (A OR B) AND C in Quantman — read with AND first it closed 32 trades early
+  (194 → 210 identical). `Run.cond` / `cond_at` now read every condition in order; no saved quant mixed AND and OR (0 of 22). The builder
+  shows "Read left to right, as Quantman" under a mixed condition.
+- **Yesterday's price for a strike not traded yet today** (`sim.with_carry`): Quantman picks and fills at the last traded price — e.g.
+  5 Jul 2022 09:17 35200 CE at ₹307.05, its close the day before. Always in the first two minutes (signals on the 09:15 / 09:16 close);
+  later only where that price fits between the strikes traded today — Fyers' minutes miss some early trades Quantman's feed has (4 Oct 2022
+  09:18, the ₹300 quant: 40100 CE ₹265.85 yesterday, ~₹420 that morning). Tested on all three quants: copy-38 99.5 % of Quantman's profit
+  (was 88 %), the ₹300 quant 95 % (was 93 %), ATM unchanged.
+- **Stop loss on the 5-paise tick, towards the entry** (`sim.on_tick`): all 12 stop exits are 18 % below the entry rounded up (₹287.75 →
+  ₹236.00); a trailed stop too (₹267.385 → ₹267.40). A sold leg's stop rounds down. Levels are rounded to 4 decimals first (float32 minutes).
+- **How the exits work** (for the owner): SL / TSL inside the minute at their level (Quantman stamps them hh:mm:44); Exit when and the
+  adjustment at the minute's close, filled at that close (stamped the next minute :00); after any exit the quant waits for a fresh entry
+  (the shortest gap in the 299 trades is 11 minutes; at most 4 trades a day).
+- What remains different is the data feed: on some mornings Quantman's feed has a 09:15 trade in a strike Fyers' minutes do not (or the
+  other way), so the "below ₹310" pick lands a strike apart; a few prices differ by paise.
+
+**Also fixed:** `/api/bt/info` (the builder) and the Lens dashboard took ~110 s — `_blocks_view` re-read all ~225 summaries for every script
+(`trading_days` → `summaries`) over the Windows drive link. `blocks._summary` reads each summary.json once until it changes (the day lists kept
+apart); `summaries()` leaves the lists out. 110.9 s → 1.1 s. The API now answers gzip-compressed (GZipMiddleware, ≥ 4 KB).
+
+Tests: `qm_rules_unit.py` (19), `qm38_ui.py` (the quant through the API and the builder, 16), engine_unit 73, first / fill / pos / re / adj /
+knob2 / opt / speed units (their own stop-loss workings now on the tick). Blocks job 405 trimmed again before the engine restart (99 left).
+
+
+## Round 49 (2026-11-26): pair quants, MRC / TII / Signal, View details — the owner's "BN 3N - 1 live"
+**The quant** (Quantman: folder LIVE TRADE, 18 Jan 2022 – 18 Jun 2026, a pair — BANKNIFTY item 1, NIFTY item 2; 41 indicators, 28 entry
+terms, a PE premium ≥ ₹460 with SL 18 % / TSL 10·10, three adjustments: close on "Signal Ex is true OR time = 15:14", a reversal CE ~₹300
+SL 12 % / TP 12 % after the PE closed under 20 % profit, close that CE under SuperTrend). Scratchpad `qm3n.py` builds it, `qm3n_cmp.py`
+compares leg by leg. Lens: 179 transactions · ₹2,64,447 · max DD ₹5,014 · max profit / loss ₹29,461.5 / ₹2,740.5 — Quantman: 174 ·
+₹2,63,950 · ₹5,014 · same. PE legs: 166 of 172 identical; CE legs: 73 of 74.
+
+**New in the engine:**
+- **A pair:** an indicator's `script` (another index's spot / futures, `Market.series(source, script)` via `Market.other` — that script's
+  Market over the run's days, NaN where it has no day); a leg's `script` (`Run.day_of`: its expiry, chain, strike, lot and later days from that
+  script; `mk.lots` = every script's lot, set by the runner). An option indicator / "same as" strike stays on the own index.
+- **Indicators:** `mrc` (Mean Reversion Channel: RMA / SMA / EMA of (H + L + C) / 3 and of the true range, bands ± π × inner / outer;
+  outputs mean, r1, s1, r2, s2), `tii` (Trend Intensity Index, major / minor), CPR outputs `wide` / `narrow` (1 / 0), `signal` (a named
+  condition, `{"cond": …}`, 1 / 0 — inlined like Math).
+- **Comparisons:** `equal`, `is_true`, `is_false` (no right side).
+- **Quantman's timing, proved on the trades (each rule switched off loses matches):**
+  - a k-minute candle is known only at its close (indicators.compute, type candle) — all 174 entries sit on a 3-minute close although
+    the entry reads 1-minute RSIs (off: 22 Lens-only PE legs instead of 7);
+  - the time of day is the candle's close (`Run.clock` = u + 1): "time = 15:14" fires on the 15:13 close;
+  - an order made only by the clock (the condition read with the clock a minute earlier is false — `by_clock`) fills at the next
+    minute's open: the 15:14 exits are the 15:14 open (17 of 20); entries / adjustments the same;
+  - a closed trade that only waits for an opening adjustment does not block a new entry (`manage(…, more=)`): off, 16 Quantman-only PE legs.
+- **A take profit on the tick, towards the entry** (CE TP 12 %: 297.1 → 332.75, rounded down).
+
+**Known difference:** 4 Lens-only entries sit just under MRC R1 (z 2.71 – 2.88 range-widths above the mean; Quantman's entries ≤ 2.46).
+Quantman's R1 is ~20 % nearer the mean than the standard formula (π); no smoothing variant explains it — the standard formula is kept.
+
+**Builder:** Script choice on an indicator (spot / futures) and on a leg (offered when the quant reads another script); MRC, TII and Signal
+(its "True when" editor); Is equal to / Is true / Is false. **View details** (`details.jsx`, result page `#r-details`): the quant
+read-only like Quantman's — run, group Pair / Single, instruments, every indicator (fields with Item 1 · BANKNIFTY / Item 2 · NIFTY,
+interval, settings, Math formulas, Signal conditions), each case's Entry / Exit when (numbered, joins shown), legs, adjustments, options.
+
+Tests: `pair49_unit.py` (14), `pair_real_test.py` (8, real blocks read-only: NIFTY indicator and NIFTY leg worked out from NIFTY's own
+Market), `qm3n_ui.py` (15), engine_unit 73 and the other units updated to the new clock / candle / tick rules (their own workings).
+
+
+## Round 50 (2026-11-26): an optimization carries on from where it stopped
+Owner: "if the optimization stopped or failed in the middle, give the restart button to start from where it stopped".
+- `opt_checkpoints` (run_id, data, tested, elapsed): while a search runs, its tested settings are saved every minute and when it stops
+  or fails (`Search.checkpoint`; numpy bytes, no pickle — `optimise.pack_done` / `unpack_done`).
+- `runner.optimise_job` loads the checkpoint: **Resume** (`POST /api/bt/runs/{id}` `{"action": "resume"}` on a failed / cancelled
+  optimization, `#opt-resume` "Resume · from N tested") and an **engine restart** (running → queued) both carry on from it. The time limit
+  counts the time already spent. Done: the checkpoint is deleted; the message says "(carried on from N)".
+- The resumed results are handed out as the search asks for each setting again (`Search.resumed`), so it takes exactly the path of one run
+  straight through — the smart search avoids tested settings, and a pre-filled list made it draw others. Tested: `resume_unit.py`
+  (grid and smart: the same result as straight through, the settings tested before not run again), `resume_ui.py` (the button, end to end).
+
+
+## Round 51 (2026-11-26): the Optimizer ~25× faster — the quant's own indicators pinned
+Owner: "why does O422 take so long". Profiled one O422 setting (copy-38, RSI exit-only period / interval + two exit levels): 9 s, of which
+~8.5 s re-computed ~31 of the quant's 46 indicators — the 300 MB indicator cache (`optimise._Cache`) was smaller than the quant's own
+indicators over five years of minutes, and it evicted the oldest first: the quant's own. Now the quant itself runs once before the cores
+split (always, not only when chains are kept), its indicators are pinned (`_Cache.pin`) and shared by the forked cores; only the settings'
+new indicators are kept up to 300 MB. One setting: 0.2 – 0.3 s. O422 (4,800 settings, 16 cores): 358 s instead of ~2½ h; the engine's
+memory 2.4 GB instead of 9.9 GB. Also: a new search keeps its exact time limit (a resumed one at least a minute), the first checkpoint
+is a minute after the data is ready, and Stop re-reads the optimization after 4 s (the Resume count is the engine's last save).
+Still slow, left as they are: the first run of a 46-indicator quant (~8 s: SuperTrend, Fisher, CCI, EMA / RMA are Python loops) and
+reading the blocks from the Windows drive (Docker Desktop 9p, ~16 – 27 s to load a run's option chains).
+
+
+## Round 52 (2026-11-26): better than now, recent fade, Y ≤ X, the progress panel, (i) everywhere
+- **Recent part** (`recent_pct`, 10 / 20 / 30 %, default 20): every row carries the earlier and the recent part's numbers (at `Search.ro`, before
+  the PBO blocks, which are read from the row's end). **Recent fade** = the recent part lost money, or earned under half its earlier profit a
+  day. **Better than now** = over the whole period more profit than the quant as it is, Kelly ≥, max drawdown ≤, and no recent fade
+  (`Search.tags`; the quant's own row `Search.cur` comes from the run before the cores split). **Only better than now** (`only_better`)
+  ranks only those; none → the result says so. Report: `current`, `recent_pct`, `recent_day`, per setting `prev` / `recent` / `fade` / `beats`,
+  `summary.better`. Page: the quant-now strip, a Now-vs-this table, Tags / Earlier / Recent columns, an All / Better than now filter.
+- **Trailing stop: Y can't be above X** (strategy.py; builder TrailModal; the optimizer skips such mixes — they fail the check).
+- **Setup:** an (i) in plain words on every control; each search type's tests and time side by side (the smart search tests them all when
+  there are fewer combinations than "Tests at most" — the same time); the default seconds a test follows the faster engine.
+- **Progress panel** on a running optimization: combinations · tested · left · speed (last 30 s) · time left counting down each second.
+- **Engine:** comparisons kept in the optimizer's cache keyed by the indicators they read; the optimizer skips each trade's minute curve
+  (it needs day, profit, illiquid only). A checkpoint from an engine with another row size is tested again (`run`).
+Tests: `better_unit.py` (7), `trail_yx_unit.py` (3), `opt52_ui.py` (8), opt / resume / speed / pair49 / knob2 / adj units.
+
+
+## Round 53 (2026-11-26): the Rust engine core — the same numbers, many times faster; the server keeps Server mode by itself
+Owner: "lakhs of settings in minutes, accurate — not random … like Quantman … rewrite it in Rust or C++ if that is better … move the
+indicators, the most time-taking part or the whole backtest engine to Rust". Plan: `~/.claude/plans/jazzy-chasing-wave.md`.
+
+**The core** (`backend/core/`, Rust, standard library only — no crates, nothing downloaded; `cargo build` in the builder stage of
+`backend/Dockerfile`, the one file `/opt/lens/liblens_core.so` in the image; x86 laptop and ARM server alike). `engine/core.py` loads it with
+ctypes (plain C functions, no Python headers) and checks its version (`VERSION` = `lc_version()`, now 4). No library or `LENS_CORE=0` → the
+Python engine runs everything, as before. What it does:
+- **Indicators** (`core.ema / supertrend / fisher / halftrend / chandelier / psar / ha_open / vwap`, called from `indicators.py`): the Python
+  loops, line for line. The numpy parts (windows, sums, the seed mean) stay numpy, so their rounding is numpy's own.
+- **A trade's minutes** (`Run.manage` → `Kernel.manage` → `lc_manage`): stops, trailing, book profit, transaction / daily targets, Exit when
+  (also leg-reading ones: their terms as small postfix programs), clock fills, adjustments, re-entries. Opening a leg (the strike pick)
+  stays in Python — the kernel asks for it through a callback (`_callback`, kinds 1 – 5) and Python packs the new leg into the shared leg
+  table (`_LFB`, 34 numbers a leg). `Run.manage_py` is the Python reference.
+- **The optimizer's whole run** (`Run(lean=True)` → `Kernel.run_lean` → `lc_run`): the day loop, the entry search, close_plan (positional
+  days: each leg row carries its expiry's day index), manage and `record_lean` (day, last day, profit rounded as Python, illiquid). Python
+  only opens legs and rolls a held leg to its next day (kind 4).
+- **The strike pick's scans** (`sim.ltp_rows`, `sim.with_carry` → `lc_ltp_rows`, `lc_with_carry`).
+
+**How it stays exact** (`pyf.rs`, `kern.rs` notes): every formula in Python's order of operations (f64; Rust never fuses a × b + c);
+Python's own semantics where Rust differs — `max` / `min` keep the first argument on ties and NaN, `float // float` as CPython, `round(x, n)`
+correctly rounded half-even on the exact value (`py_round`: a fast path away from ties, the exact decimal text otherwise); **numpy 2 compares
+and subtracts a float32 price with a Python float in float32** (NEP 50: `np.float32(34.4) <= 34.4` is True) — the stop / target checks and
+the re-entry at cost do the same in f32; logarithms from glibc, as Python's math.log; Python's negative slice ends in the illiquid check.
+
+**Exact reuse in the optimizer** (nothing approximate): `_Cache.picks` — each entry minute's contract and fill price (`Run.pick_contract`,
+keyed by script, day, signal / fill minute, clock fill, the leg's expiry / CE-PE / strike rule; only for chains held in memory) — the leg's
+own numbers (SL, TP, trail) are worked out each time; `Run(lean=True)` builds only what the search reads (`record_lean`); the grid's knobs
+that change an indicator are the outermost loop (each core computes each indicator variant once) and the rows are put back in the grid's
+order at the end (the cores return them in any order).
+
+**The fast data copy** (laptop only — `lens/.env LENS_FAST_BLOCKS=/data/fast`, Docker volume `lens_fast`): `blocks.mirror` copies NIFTY /
+BANKNIFTY / SENSEX to the Linux disk after each build (`runner.mirrors`, a thread: at engine start and every 10 minutes, also beside a
+data build — a copy taken while its index is rebuilt is older than the new build, so it is never read and the next turn copies again;
+~2½ – 5 minutes an index over the Windows drive link, once a build). `Market` reads it by itself only while its `built_at` equals the blocks'
+(`blocks.fast_root`); a replaced copy is kept `KEEP_OLD` like a build; a pair's other script picks its own root (`Market._root`). Five years of
+BANKNIFTY's option chains: 27.7 s from the Windows drive, 4.1 s from the copy.
+
+**Server mode by itself** (owner: "if it moves to production, the admin changes to Server mode automatically — it is the free one"):
+`LENS_HOST` (compose default `server`; the laptop's `lens/.env` says `local`) on lens-api and lens-engine; `machine.host`. At engine start on
+the server a saved Local profile, or any number above `runner.SERVER` (1 download · 2 backtests · 1 core · 20,000 combinations · 4 h), is put
+back (`runner.server_preset`). The API refuses Local and larger numbers there (422, plain words); the admin page (`fyerslab.jsx`
+SearchLimits, `#fl-server`) disables Local and says "This is the server".
+
+**Also:** lens-engine runs one maths thread per worker (`OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `MKL_NUM_THREADS` = 1). The search
+types: Automatic still picks every combination whenever it fits the admin's limits (exact) — with the faster engine it almost always does;
+the smart search is labelled **approximate** ("Smart (approximate)", its (i) says it tests a sample). The setup's time estimate counts only
+optimizations made on the Rust engine (`created_at` ≥ 2026-11-26T14:15) and otherwise 0.2 % of the quant's backtest time. A finished optimization
+says "1,00,352 settings tested in 6 min 45 s" (`runner.inr`, Indian grouping).
+
+**Memory on the laptop:** Docker's VM has 16 GB and lens-engine may take 12. An 11 GB one-off benchmark beside it made the VM run out; the
+killer took the engine's blocks worker (oom_score_adj 500, by design) and job 405 stayed "running" with no process — trimmed to the 12
+stocks left and the engine restarted. One-off tests beside a live job: ≤ 6 GB. Found the same way: a finished search was still held
+(`_W["s"]` for the forked cores, and `run.last`) with its market's option chains (~1.5 GB) until that worker's next search — now let go when
+it ends (`run.last` only with `optimise.KEEP_LAST`, the benchmark's switch); the pick memo is capped at 60,000 entries (~30 MB a core).
+Even so a worker that ran a 1-lakh search still held 1 – 2 GB with nothing of it alive (glibc keeps freed memory inside the process; a test:
+1,939 MB → 98 MB) — every job now ends with `runner.give_back()` (gc + `malloc_trim(0)`). During a search each core holds its own cache
+(`optimise._Cache.LIMIT`, now 150 MB a core, was 300 — a grid in indicator-outer order needs ~30 MB): at 300 MB, 14 cores filled an 8 GB
+test container, the kernel killed some cores and Python's Pool then waits for ever (a stuck search) — so the cores × cache must stay inside
+the engine's share. Before the limit counts, the quant's own run keeps every indicator it works out (`_Cache.pinned` is None until
+`pin()`): at 150 MB copy-38's own 46 indicators did not all fit, and every setting worked them out again (1.3 s instead of 9 ms, gigabytes
+of churn) — `mem_steps.py` checks it (the quant's 84 items pinned, 0.5 GB; 40 settings in 0.4 s; memory flat).
+Three more, found by measuring a forked core from inside (`core_mem.py`: it held 26 MB of live data but 290 MB of its own memory after
+600 settings, ~0.65 GB in a 1-lakh run — 8 cores filled 7 GB): (1) a Run and its Kernel pointed at each other, so each finished Run (clock
+and condition arrays, 10 – 20 MB) waited for Python's slow full collection — the Kernel now holds a weak link (`weakref.proxy`): 290 →
+140 MB; (2) before the cores fork, the search frees what it can (`gc.collect`, `optimise.trim()` = malloc_trim) and freezes its objects
+(`gc.freeze`) so the cores' collectors leave the shared ones alone; (3) the cores get their settings in batches (`_eval_many`) and the
+search waits at most `WATCH` = 30 minutes for the next batch — a core the computer stopped no longer leaves it waiting for ever: it stops
+with "A core of this optimization stopped answering … press Resume" and keeps what it tested (`watch_unit.py`, 4). After these, the 1-lakh
+grid on 8 cores: ~265 MB a core, 3.8 GB in all, flat from start to end.
+
+**Measured** on the laptop (`bench_opt.py` jobs: A = copy-38, the exit RSI's period × interval × the two RSI exit levels; B = BN 3N, the PE's
+SL × trail X × Y × premium; C = a NIFTY RSI quant, entry × exit × SL). One core, one setting (`prof2.py`, the quant's own indicators pinned):
+
+| job | before today (Python) | Python now (memo, lean record) | Rust core |
+|---|---|---|---|
+| A | 180 – 300 ms | 64 ms (309 ms when its RSI is new) | 7 ms (9 ms) |
+| B | ~975 ms | 615 ms | 13 ms |
+| C | ~580 ms | 374 ms (496 ms) | 22 ms (37 ms) |
+
+Whole searches (every row identical to the old engine's, 40 random settings each = plain backtests): A 1,296 settings at 243 a second
+on 8 cores, B 320 at 260, C 648 at 149 (before: 14 · 3 · 6 a second including the load). The load before the first test: 12 – 36 s from the
+Windows drive, ~4 s from the fast copy. A plain backtest: copy-38 18.5 s → 7 s, BN 3N 14 s → 5.4 s.
+**1 lakh from the Optimizer page** (`opt53_ui.py`, the live engine, 16 cores, beside a data build): copy-38's exit RSI period 7 – 70 ×
+interval 1 / 3 min × the two RSI exit levels in 0.75 steps = 1,00,352 combinations, Automatic → every combination; all tested in **405 s
+(6.8 minutes, the data load and the report included)** at 15,000 – 18,000 a minute — before today about 2 hours. Its top 3 settings re-run as
+plain backtests: the same profit, trades and drawdown (₹2,07,184.50 · 305 · ₹3,499.50 …). The setup's estimate said ~13 minutes.
+The same 1,00,352 in a one-off container on only 8 cores (`bench_opt.py` FULL=1 SAMPLE=200): 415 s (21 s loading), 256 settings a second;
+**200 of 200 random settings = plain backtests** (profit, trades, drawdown).
+
+**Tests** (scratchpad): `core_cmp.py` (real blocks: 15 quants — copy-38 and BN 3N as they are, next-open fills, positional, transaction /
+daily targets in ₹ / % / points, book profit, small trailing steps, re-entry asap / at cost, a sell leg with slippage, a leg-reading Exit
+when with a formula and a clock, a futures leg — every trade identical core vs Python, the lean run identical to the full run's; 136
+indicator kinds × intervals × candle types NaN for NaN; round / on_tick / floor division; ltp_rows + with_carry on 1,180 real chain views) ·
+`bench_opt.py` (MODE=golden recorded the old engine's rows; MODE=check: every row identical, 40 random settings per job = plain backtests) ·
+`fast_copy_unit.py` (19) · `host_unit.py` (17) · `qm_all_core.sh` (the four Quantman comparisons, output identical with and without the
+core) · `units_core.sh` (every engine suite with the core: engine, adj 13, pos 14, re 11, fill 8, first 6, knob2 10, trail_yx 3, pair49 14,
+qm_rules 16, better 7, resume 7, opt 47, speed 18, swap 4 — opt_unit's time-limit check now uses 0.15 s: the core tests all 180 in under
+2 s) · `opt53_ui.py` (10: a 1-lakh optimization from the Optimizer page; its top 3 settings = plain backtests, `opt53_check.py`) ·
+`host_ui.py` (7: the admin page with host local / server) · `opt52_ui.py` (8, on the new engine). `watch_unit.py` (4) · `mem_steps.py`, `core_mem.py`,
+`grow_check.py`, `leak_check.py` (memory: read-only diagnostics).
+
+
+## Round 54 (2026-11-26, in progress): the whole Optimizer sweep in Rust — results identical, Quantman-exact
+Owner: "move the code completely to Rust and plan the storage properly … 1 crore in a few minutes, like 100 times than now … it must follow
+the Quantman result … quality is very, very important". Plan: `~/.claude/plans/jazzy-chasing-wave.md` (6 phases, each gated). Nothing is
+committed or deployed; the live engine image is still round 53 (`core.VERSION` is now 6 — a round-53 image's library is version 5, so a
+restart of the live engine on this code without rebuilding the image would run the Python engine, slow but exact).
+
+**Phase 1 — result numbers in Rust** (`core/src/stats.rs`, `Search.row` → `core.row`): `optimise.numbers` / `Search.row` line for line
+(numpy's pairwise sums in 8,192-value chunks, Python's round, glibc pow for z³ / z⁴). The straightness of the curve: `np.corrcoef` went
+through BLAS (its adding order differs between the laptop and the ARM server) → `optimise._corr_line` with `math.fsum` (exactly rounded),
+the same in Rust. Fix found by the gate: `_corr_line` must return a Python float (numpy's round of an np.float64 splits ties differently).
+Faster row (round 54 phase 6): every day's profit once, each stretch a slice (trades in day order, else the old path), the mean and squared
+deviations shared by both standard deviations, the line's x side cached per length, one pow for all the no-trade days, scratch buffers.
+Gate `stats_cmp.py`: 1 lakh random trade sets core = Python bit for bit; golden rows A / B / C identical. Against the old engine (BLAS):
+377 of 1 lakh random sets differ by 0.1 in "smooth" — every one an exact rounding tie (e.g. 23.25) in a stretch with 1 – 2 trades, where
+the old engine's own answer depended on the machine; all 2,264 golden real rows identical.
+
+**Phase 2 — legs opened in Rust** (`core/src/pick.rs` + `nat.rs`, `engine/native.py`): `Run.pick_contract`, `optind.pick`, `by_premium`,
+`ltp`, `with_carry`, `Run.roll`, `open_leg`'s fill / quantity / stop on the tick, the "no options that day" flag — line for line, numpy 2's
+float32 rules (spot / step in float32, next-open premiums compared in float32). `native.Tables` = the markets once per Market (days,
+expiries, futures ids, the chains the legs can reach — pointers, no copies —, yesterday's last prices, steps, lots, each expiry's trading
+day; a pair's other script; extra chains ≤ LENS_NATIVE_GB 2.5; a chain not held → status −5 → the run goes back to the Python callback).
+`lc_run` takes it (`Kernel.run_lean`); `LENS_NATIVE=0` = off. Gate `pick_cmp.py` (real blocks): BANKNIFTY + NIFTY pair 3,220,632 picks
+and 77,750 next-day rolls, NIFTY with an option indicator 1,659,834 picks and 32,506 rolls — all identical (contract, expiry, strike, raw
+price to the bit, every skip and its reason). The pair's other script is compared by content (its chains live in the Market's 24-chain
+cache and come back from disk at a new address).
+
+**Phase 3 — conditions in Rust** (`core/src/cond.rs`): every term over all minutes into a bitset (bit i = run minute i), numpy's own
+element-wise float64 maths, ÷ as `np.where(y != 0, x / y, NaN)`, crosses against the minute before, the clock read now / a minute
+earlier, Signals; conditions left to right. A fast path for an array against a number / an array (0.3 ms a term over 4.8 lakh minutes,
+numpy 0.5 – 1.4). Gate `cond_cmp.py`: every term and condition of copy-38, BN 3N and bench C + 650 made-up terms — bit for bit.
+
+**Phase 4 — the sweep** (`core/src/sweep.rs`, `engine/sweep.py`, `Search.sweep`, `optimise.run`): a grid search runs on Rust threads
+when its plan builds and passes its check, else the Python engine as before (`s.engine` = "sweep" / "python", `s.sweep_off` = why).
+The plan (once per search): what each knob changes in the normalized quant (an indicator → its variants worked out by `Run.indicator`;
+numbers elsewhere), the conditions as terms over variants / knob numbers, each case's own kernel descriptor (`Kernel._case`) with the
+offsets each knob's number goes to (found by building it again with another value) and every pointer named by its source, the legs
+(`native.Legs` specs, patched the same way), the header (`Kernel.head`), validity = `strategy.normalize`'s own answers (whole tables up to
+50,000 combinations, else singles + pairs checked on 2,000 random combinations), then **CHECK = 40 sample settings worked out by the sweep
+must equal the Python engine's rows bit for bit** (`Plan._check`) — or the search keeps the Python engine. Per setting in Rust: knob
+indices (mixed radix, grid order) → valid? → condition bitsets (per-thread cache keyed by exactly what they read) → patched descriptors
+parsed → legs → `kern.rs run_days` (lc_run's day loop, bitset reads) → counted trades → `stats::row` → the rows (block-column-major,
+65,536 settings a block) and a state byte. Threads take runs of settings that share their indicator variants. The kernel also reuses one
+trade record (one trade is open at a time) and remembers the last traded price per leg (was a scan back every minute), the picks are
+memoized per thread (the same day / minute / rule → the same contract and price), the illiquid check stops at a second price when the
+market holds no infinite price (native.py checks).
+Gates: `bench_opt.py` (now strict: `np.array_equal`, was 1e-6): A 1,296 · B 320 · C 648 rows identical to the golden ones through the
+sweep, 40 random settings each = plain backtests; `core_cmp.py` all 15 feature variants (positional, re-entry, targets, book profit,
+futures, sell + slippage, leg exits, next-open) — the lean run = the full run.
+
+**Measured** (laptop, a one-off container beside a blocks build and a download): copy-38's full 1,00,352-setting job — **38 s** (round 53:
+415 s on 8 cores, 6.8 min from the page), 200 of 200 random settings = plain backtests; one thread 1,327 settings a second (0.75 ms:
+trades' minutes 0.29 · row 0.28 · conditions 0.07); 12 threads 5,074 a second — the laptop gives ~3.8× for 12 threads (power limit,
+hyper-threads, efficiency cores: even thread-local work slows per thread). 1 crore of copy-38 ≈ 33 min at this speed.
+
+**Still to do:** Phase 5 — rows on disk (1 crore × 159 numbers = 12.7 GB: today they are held in memory and the report builds a dict, fine
+to ~10 lakh) and the report vectorized over the store, the admin's Local preset at 1 crore, UI estimates; Phase 6 — more speed (a trade
+memo for quants whose trades end only by stops / array conditions, a faster exactly rounded sum), a browser test `opt54_ui.py`.
+Scratchpad tests: `stats_cmp.py`, `pick_cmp.py`, `cond_cmp.py`, `bench_opt.py`, `core_cmp.py`, `prof3.py`, `sweep_prof.py`.
+
+**Round 54, later (2026-11-27): 1 crore through the Optimizer's own path — done and checked.** copy-38, exit RSI period 7 – 70 × interval
+1 / 3 × both RSI exit levels in 0.25 steps × the CE's stop loss 13 – 24 % = 1,03,28,064 settings, 12 threads in a 6 GB one-off container:
+sweep **13.3 min** (12,930 a second), report 9.0 min, **22.5 min in all**; 60 of 60 random settings = plain backtests; 13.6 GB written
+to disk (the store once). What it took, each found by a failed run:
+- the store by WORK order (the threads' order), not the grid's — and written with positional writes (pwrite, `lc_sw_run`'s fd), never
+  through a memory map: under a memory limit a mapped store was written 2× (one thread) to 40×+ (12 threads; one run wrote 557 GB for a
+  13 GB file). Each thread keeps 4,096 rows and writes each field's run once; the report reads the file through a read-only map
+  (`sweep.Cols`, a column read whole and put back in grid order: the same numbers, the same order). Probe: scratchpad `mmap_probe.py`.
+- after a large sweep the option chains are let go (`Search.sweep`: `_kept`, the native tables, `_nat_off`) — the report re-runs ~15
+  settings through the Python legs (proven identical); the robustness steps free their temporaries step by step and the 8 blocks' columns
+  are worked in slices of 10 lakh rows (`robust_cmp.py`: = the version before, exactly). Report memory at 1 crore: ~5.9 GB peak of its own.
+- gates after each change: `bench_opt.py` (strict), `report_cmp.py` (the report three ways: Python engine · sweep · sweep's store, field for
+  field), `robust_cmp.py`, `core_cmp.py`, `qm_all_54.sh` (the four Quantman comparisons identical to round 53).
+Quantman rules learned (owner's SENSEX quant "SX CE - Live copy-1", scratchpad `qmsx.py` / `qmsx_cmp.py`): in Exit when and the
+adjustments the time of day is read to the second (`strategy._clock_seconds`: "above T" acts from minute T at its first price, 17 / 17;
+"at or below T" ends before it); a held trade's stop on a later day, after its first minute, fills at that minute's worst price (low for a
+buy, 4 / 4; `sim.stops`, `kern.rs` stops). SENSEX: 66 of 69 matched trades identical. NIFTY quant "__NF CE BUY copy-42" (`qmnf.py`): 66 of 70
+identical; open: its 3-minute Stochastic at 09:15 – 09:16 (Quantman reads today's forming candle — 8 of 9 Quantman-only entries; to test
+on all six exports before any change), a trail inside the entry minute, the adjustment timing ("Next Minute Start").
+
+
+## Round 55 (2026-11-27): the Optimizer's result page rebuilt, a measured time estimate, Edit and run again
+Owner: "the comparison of the real quant with the optimized output … a proper page that gives the real picture … what is the use of the Monte
+Carlo … the proper estimation of the timing … the option to edit the already run optimization"; then "keep the verdict simple, the P&L full
+width, both tables under it at a fixed height with a scroll, insights: is it really good, how reliable, less fade"; "Only better than now = the
+default for every search type".
+- **Engine** (`optimise.run` / `report`): the quant's own trades are kept from its run before the search (`s.cur_t`) → the report's
+  `cur_equity` (its curve, like `top_equity` curves) and `mc_now` (its Monte Carlo, rng seed 7); `current` also has `is` / `oos`.
+  `summary.phases` = {load, test, report, tested, rate, engine} (seconds; settings carried over by Resume are not timed). After the last
+  setting `progress(n, 0)` → the runner writes "N settings tested — preparing the report". `main.py` keeps the request as sent in the job
+  (`request`) for Edit; `OptIn.only_better` defaults to True. Gates: `report_cmp.py` (strips `phases`) job C identical three ways;
+  opt_unit / better_unit / resume_unit pass with LENS_SWEEP=0 (with the sweep two checks fail by design of the tests: a 0.15 s time limit is
+  shorter than one sweep span, and the sweep re-tests resumed settings — same rows, no time saved: still open).
+- **Page** (`optimise.jsx`): a one-line verdict (dot + words + ✓/✗ pills, sentences on hover, (i) for the reasons) → "Your quant now vs the
+  optimized setting": picks ★ Recommended / #1 … #10, four insight tiles (Is it really better? · How reliable? (High / Medium / Low from
+  robustness, unseen days, PBO) · Is it fading? (recent pace ÷ earlier pace) · If luck changes / On the unseen days), `VsChart` (charts.jsx:
+  both curves full width, grey dashed = the quant now, --c1 = the setting, names at the line ends, one crosshair with the difference), then
+  "The numbers side by side" and "What this setting changes" side by side, each scrolling at 300 px → Ranking (starts on "Better than now"
+  when any is) → "Can you trust it?": Is it luck? (PBO in words) · Choosing again as time went by (walk-forward, table + chart folded) · If
+  luck had gone differently (Monte Carlo in sentences + "keep money aside for a fall of …", spread folded) → "For a closer look" (which
+  numbers matter + two numbers together, folded). Older optimizations open with fallbacks (no own line → the setting's curve alone).
+- **Time estimate** (`timeModel` / `estOf`): load + settings ÷ speed + report (base + 54 µs a setting), from the newest optimization of this
+  quant with `phases` for that engine (every combination = the Rust sweep, smart = Python), else worked back from an older run's total, else a
+  first estimate from the backtest time (said so). The progress panel: Now (waiting / loading / testing / preparing the report), speed,
+  running for, and the time left for all phases (an engine before round 55: "every setting tested" also counts as the report phase).
+- **Edit and run again** (`#opt-edit` on a finished / stopped one, "Edit" in the list) → `/quants/:id/optimise?from=<id>`: the setup filled
+  in from `request` (older runs: worked back from the engine's knobs, a side's own indicator copy → the indicator + its scope) — numbers,
+  ranges, intervals, goals, search, unseen %, fewest trades, slippage, recent part, only better.
+- Test: scratchpad `opt55_ui.py` (a copy of a real optimization under a test user made directly — sign-ups are 5 an hour, sign-ins 10 per
+  15 min per address): all pass, incl. phone width and console.
+
+**The smart optimizer** (round 55, owner 2026-11-27: "lots of unwanted indicators in my quant … a smart optimizer that does the regression
+testing automatically … the count 1 lakh … 1 crore … eliminate what is not good … add an indicator only if needed … never the premium or the
+strike … round numbers"). `engine/auto.py`, job method `smartauto` (`main._smart_start`, OptIn `allow` {remove, add, target}); runner: Market
+warm-up from `auto.warm_need`, `say()` = the step on the screen (Stop ends it between steps), no checkpoint (Start again = from the start).
+- Steps: 1 remove (each entry / exit condition off in turn — ~5 ms a test, the Rust kernel; dropped when every goal stays within 3 % of the step
+  before AND of the quant as it was, the unseen profit within 5 %, Kelly not lower and the worst fall not deeper than the quant as it was, no
+  new fade; then indicators nothing reads are left out) · 2 feel (each number alone over 7 round values; importance = its best improvement) ·
+  3 tune on the Rust sweep (`optimise.run(..., cur_of=)` compares with the original quant): the ≤ 8 that matter most (~70 % of the budget,
+  `alloc`), the next ones (~10 %), then finer around the best (the rest — its report is the one shown); every grid takes only settings better
+  than now in every way, none → that step keeps the quant · 4 only if still not better: one filter from `_filters` (ADX 14 level, Super
+  Trend / VWAP / CPR side, RSI band), then a target on the option legs — each kept only when the goals rise ≥ 3 % on the ranked days and the
+  unseen profit does not fall, then re-tuned in a last grid.
+- It may change: indicator params (not `shift` / `days` — which candle a condition reads) and intervals, entry / exit levels, legs' SL and
+  trailing X / Y (+ TP in step 4). Never strike / premium / expiry / lots / re-entries / adjustments / the day's settings. Values: `values_of` —
+  whole numbers for periods, levels ≥ 2 and %, 0.5 / 0.2 steps for multipliers, the quant's own value always in.
+- Report: the last grid's report + `auto` {base, knobs (each with `orig`), steps, removed, dropped, added, target, changes, mattered, tested};
+  `summary.tested_all`, `auto_phases`. Page: "How to optimize: Smart optimizer / I choose the numbers", budget chips 1 L … 1 Cr (≤ the admin's
+  limit), the three switches; result card "What the smart optimizer did" + the changes table with removed / added rows (`smartRows`).
+- Measured (laptop, copy-38): 1 lakh budget in 42 – 50 s; conditions 28 → 15, indicators 46 → 27, +13 % profit, smaller worst fall, robustness 79,
+  held up — better in every way; the recommended setting run as its own quant = the optimizer's numbers. Tests: scratchpad `smart_unit.py`
+  (engine, one-off container), `opt55_smart_ui.py` (the page on the live engine). The manual setup's default ranges are round too (`range0`).
+
+**Smart optimizer v2 – v4 (same day; owner: "from good to great … the most regression to identify the best … any number of steps …
+quality is important"; then "handle the fade-off — a must", "bi-directional: straddle, strangle, iron condor", "the exit matters most —
+RSI, Super Trend, MACD histogram, with the SL and TSL", "realistic only — no 1:1 trailing", "drawdown cycles … in the max drawdown card and
+the smart search"):**
+- **Two paths** (`_path`): "Remove first" and "Tune first" each walk rounds with their own share of the budget (20 % kept for the final
+  grid); the better end wins (`_better_end`: better than now in every way → held up on unseen days → the number). Rounds (≤ 8): backward
+  removal (`_prune`) + floating re-adding (`_readd`, a re-added condition is tabu), feel (zoomed by `scale` 1 → ½ → ¼), block tuning
+  (`_tune_round`: ≤ 8 numbers, up to 3 of them from the exit side — `is_exit_side`: exit levels, legs' SL / trail / TP, the trade's and the
+  day's targets), a better exit (`_add_exit`, `_exits`: RSI crossing, price vs Super Trend 10·2 / 10·3, MACD histogram crossing 0 — in the
+  trade's own `direction`; two-sided quants: ADX crossing up, RSI leaving 30 – 70; added to Exit when with OR); a round with no change zooms
+  in; stops at the finest zoom. Then (only if still not better) a filter (`_filters`, by direction: trend filters one-sided, range filters
+  for two-sided — ADX below, RSI band, CPR wide / narrow, inside the CPR) and a target; the final grid; `_verify` (the pick as an ordinary
+  backtest — `auto.verified`); `simplified` = the same quant with fewer conditions when nothing was better in every way.
+- **The number J** (decisions on the ranked days only): the goals in their order (relative to the reference), Kelly 20 % when not a goal,
+  25 % the recency-weighted profit (the 8 stretches of the ranked days weigh 1 … 8 — what works lately counts more), 10 % fewer drawdown
+  cycles. Guards: no new fade inside the ranked days (`fades_in`: the last quarter under half the pace), unseen profit not lower (5 %),
+  removals never lower Kelly nor deepen the worst fall vs the original (ranked days AND whole period — `keeps_better`). `_accept` takes from
+  a grid the robust pick or one of the top 10: reaching "better than now in every way" first (allowed to lose ≤ 3 % of J), robust ≥ 60 next.
+- **Realistic** (`realistic`, `_realism` → `optimise.Search.report`'s mask from `job["realism"]`): a trailing Y ≤ 0.75 × X (the quant's own
+  pair allowed); floors: leg SL ≥ 5 %, trail X ≥ 5 %, Y ≥ 2 % (or the quant's own lower value).
+- **Drawdown cycles** (`metrics.dd_cycles`, `stats.js` the same): falls from a high of at least ¼ of the worst fall, counted once until a
+  new high — `metrics.drawdown_cycles`, on the result page's Max drawdown card (`#r-maxdd`); in the smart optimizer measured with one
+  yardstick (¼ of the original's worst fall on the ranked days) as two extra numbers after each row (`Smart._ext`, `self.W` = the plain
+  row's width). The ranking's own goals do not have it yet (it would need a new field in the Rust row).
+- **Trade / day targets** are knobs too (`targets.sl/tp.value`, `options.daily.sl/tp`); a leg's own existing TP is tuned.
+- **"Still strong lately"** (Rank and test, `#opt-nofade`, default on; `OptIn.no_fade` → `Search.report`): only settings without a
+  recent fade, for every search type.
+- **Pencil to rename** (`ui.QuantName`): dashboard cards (now a div role=link), the best quant, the quant list, the result page, the
+  optimizer header, the portfolio; Enter / leaving saves (POST /api/quants/{id} {name}), Esc cancels.
+- Measured, 1 lakh budget (laptop): copy-38 3½ min — worst fall ₹4,116 → ₹2,451, profit +3 %, Kelly same, unseen +12 %, 28 → 14
+  conditions, better in every way, verified; a test NIFTY short straddle ₹37 K → ₹3.0 L, worst fall ₹54.8 K → ₹17.1 K, robustness 93;
+  SENSEX / NIFTY Quantman quants: nothing better in every way (the simpler quant offered). Tests: `smart_unit.py` (Q=quant json,
+  BUDGET), `opt55_smart_ui.py` (all pass on the live engine), `opt55_ui.py`; opt_unit's time-limit check now uses 0.01 s (it passes with
+  the Python grid; the Rust sweep checks the clock per span, so a 180-setting grid finishes inside its first span).
+
+**Same day, later:**
+- **Smart progress fixed** (owner: "it shows it was completed but actually not" — O556 read "Running 100%", Tested 0): each grid inside the
+  smart optimizer ended with optimise.run's "every setting tested — preparing the report" (progress = 1), and the steps' messages had no
+  count. Now `Smart.say` passes `used + tested` and the budget to `runner.say(text, done, planned)`, a grid's progress is the whole run's
+  (`base_n + d` of the budget), and the runner's smart branch caps progress at 0.99 (the total shown is never below the count — quick tests
+  come on top of the budget). Page: "Budget" instead of Combinations; the time left follows the pace once a tenth is used. Test:
+  scratchpad `smart_prog.py` (one-off container: every update carries the budget, the count never goes back).
+- **Remove unused indicators** in the builder (owner: "in the quant edit … remove the unused indicators with a pop-up warning, okay from the
+  user"): `builder.usedIds` = the engine's `auto.used_ids` (conditions, adjustments, a leg's "Same as" strike, and what a read Math /
+  Previous value / Signal reads); unused rows are marked "Not used"; `#b-unused` "Remove unused indicators (n)" → a centred pop-up
+  (`#b-unused-pop`) listing them, Cancel / "OK, remove n". Test: `unused_ui.py` (copy-38: 10 of 46 unused = the engine's count; the quant
+  without them = the same trades, profit and worst fall).
+- **"Failed to fetch"** (owner: "most of the time it shows Failed to fetch"): the Optimizer page polls every 1.5 s and any one dropped request
+  left a red error for good. `ui.api` now asks a GET again 3 times over ~6 s (network error, 502 / 503 / 504) and then says "Lens could not be
+  reached …" (`e.network`); POSTs are never repeated. The Optimizer's polling shows a small "Reconnecting to Lens…" note (`#opt-net`) that goes
+  away on the next answer; the dashboard, quant list and result page clear such an error on their next good answer.
+- **The smart optimizer faster** (owner: "it takes too much time compared to the normal optimization"). Profile of a 10-lakh copy-38 run
+  (`auto_phases` now has quick / grid_load / grid_test / grid_report / grid_other / grids / quick_n; `AUTO_DEBUG=1` prints each grid):
+  644 s = 290 quick tests (5,293 one by one, one core) + 143 the in-between grids' curves / Monte Carlo / walk-forward re-runs nobody read
+  + 88 grid set-up + 82 testing. Now: (1) `Smart.rows` — the quick tests of a step (every removal of a pass, every number's values, the
+  exits / filters / targets / setups, a grid's candidates) go to cores forked ONCE after the quant's own run (`Smart._fork`, `_row_task`;
+  as many as the free memory allows: `_mem_free` = cgroup limit − anon, `CORE_MB` 400 MB a core, each core's indicator cache 30 MB; a
+  fresh fork per batch cost ~1 s a batch and gave nothing); the rows are exactly the one-by-one rows (`smart_par.py`). (2) in-between grids:
+  `job["lean_report"]` (no curves, Monte Carlo, walk-forward picks) and `job["check_n"]` 12 sweep samples (their picks are re-tested on the
+  Python engine in `_accept`; the final grid keeps the full report and CHECK 40). Result: 644 → 355 s in a 6 GB / 7-core test container
+  (quick 149 s, grid set-up 57, extras 37); the live engine has more room and cores.
+- **A thin quant built up** (owner: "sometimes I give only 2 – 3 indicators … understand I am building a CE or PE strategy, straddle or
+  strangle, and help me add more indicators with the proper setup"): `auto.kind_of` (ce/pe buy/sell, straddle / strangle buy / sell, iron
+  condor, futures) and, when the conditions read ≤ `THIN` 4 indicators (a price candle counts), `Smart._build` before the paths: forward
+  steps over `_setups(s, kind)` — one-sided: Super Trend 10·3 (5 min) / 10·2 (3 min), EMA 9 vs 21, EMA 50, VWAP, MACD vs signal, CPR side,
+  from 09:30, and for buyers ADX 14 (5 min) > 20 / 25 with the DI in its direction, RSI momentum 55 / 60 (45 / 40), a Bollinger breakout,
+  yesterday's high / low, not after 14:30; for sellers RSI vs 50, not stretched, Bollinger middle, yesterday's close. Two-sided sells: ADX
+  below 20 / 25, RSI 40 – 60, inside the Bollinger bands, inside yesterday's range, a wide CPR, from 09:45, not after 14:00. Two-sided buys:
+  a narrow CPR, ADX above 20 / 25, not after 14:30. Each kept only when it lifts the goals GAIN_ADD on the ranked days, holds the unseen
+  profit, adds no fade and keeps Kelly / the worst fall — up to `MAX_BUILD` 3, one per family; the kept ones are tabu for the paths' removal,
+  the paths start from the built quant (journey "Built up · n setups added"). Report `auto.kind`, `kind_text`, `built`; page: the kind chip in
+  "What the smart optimizer did", the built setups and added exits as rows in the changes table, a line in the setup card (`#opt-qkind`) —
+  "Your quant looks like a CE buy and its conditions read 3 indicators …". Test `smart_build.py` (Q, KIND, BUDGET).
+- **The Ranking's numbers are the whole period** (owner: "I chose #1 for its very small drawdown — after the test it shows 4 K, why?"): O567's
+  #1 showed ₹1,836 — its worst fall on the RANKED days (to 16 May 2025); its worst fall came on the unseen days (₹4,116), and the backtest
+  (Q265: ₹2,94,688.5, 316 trades = the row's `all`) is the whole period. The engine was right, the table was not: Profit, Steady growth, Max
+  drawdown, Kelly, Win %, Sharpe and Trades now read `all` (`W(r)`, older runs fall back to `is`); the score stays the ranked days' (the
+  method); one drawdown column, "Max drawdown (whole period)" (owner: "the complete drawdown, not the earlier or unseen"), and a line above the table says so (`#opt-rank-note`). Test: scratchpad `rank_ui.py` (a copy of
+  O567: sorted by max drawdown, the first row = the smallest whole-period fall, ₹3,056).
+- **"Remove the fade" aim for the smart optimizer** (owner: "a specific option only to remove the fade — its ultimate goal to remove the current
+  fade, a quant common for all the period"): `OptIn.aim` better (default) | fade → `job["aim"]`. `Search.paces` (profit a day in the 5 equal
+  pieces of the whole period — the walk-forward pieces' numbers already in every row — and earlier · recent), `Search.steady` (0 … 1: 35 % the
+  weakest piece against the average, 35 % recent ÷ earlier pace capped at 1, 20 % pieces that made money, 10 % the whole period's steady
+  growth), `Search.fade_gone` (recent pace ≥ `FADE_OK` 80 % of the earlier, and making money). With aim fade: every grid's ranking number is
+  100 × (0.6 steadiness + 0.2 profit + 0.2 worst fall, the last two against the quant now — steadiness alone picked a steady setting
+  earning a third, ₹85,917 vs ₹2.64 L), only settings whose whole-period worst fall is no deeper than now, then only those with the fade
+  gone and ≥ 90 % of the quant's profit when any (else the fade gone when any), no "only better" / "still strong lately" masks (the profit-kept tier also in `_accept` and `_better_end`: aim reached → ≥ 90 % profit kept → robust → J; copy-38, 2 L: fade 44 % → 90 % of the earlier pace, worst fall ₹4,116 → ₹3,429, profit ₹2.64 L → ₹2.01 L, Kelly 2.41 → 1.48 — the owner's priority is the fade gone; an earlier run's path found the fade gone at ₹2.65 L, so the path matters); in auto
+  `J` = 60 % steadiness gained + 20 % whole profit + 20 % worst fall, removals may give up ≤ 3 % of steadiness / profit / worst fall
+  (`worst_rel`), `keeps_better` = no deeper whole-period worst fall, `new_fade` = the fade coming back once gone, `goal_met` = the fade gone
+  (accept, the paths' winner, whether to try a filter / a target). The fade is in the recent days, so this aim looks at the whole period
+  (said in its (i)); the plateau / walk-forward checks still run. Journey rows carry `steady`, `pace` (recent ÷ earlier %), `fade_gone`
+  (page columns Steadiness · Recent ÷ earlier pace · Fade gone). Page: "What to aim for" (`#opt-aim`, `data-aim`), `#opt-aim-chip`; Edit
+  keeps it. Test `fade_aim.py`.
+- **Small searches whose settings are indicator variants** (owner: "for the smaller combination it takes so much time"; O597 1,520 Bollinger
+  variants 83 s, O601 3,120 Super Trend variants 107 s — the Rust sweep itself is fast: O604 7,84,080 level settings at 12,740 a second): the
+  time was the variants worked out ONE BY ONE in Python (`sweep.Plan._load` → `Run.indicator`), ~50 – 230 ms each. Now (1) `_load` works them
+  out on the cores at once (`_load_cores`: by free memory, ~300 MB a core; `_load_part` writes into one anonymous shared map; each core a
+  contiguous run; `s.load_cores` = the search's cores; `LENS_SERIAL_VARIANTS=1` = one by one) and (2) exact reuse inside indicators.py
+  (`LENS_NO_REUSE=1` = off): `bars()` keeps the candles of a source at an interval (each call gets copies), `_part()` keeps what a setting
+  only scales — Bollinger's average + spread per period, Super Trend's / Keltner's ATR (RMA of the true range) per period, Keltner's EMA —
+  keyed by the source array, interval and chart (`_CUR`, set by `compute`); `clear_reuse()` in `runner.give_back`. Test `variant_speed.py`
+  (JOB=…): O601 three ways (cores · reuse one by one · from scratch) give identical reports; 235 → 89 s in a 5 GB / few-core test container.
+  The next step the owner asked for ("Rust for everything, Python the backup"): the variant preparation (candles, windows, to_minutes) in Rust.
+- **Incident 2026-11-27:** a 6 GB test container beside a live smart run (the engine may take 12 GB) hung Docker Desktop's 16 GB VM; the
+  owner restarted Docker. Test containers only while Lens is idle (check bt_runs / fyers_jobs first), ≤ 5 GB.
+- **Two indicators in groups** (O613: two ADX, 400 + 504 variants → "do not fit the memory allowed" → the Python engine): the sweep's
+  variants allowance is now `sweep._gb()` (LENS_SWEEP_GB, else 35 % of the engine's memory: laptop 4.2 GB, server ~1 GB) and a second large
+  indicator is grouped too (`Plan.lazy2`: its knobs second in the work order; its groups inside each of the first's; one stretch per
+  first-variant when the second is split). Test `lazy2_test.py`: a smaller O613 with both in groups = all at once, identical, both on the sweep.
+
+## Round 56 (planned, owner 2026-11-27: "move everything related to the backtest to Rust only — Python the backup for some cases, I will
+deprecate it"): the indicator preparation in Rust
+- Today Rust has the trade engine (kern.rs: lc_run / lc_manage), the legs (pick.rs, nat.rs), the conditions (cond.rs), the rows (stats.rs),
+  the sweep (sweep.rs) and 8 indicator loops (ind.rs: EMA, Super Trend, Fisher, Half Trend, Chandelier, PSAR, Heikin Ashi open, VWAP).
+  Still numpy: `indicators.bars` (candles at an interval), `to_minutes`, `_valid`, the windows (`_sma` cumsum, `_std` pairwise via
+  sliding_window_view.std, `_roll` max/min/sum, `_wma` a BLAS matmul), and the other 25 types; `optind` (option indicators).
+- Phase 1: a Rust `compute` for the pipeline (bars from the (D, N, F) float32 minutes — nanmax / nanmin in float32 then f64, close at the bar
+  end; to_minutes; _valid; the windows with numpy's exact order — cumsum sequential, pairwise sums for mean / std (stats.rs `pairwise`), the
+  EMA seed mean pairwise) + sma, ema, rma, rsi, atr (wilder / sma / ema), supertrend, bollinger, adx, macd, keltner, cpr, candle, yesterday,
+  candle_at, vwap. Gate: every type × interval × chart × previous values on real blocks NaN for NaN, bit for bit (core_cmp-style), and the
+  bench / Quantman comparisons unchanged.
+- Phase 2: wma / hma (BLAS matmul → exactly rounded sums in both Rust and the Python reference: may move the last bit — say so), stochastic,
+  stoch_rsi, cci, williams_r, tii, roc, momentum, aroon, ichimoku, donchian, mrc, mfi, obv, lastn, halftrend / chandelier / psar / fisher
+  wrappers. Phase 3: option indicators; then `sweep.Plan._load` builds the variants in Rust on its own threads (no Python in a search).
+- Python stays the reference (`LENS_RUST_IND=0`), exactly as for the trade engine.
+
+## 2026-11-28: a run beside a normal backtest never gets stuck; the ranking's P&L line
+- O622 (smart, 16 helper cores ~0.5 – 0.8 GB each) + a normal backtest (O623, 2.4 GB) → the engine's 12 GB cgroup OOM-killed the backtest's
+  process; Python's `ProcessPoolExecutor` treats one dead worker as fatal: it terminated every job (the smart run too) and refused all new
+  jobs, while the DB still said "running" (the page: Running 37 %, speed "measuring…", for ever).
+- `runner.main`: one forked process per job (`fork.Process(target=execute, args=(id, kind))`), no shared pool. `reap()` each turn: a job whose
+  process ended with a non-zero exit and still says 'running' → queued again once (`KILLED_MSG`), a second time → 'failed' with `FAILED_MSG`.
+  Kill order (`/proc/self/oom_score_adj`, raising needs no rights): smart helper cores 1000 (`auto._helper_init`), plain backtests 700
+  (`execute` → `oom_adj(700)`), searches the container's default 500.
+- `auto.Smart._on_cores`: the pool is sized with `KEEP_MB` 3 GB left free (room for one normal backtest) and `CORE_MB` 500 MB a core; before a
+  batch, free < `LOW_MB` 1.5 GB → the pool is let go and forked again from what is free (fresh cores: their grown memory goes back too); a
+  helper killed mid-batch (watched each second) → the pool is forked again at half size (`shrink`) and the batch repeated (rows are pure, so
+  the same rows); 20 batches later the size grows back. Tests: scratchpad `smart_oom.py` (kill a helper mid-batch, fake low memory, rows =
+  one by one), `reap_unit.py` (killed → queued once → failed; a finished job untouched; others keep running).
+- Ranking: a "P&L line" column (`charts.Spark`) after the ranking number — the whole-period profit, each on its own scale, zero in view,
+  green above / red below, the dashed line where the unseen days begin, hover = profit · worst fall; not sortable. `optimise.TOP_CURVES`
+  10 → 25 (the ranking's first page; the comparison chart now works for all 25). Long knob headers wrap (≤ 150 px), so Profit / Earlier /
+  Recent fit beside them. Rows without a kept curve show "—". Test: `rank_ui.py`.
+- "I couldn't see the P&L graph" = the open tab still ran the old page. `app.jsx useNewBuild`: every minute and when the tab comes back, the
+  page fetches `/` and compares its `/assets/index-….js` with its own; a newer one → a centred bar "Lens has been updated. [Reload]", and the
+  next move to another page reloads by itself. Test: `upd_ui.py`.
+- Time of day (builder, owner 2026-11-28: "automatically bring the time and only allow the time"): left = Time of day → the right side is a
+  time box only (`Operand timeOnly`, 09:15 – 15:30), set to 15:15 when picked (`withLeft`); away from Time of day a fixed time → a number;
+  "Time…" is offered nowhere else; an old "Time of day vs number" shows a red box and saving says "needs a time". Test: `time_ui.py`.
+- Time knobs (manual optimizer, "from 09:15 to 3:30"): path `…, "right", "time"` (entry / exit / adjustment terms) in `knob_path`; values =
+  minutes of the session 0 – 375 (= what normalize makes of "HH:MM", so the sweep's slots and checks see the knob's own number; sweep `node`
+  → op 7 for a time knob); `apply` / `applyKnobs` write "HH:MM" (`optimise.hhmm`); `check_knobs` refuses non-whole minutes / outside the
+  session / a time where the quant has a number. Page: time boxes from / to + "every N min" (default ±30 min, every 15), HH:MM in the
+  ranking, changes table, heatmap axes, settings text. Tests: `time_knob.py` (Rust sweep = Python engine), `opt_time_ui.py`.
+- Drawdown cycles ("show them like Average profit · loss; properly highlight"): the tile "Max drawdown · cycles" shows the worst fall and
+  the cycles side by side (amber); the drawdown chart shades every cycle (`charts.ddCycles` = metrics.dd_cycles' rule: a fall ≥ a quarter of
+  the worst from a high, from the day after the high to the day back at it), numbered, the worst marked, hover = cycle k of N · deepest ·
+  trading days. Test: `ddcyc_ui.py` (19 bands = the engine's 19 on copy-38).
+- Testing note: the API limits sign-ins to 10 per 15 min per address, and the owner's browser shares the tests' address (172.20.0.1) —
+  many browser tests in a row can refuse the owner's sign-in; `docker compose restart lens-api` clears it (jobs live in the engine).
+- The four answers ("Is it really better? · How reliable? · Is it fading? · On the unseen days", `Insights`) moved out of the comparison card
+  (owner: "remove this part, put it somewhere else") to the top of "Can you trust it?" as `#opt-ins` "<setting> at a glance" — they still
+  follow the selected setting.
+- CPR level knobs (owner: "bring the CPR levels for the optimization"): a condition reading a CPR level (`{"ind": <cpr>, "out": "r1"}`) can
+  vary which level it reads — path `…, side, "out"`, values = level names (`optimise.CPR_LEVELS` s4 … r4, kept low → high; Fibonacci has
+  no R4 / S4; `check_knobs` → `_level_knob`; `KnobIn.values: list[float | str]`). Sweep: the level knob is one more variant knob of that CPR
+  (`kind ("ind", j)`), read through a virtual output `@<knob>` whose pointer per variant is the chosen level's array (`Plan.picks`, `_load`
+  / `_load_part` via `real()`); `lc_sw_knob` gets the indices. Page: level chips S4 … R4 (TC · R1 · R2 around R1 by default), names in the
+  ranking / changes ("changed") / heatmap / importance. Tests: `cpr_knob.py` (Q294: TC / R1 / R2 / R3 × wide × RSI, Rust sweep = Python,
+  each level trades differently 109 / 90 / 36 / 6), `opt_cpr_ui.py`.
+
+## Round 57 (2026-11-28): 1 crore under 10 minutes on the same laptop — "same output → skip", the report on every core, P&L lines for every row
+Owner: "1 crore under 10 minutes … no additional RAM or cores … increase the speed of the reporting … only the first page of the ranking
+has the P&L line (found while sorting) … scalable, not only for my laptop: the free server works on one core today, if I raise its limit it
+must scale … if the outputs are the same, skip the unwanted one — but analyse everything … the admin identifies the cores, editable to
+avoid a crash … don't disturb the Fyers download". Measured first (scratchpad `prof_1cr.py`, a slice of the 1-crore copy-38 grid):
+72 – 90 % of the settings give exactly another setting's row (the first RSI exit level rarely decides), and 16 threads ran at 2.3× the
+time a setting of one thread — partly the parts' timers (16 threads adding to the same counters).
+- **Timers only for tests** (`sweep.rs PROF_ON`, `prof_now` / `prof_add(Option)`; `lc_sw_set(h, 2, 1)` switches them on): 16 threads
+  14,689 → 20,393 settings a second on the same slice, nothing else changed.
+- **"Same output → skip"** (`sweep.rs`: `Worker::try_skip` / `remember` / `store_exec`, `Sweep::cond_knobs`; `kern.rs`: `K.last_u`,
+  `run_days(…, rec)`, `Case::reads_all_day`): a knob is "conditions only" when it is in no descriptor / head / leg patch and no case reads
+  its indicator directly. Each thread remembers its last 65,536 settings (work position → the run they used, their condition pointers) and
+  2,048 runs (the minutes each trade's manage loop read: `[em, last_u]` per trade and held day, merged; and the row). A setting one step
+  higher in a conditions-only knob than one this thread worked out takes that run's row when every condition pointer is the same, or —
+  read only inside trades — its bits equal the other's on those minutes (`eq_on`), or — read all day (the entry, the entry a minute
+  earlier, the "another entry" check) — the whole bitset is equal. Exact by construction (the kernel is a function of what it reads); a
+  cleared bitset cache bumps `gen` (remembered pointers invalid). A thread's run of settings is ≥ 8 steps of the largest such knob
+  (within 3 runs a thread), so the neighbour is in the same thread. `LENS_SWEEP_SKIP=0` = off. `phases.same` = settings skipped.
+  Slice of 82,656 settings: 18,982 → 114,091 a second (72,028 skipped), every row identical with it on and off (all 159 numbers).
+- **The report on every core** (`core/src/rep.rs`; `core.pct / argsort / plateau / consistency / pbo_splits`, `core.THREADS` = the
+  search's cores; `LENS_REP_RUST=0` = the numpy reference): pct (stable argsort on all cores; ties' places are whole numbers, exact in any
+  order), the plateau by grid places (a place table — was a sort + 2 binary searches a knob: 3 min at 1 crore), the 8 stretches'
+  consistency and the PBO's 70 splits with numpy's own row sums (`np_order.py`: 4 columns added left to right from 0.0, 8 = numpy's
+  pairwise 8; `stats::pairwise`), the order by `argsort` (= np.lexsort), the recommended pick by one max scan (= its lexsort), the store's
+  columns read on all cores (`lc_rep_cols`, `Cols.load`, kept up to `Cols.KEEP_BYTES` 0.5 GB, emptied before the robustness steps). The robust top 20 is now a STABLE sort
+  (ties in the order tested) in both ways — numpy's default quicksort put ties in a machine-dependent order. Gates: `rep_unit.py` (each step
+  = numpy bit for bit, 1 / 3 / 16 threads, ties / −0.0 / NaN), `rep_cmp.py` (the whole report four ways: Python engine + numpy report ·
+  sweep dict · sweep lean store + skip · sweep full store without skip — field for field, jobs A / B / C).
+- **The lean store** (`Search.lean_cols`, `Plan.run(keep=)`, `lc_sw_keep`, `lc_sw_need`, `stats::row_need`): a search above DICT_MAX
+  keeps only the numbers its report reads (default goals: 52 of 159 — 13.6 GB → ~4.3 GB a crore), and the curve's straightness / skew /
+  kurtosis are worked out only where read. `Cols(…, cols=)` maps the full row's columns; a shown row is worked out whole
+  (`Plan.many(rows=True)` while the plan is alive, else Python): the same numbers. `LENS_SWEEP_LEAN=0` = all numbers.
+- **P&L lines for every ranking row** (owner: "only the first page has the line"): `Search.lines` — the top 100's trades on the sweep's
+  threads (`lc_sw_many`, one worker a thread: its bitsets stay warm), ≤ `LINE_POINTS` 240 points each (every k-th traded day + the
+  highest + the lowest) → `rep.top_lines`; the first `TOP_CURVES` 25 keep their trades (`_tcache`: whole curves for the comparison chart,
+  the best's Monte Carlo). The Python engine: the first 25, then as many as fit `LINE_SECONDS`. The sweep's plan now lives until the report
+  has them (`Search.release`; kept through the robustness steps when `_mem_free()` — the cgroup limit less the container's anon memory —
+  has room, else let go before; it also drops the plan's native tables `tb` — they hold the option chains, and a
+  release that kept them was killed for memory in a 6 GB test). `Plan._check` also compares the samples' trades with the Python engine's. Page: `Ranking tl=` and the
+  comparison chart read `rep.top_lines` too.
+- **Machine & speed** (Hyperplane `fyerslab.jsx` SearchLimits; `runner.cpu_name`, `server_limits`): the processor is named (`/proc/cpuinfo`
+  model name; ARM by its part — Neoverse N1 = Oracle's Ampere) with the computer's cores, the engine's share and the safe maximum; the
+  Server preset and ceiling follow the engine's share (`server_limits(machine)`: cores = what its ENGINE_CPUS / ENGINE_MEM safely take — 1
+  on the free server today —, 2 lakh combinations a core, 4 h), so a bigger server needs only lens/.env; the API's refusal reads the
+  engine's stored machine. Every number stays editable; above "safe at most" the engine stays at the safe number.
+- **Measured** (`bench57.py`, the same 1,03,28,064-setting copy-38 grid as round 54's 22.5 minutes; a 6 GB / 16-core one-off container at
+  low CPU priority beside a Fyers download): **5 min 29 s in all** — load 10.7 s, testing 228.9 s (45,124 a second; 80,04,007 settings took
+  another's identical run), report 79.3 s (in the 6 GB box the plan was let go before the robustness steps, so the robust rows went
+  through Python: ~45 s of it; the live engine's 12 GB keeps the plan) — 4.44 GB written (was 13.6), memory peak 5.76 GB; 60 of 60 random
+  settings: every stored number = the Python engine's row bit for bit, and = plain backtests; 100 P&L lines. (A first run's sweep took
+  151.7 s.) Live (`lines_live_ui.py`, a test user's copy of copy-38, 1,65,312 settings from the page's API): 31 s from the request — test
+  8.1 s (93,169 skipped), report 2.2 s; every ranking row on every page and after sorting has its line; a row past 25 gets the comparison
+  chart. Gates: `rep_unit.py`, `rep_cmp.py`, `bench_opt.py` (golden A / B / C identical, 40 / 40 plain backtests each), `gates57.sh` (every
+  engine suite — resume_unit's and opt_unit's known sweep-by-design checks as before —, `core_cmp.py` all pass, the four Quantman
+  comparisons IDENTICAL to round 53). Live engine restarted 2026-11-28 ~19:30 with core VERSION 7 (the worker and its Fyers job untouched).
+
+## Round 58 (started 2026-11-28): MCX commodities — Gold, Silver, Crude Oil (big + mini) first, then the others
+Owner: "commodity download in the admin, same engine, same structure … near expiry options and the near future, like the stocks … gold,
+silver and crude oil first … a commodity quant picks only commodities for the other script … a tab Quant – Commodity". Owner's choices:
+GOLD + GOLDM, SILVER + SILVERM, CRUDEOIL + CRUDEOILM; BOTH MCX sessions (the whole day — limit with the time of day when needed); history
+from Fyers' first day (11 Oct 2018) at ±20 strikes; then NATURALGAS, NATGASMINI, COPPER, ZINC … (listed, off until the admin switches them on).
+Facts found (2026-11-28):
+- Fyers' expired F&O data covers MCX from 11 Oct 2018; no Greeks for MCX; NCOM has none (fyers.in/api-docs/v3 … get-expired-fo-data).
+- The public list `MCX_COM.csv` / `MCX_COM_sym_master.json` (no sign-in, not counted): futures `MCX:GOLD26DECFUT`, options
+  `MCX:GOLD26DEC98500CE` (YY MON strike, the month of the OPTION's expiry); trading session "0900-2355|1815-1915:"; `minLotSize` is 1 for
+  MCX — the rupees a point are `qtyMultiplier` (GOLD 100, GOLDM 10, CRUDEOIL 100 …; use it, never a hand table); `tickSize` per contract
+  (GOLD option 0.5, CRUDEOIL option 0.1, CRUDEOILM option 0.05; futures 1.0) — the engine's stop "on the tick" must use the contract's
+  tick; an option's `underFyTok` is its FUTURE (MCX options are on futures). Strike steps today: GOLD / GOLDM 500, SILVER / SILVERM 1000,
+  CRUDEOIL / CRUDEOILM 50. Gold futures are bi-monthly (Feb, Apr, Jun, Aug, Oct, Dec), gold options monthly; crude options expire ~2 days
+  before the same month's future.
+- The expired endpoints' `symbol` for MCX = a LIVE futures contract of the commodity (probe: `MCX:GOLD26DECFUT` → GOLD's futures expiries
+  2025-02-05 / 04-04 / 06-05 and options 01-27 … 06-30); `MCX:GOLD` and `MCX:GOLD-INDEX` are refused (-50 "Invalid symbol").
+- The engine assumes the NSE day (375 minutes) in ~60 places (Rust NM in kern.rs / pick.rs / cond.rs, blocks, market, sim, indicators,
+  strategy.minute_of, optind, optimise time knobs, lab, the pages' 09:15 – 15:30 time boxes); MCX needs 09:00 – 23:55 (895 minutes; 23:30 in
+  US summer: the minutes after the close are empty). No spot for commodities: the commodity's price line = its near-month future, rolled at
+  expiry (indicators, ATM).
+Plan: 1 the day length per market (NSE results identical: every gate) · 2 MCX in the data console (plan, download, packing, coverage, lots
+from qtyMultiplier) · 3 blocks + engine on commodity data (the near future as the line, the contract's tick) · 4 Lens "Quant – Commodity"
+(the builder offers only commodities, the other script only other commodities; MCX hours in the time boxes).
+**Built (2026-11-28/29):**
+- `app/session.py`: NSE 09:15, 375 minutes · MCX 09:00, 895 (the whole day, both sessions); `of(idx)` (fy.INDICES grp 'commodity' → MCX),
+  `of_n(n)` (a day's arrays carry their length: 895 → MCX). Every NSE path keeps 375 — gates58 (`gates58.sh`): every engine suite, core_cmp,
+  the four Quantman comparisons IDENTICAL, golden rows, the report four ways.
+- Rust (core VERSION 8): `Head.nm` (an optional 12th header value; absent = 375), `K.nm` (manage, the clock, eg / xg, stops), `plan` /
+  `leg_flat` / `record` take nm, `Mkts.nm` (`lc_mkts_nm`) → `Mkt.nm` (picks, spot, futures), `cond::term_nm` (the clock in a term),
+  `Sweep.nm` (`lc_sw_set(h, 3, nm)`), `lc_manage(…, nm)` (last argument). The contract's price step: leg row field 33 `TICK` (0 = 5 paise:
+  NSE unchanged), `pyf::on_tick_t`, `Mkt.tick_opt / tick_fut` (`lc_mkts_tick`), `Opened.tick`; Python `sim.tick_of(script, fut)`,
+  `on_tick(level, d, tick)`, `L["tick"]`.
+- Python: `indicators` (a day's length from its data: `_NDAY` context var set by compute; `warmup_days(spec, n)`), `sim.Run.N` (every
+  method), `trade_curves(…, N)`, `trade_path` and stored times (`sim.hhmm(m, N)`), `Market.N` (blocks summary "minutes"; a pair only of
+  the same market), `optind`, `strategy` (`normalize` sets the quant's session: `minute_of` checks its hours; start / end defaults and the
+  last minute per market), `optimise` (time knobs 0 … n of the quant's market, `hhmm(m, ses)`), `sweep` (D × N), `core` (header, tick
+  field), `native` (the markets' day and ticks).
+- Data: `fyers.refresh_mcx` / `mcx_list` (MCX_COM_sym_master.json: exInstType 30 futures / 31 options; spot = the nearest live future,
+  lot = qtyMultiplier, step = the commonest strike gap, ticks) — `lens_scripts` grp 'commodity' (+ tick_opt / tick_fut; the CHECK widened
+  once, `SCRIPTS_MIGRATE`); options on for GOLD · GOLDM · SILVER · SILVERM · CRUDEOIL · CRUDEOILM, the others listed off. `lab.is_mcx`,
+  `lab.und` (the expired calls' underlying = the nearest live future), `lab.fut_daily` (a commodity's daily levels from its near futures'
+  daily candles → fyers_spot_daily: ATM, the strike range, the trading days), plan_bulk (no spot; futures by contract list else
+  `MCX:<SYM><YY><MON>FUT`; options all monthly, near-only from the previous option expiry, names by pattern when Fyers lists none; no
+  Greeks asked for MCX), `GROUP_SETS["commodity"] = ("fut", "monthly")`, coverage / update count MCX options as monthly, `live_contracts`
+  reads MCX_COM.csv. `runner.refresh_lots`: a commodity's lot = qtyMultiplier ("Fyers MCX list (rupees a point)"). `blocks.build`: a
+  commodity's days and price line from its futures (the nearest contract that traded each day), every option expiry monthly, summary
+  minutes / open / market; `FAST_IDX` + the six.
+- API: `/api/bt/info` data[idx].market / name / open / close / last_minute; `/api/quants` `commodity`; `_check_strategy` refuses a quant
+  reading or trading scripts of the other market.
+- Lens app: side nav **Commodity** (`/commodity`: the commodity quants; "+ Create commodity quant" → `/quants/new?market=mcx`); the
+  builder (`SES`, `mktOf`, `sesOf`, `COMMODITY_HINT`): the instrument list of the quant's market (names "Gold (GOLD)"), the pair scripts
+  of the same market, every time box / default / note on its hours ("Price line (near future)" for the field). Optimizer: `setDay` (time
+  knobs 09:00 – 23:55 for a commodity).
+- Hyperplane admin (fyerslab.jsx): Commodities group (chip, optgroups, badge), no spot column ("the near future is its price line"),
+  monthly options cell with Add / Remove options, the load dialog (futures + near-expiry options, "Everything Fyers has" from 11 Oct 2018),
+  Up to date (Commodities group, first load: futures + options where on, near-only, ±20).
+- Test: scratchpad `mcx_unit.py` (a made-up TESTGOLD through the real builder: 895 minutes from 09:00, the price line = the nearest
+  future, the Rust engine = Python trade for trade — options, futures, positional; evening-session entries; stops on the ₹0.50 tick; the
+  Rust sweep = Python on a grid with an MCX time knob).
+- **A sweep fix found by mcx_unit (all searches):** `sweep.Plan` learns what a knob changes from its first value that differs from the quant's
+  own — a time knob's value is a minute and the quant's a "HH:MM", so a first value equal to the quant's own time counted as "different",
+  changed nothing, and the knob was taken for one without effect (the CHECK then refused the plan: the Python engine ran it, exact but slow).
+  Now the first value that really changes the quant (`_diff`) is used. NSE gates after it: golden A / B / C identical, `rep_cmp` four ways,
+  `cpr_knob.py`, `time_knob.py` — all pass.
+- **Measured / checked (2026-11-28):** gates58 — every engine suite, core_cmp, the four Quantman comparisons IDENTICAL to round 53, golden
+  rows, the report four ways; `mcx_unit.py` all pass (TESTGOLD: options 165 / futures 158 / positional 165 trades = Python; 61 stop exits on
+  the ₹0.50 tick; the sweep = Python on 27 settings); real data: job 58 (CRUDEOIL 1 Sep – 27 Nov 2026: 6 futures, 536 option contracts
+  stored, 358 far strikes no data, 0 failed calls; expiry-dates / underlying-symbols / historical-data all work for MCX) → blocks (64 days,
+  895 minutes from 09:00, current-month options on 58); `mcx_ui.py` (the Commodity tab, only commodities offered, MCX time boxes, a Crude
+  Oil backtest of 124 trades 09:10 – 22:50 at 100 rupees a point, listed under Commodity not Quants, a NIFTY indicator refused 422).
+- **The first load (owner's choice):** job 59 — GOLD · GOLDM · SILVER · SILVERM · CRUDEOIL · CRUDEOILM, futures + near-expiry options ±20,
+  from 11 Oct 2018 (estimate ~60,400 requests, ~4 h, ~4.7 GB). The blocks build follows by itself (blocks_sync).
+- Still open: the memory plan for the free server (owner: "later"); a commodity's option chains are 2.4× an NSE day's (895 minutes) — a
+  long commodity option search may not fit the kept-chains budget (the sweep then says so and the Python engine runs it, exact).
+
+## Round 59 (2026-11-29): the indicators' numpy steps in Rust — the same numbers, bit for bit
+Owner: "why Python for the indicators — use Rust as much as possible, Python is just the backup engine … quality is important — validate the
+output along with the Quantman output, indicators should be accurate".
+- `core/src/npx.rs` (core VERSION 9): numpy's own arithmetic for the indicators' building blocks — `lc_bars` (a k-minute candle: first open,
+  float32 nanmax / nanmin, last close, the volume as numpy's float32 pairwise nansum, last OI; a day's short last bar as numpy's NaN padding),
+  `lc_to_minutes`, `lc_sma` (cumsum from 0.0), `lc_window` (max / min — NaN wins, ties take the later element —, sum / std / mean / mean
+  deviation by `0.0 + stats::pairwise` per window, argmax / argmin newest first). `rep.rs row_sum` also starts from 0.0 (numpy: a sum of −0.0 is +0.0).
+- `engine/core.py` (`bars`, `to_minutes`, `sma`, `window`) and `indicators.py`: `_bars`, `to_minutes`, `_sma`, `_std`, `_roll` (np.max / min /
+  sum), `_cci`, `_aroon` route to the core when it is loaded; `LENS_NPX=0` (or no core) = numpy, the reference.
+- The only difference numpy itself allows: for windows ≥ 9 numpy's SIMD max / min returns either zero for −0.0 vs 0.0 (machine-dependent) —
+  equal numbers, a zero's sign only; every comparison and condition reads them the same.
+- Gates (`gates59.sh`, all pass — resume_unit's / opt_unit's two known sweep-by-design checks as before): every engine suite, `core_cmp` (136
+  indicator kinds), the four Quantman comparisons IDENTICAL to round 53, golden A / B / C identical + 40 / 40 plain backtests each, the report
+  four ways, `npx_unit.py` (bars / to_minutes NSE 375 + MCX 895 at 11 intervals with gaps; every window on 300 random series × 11 windows),
+  `ind_cmp.py` (real blocks: 1,944 settings — 33 types × intervals 1 / 3 / 5 / 15 × candle / Heikin Ashi on NIFTY + BANKNIFTY spot and futures,
+  CRUDEOIL and GOLD — identical with and without the Rust steps), `mcx_unit.py`.
+- Live: lens-api and lens-engine rebuilt / restarted 2026-11-29 on core 9; lens-worker (Fyers job 59) not restarted — it takes the new image
+  after the job.
+- **Fixed the same day:** creating a quant with an adjustment that closes a leg answered 500 — round 58's market check read `action.leg` as a
+  leg, but a close names its leg by number (`main._check_strategy`: only dict legs).
+- Next: wma / hma (BLAS matmul → an exactly ordered sum), the remaining types' own loops, option indicators, the sweep's variants built in Rust.
+- Job 59 (MCX first load): every future of the six loaded and built (from 11 Oct 2018); ~1.13 lakh option pieces wait for a Fyers sign-in
+  (the token ends 06:30 IST).
+- **MCX download fix (job 59 stuck in "sign-in expired"):** Fyers' MCX expiry list also holds the FUTURES' dates with a future and no options
+  (SILVERM futures 30 Nov, options 23 Nov); `plan_bulk` named options for them by pattern → `-300 Invalid symbol` (HTTP 422, the token fine),
+  which `Fyers.call` read as a lost sign-in. Now an MCX date in the futures list with no options is never an option expiry (nor a near
+  window's start — the windows now start at the previous OPTION expiry), `-300` with 422 is a refused symbol (piece → no_data "Fyers: invalid
+  symbol"), and 36,272 such pieces were removed from the manifest.
+- **The machine found by itself** (owner: "Lens must understand the CPU, cores and RAM, adapt itself and change server / local in the admin"):
+  `runner.host_info()` — Docker Desktop's kernel (WSL2 / LinuxKit) = local, any other Linux = server; `LENS_HOST` only with
+  `LENS_HOST_FORCE=1` (compose default `auto`), so a laptop lens/.env copied to the server cannot run Local there. `auto_preset` at engine
+  start: the server → the Server settings (`server_limits`, growing with ENGINE_CPUS / ENGINE_MEM); the laptop → Local at this machine's safe
+  numbers (`local_limits`); Custom kept (capped). Admin Machine & speed shows "Found: Laptop / PC · Docker Desktop …" (`#fl-found`).
+  Test `host59_unit.py` (13).
+- **Old block copies:** `<idx>.v<time>` were removed only when the same script was built again (210 left on the laptop) — `blocks.prune_old()`
+  every 10 minutes in the engine (both roots), and `export-market.ps1` never packs them.
+- **Production data move (owner 2026-11-29: "only the Fyers data, not the backtest data"):** `export-market.ps1` packs `data/market` only +
+  the catalogue (now also `lens_scripts` — options switches — and `lens_corp_actions`); `import-market.sh` replaces data/market, empties
+  data/blocks and queues one blocks build of every script with data: NIFTY / BANKNIFTY / SENSEX, then the commodities, then the stocks.
+- **MCX strikes on today's step only** (owner 2026-11-29: "only the near contract, ±20 is fine"): Fyers lists finer strikes for older commodity
+  contracts (GOLD ₹100 apart in 2026, the step today ₹500; SILVER ₹1,000) — `plan_bulk` kept every listed strike inside the ±20 × step band
+  (GOLD up to 606 strikes an expiry). The engine's ATM / ITM / OTM and premium walk move in today's step, so an MCX plan now keeps only
+  strikes on it (`k % step`; full_chain keeps all); 80,333 such waiting pieces removed. Checked: near only (each contract from the day after
+  the previous option expiry to its own, 0 overlaps), ~33 – 69 strikes a contract on average (±20 around the price over its life).
+- 2026-11-29 job 59 stop: at 06:30 IST the day's Fyers token ends (`token_valid`), the job waits ("Fyers is not connected") and goes on by itself
+  once Fyers is connected again — normal, not a fault. The re-ask pass (05:28–06:00) answered 0 rows for every piece: also normal (jobs 57 / 58 / 59
+  recovered 9 of 4,908, 0 of 358, 20 of 9,084 on a re-ask). 30 GOLDM May 2022 pieces failed with Fyers' 100-day limit: Fyers lists no GOLDM options
+  Dec 2021 … Apr 2022, so that contract's near window ran from 4 Nov 2021 (182 days). The planner now splits option windows into ≤ `CHUNK_DAYS`
+  pieces (each its own `_parts` file); the 30 were re-made as 60 pending pieces.
+- 2026-11-29 O706 (owner: "why the Rust takes more time"): a smart optimization of CRUDEOIL 2021-04 → 2026-11 (5.6 years: ~23× the days of O693,
+  which did 62 lakh settings in 97 s on 3 months) ran beside the blocks build of BANKNIFTY + CRUDEOIL (after the MCX load): CPU shared, then the
+  memory ran out — the kernel stopped 30 of the sweep's variant cores (`Plan._load`), the pool's lost parts never answered and
+  `.get(timeout=3600)` waited an hour (Stop is only seen between steps); the blocks build waited for the run to let go of CRUDEOIL. Now
+  `sweep._pool_done` notices a stopped core within a second and the variants are worked out in the run's own process, one by one (the same
+  function, the same numbers). Tests: scratchpad `killcore_unit.py`; `variant_speed.py` has a "killed" mode (reports identical).
+- 2026-11-29 History depth for every script (owner: "do the depth check for all the stocks, futures and indexes … show the right bar — start and
+  end of the data available … don't download"): `lab.probe_depth` takes the job's `indices` (the API's depth job = every script when none are
+  given) — spot by the binary search (`_depth_spot`, index or stock), futures / options by the first expiries Fyers lists from `fno_from` − 60
+  days (up to 4 tried; options: the at-the-money one for an index, else the middle of the list), earliest = the first candle's day in the
+  ≤ 95 days before that expiry. Coverage: each set's bar starts at its own depth (spot · fut · opt), or what is stored when that is earlier,
+  else the published start; the bar's ends are labelled with both dates (Fyers' first day → the last complete day). ~15 requests a script;
+  the 422 "outside the available historical data" answers are the binary search's own steps. Findings: BANKNIFTY / NIFTY / RELIANCE futures and
+  options from 10 Oct 2018, index / stock minutes from 29 Nov 2017, GOLD futures 11 Oct 2018.
+- 2026-11-29 commodities work exactly like Quantman (owner: "I want the system to work like Quantman — just instead of 15:30 it closes at
+  midnight; if positional is ticked, carry the contract to the next day and continue as a single position; this is all I need"). An
+  MCX-only entry rule (no day-before price) was built and REMOVED the same day at the owner's word — do not bring it back. So: the first
+  entry at the first minute's close (09:00:59 MCX · 09:15:59 NSE, shown as 09:01 / 09:16), a contract not traded yet that day at its last
+  traded price (Quantman's way, `with_carry`); positional holds to 23:54 and carries the same contract overnight (checked on CRUDEOIL Jun –
+  Nov 2026: 21 trades held overnight, Python = Rust). Core VERSION stays 9; quant 337 = run 711 again (3,002 trades, ₹4,67,580).
+
+## Round 61 (2026-11-29): "Genetic optimization" (renamed) · the ready-made formulas · the Genetic mutation (a third optimization)
+Owner: "the smart optimization — change the name to the genetic optimization … a genetic mutation optimization, the most powerful: it can add,
+remove both the indicators and conditions … AND / OR … create maths … 100s of math indicators by default (gap up / down, BB width, EMA width,
+RSI to BB ratio …) … 100 % freedom … works for stocks and commodity, and later currency or crypto … don't touch the existing 2"; "use only
+above or below — crosses mostly don't work"; "search, stop, see the result, research, not working — go back a step … capped to the budget";
+"plan based on the budget — random run, and stop in the middle once the budget closes".
+- **Rename (words only):** the page and the messages say "Genetic optimization"; the method key stays `smartauto` (old runs open as before);
+  the manual sampled search is "Sampled". Run name "Genetic: …".
+- **Ready-made formulas** (`engine/formulas.py`): 280 (8 groups: gaps & the day, trend spread, volatility, position in a band, momentum
+  mixes, trend strength, volume, longer candles), each = catalogue indicators + one Math item (+ − × ÷, brackets) — ordinary quant JSON
+  both engines run; the day's first minute from the market's session (NSE 09:15 · MCX 09:00); volume ones (`vol`) only where the script
+  has volume (VWAP / MFI read the futures on an index). `library(ses)`, `build(f, prefix, taken)`. `/api/bt/info` lists them; `POST
+  /api/bt/formula {key, index, taken}` builds one; the builder's "+ Add indicator" has a "Ready-made formula · …" group (search) — picking
+  one adds its indicators + the Math item. Test `formulas_unit.py` (NIFTY, BANKNIFTY, CRUDEOIL, GOLD: valid, values, Python = Rust).
+- **Genetic mutation** (`engine/genmut.py`, method `genmut`, run name "Genetic mutation: …", `main._smart_start`, `runner` → `genmut.run`):
+  a subclass of `auto.Smart` (its rows, goals, cores, memory guards, final grid, `_verify`). Genes = 38 raw outputs (RSI, ADX, CCI, %K,
+  sides …) + the formulas, each with its own ids (`g<i>_…`), warm-up ≤ 30 days; levels = the RANKED days' 5 … 95 % values (2 significant
+  figures; a ±1 / 0-1 output: the points between its values); time-of-day genes from the session. Mutations (`Breeder`): add / remove /
+  replace a condition (above / below only), flip above ↔ below, flip AND ↔ OR, move a level, a number (round values; a gene's own
+  numbers only in the refine step), crossover (a side from another quant, ids renamed when they clash), a fresh quant on the owner's
+  legs. Never: strike / premium / expiry / lots / legs / re-entries / adjustments / the day's settings. Limits 8 entry, 6 exit, 48 items.
+  Budget plan: explore 60 % (2 – 4 islands, tournament, crossover 35 %, mutation strength grows while stuck, newcomers, migration every 5
+  generations, a new gene bank every 25), refine 25 % (the 6 most different best quants walked: better → a step; else other neighbours,
+  a step back, a bigger jump), the rest the final grid on the winner + `_verify`. Fitness (ranked days only) = `J` − shortfalls of profit /
+  Kelly / worst fall against the quant now (aim "better") − a new fade − 0.004 a condition + 0.15 × the share of the 8 stretches earning.
+  The finalists: better in every way, then the unseen days within 5 %, then no fade, then the fitness. Gene bank: worked out in the run's
+  process and pinned in the shared cache (size from the engine's memory LIMIT, not what is free: the same seed → the same run), cores
+  forked after it; a core's cache 120 MB; the cores breed and test (`_breed_task`) and return the quant's identity (`signature`).
+  Report `rep["genmut"]` {generations, epochs, genes, tried, hall (10 different results, each runnable), timeline, genes_used, added,
+  removed} + `rep["auto"]` (the steps card). Page: the third choice "Genetic mutation: the most powerful", its card (aim, budget 1 L …),
+  "What the genetic mutation found" (`GenMutCard`: added / removed, formulas used, the 10 best with Run as a quant ↗).
+- Measured: copy-38 BANKNIFTY 2024, 20,000 quants, 8 cores: 58 s — ₹72,436 → ₹1,06,438, worst fall ₹2,640 → ₹1,870, Kelly 2.66 → 2.70,
+  unseen ₹16,742 → ₹16,804, better in every way, = an ordinary backtest. From the page (live engine): BANKNIFTY 2025, 1 lakh → 98,086 in
+  7 min 16 s. CRUDEOIL 2025-06 → 2026-11, 20,000: 98 s, best ₹2.49 L → ₹5.37 L (recent fade → the recommended one ₹3.98 L, better in every way).
+- Tests (scratchpad): `genmut_unit.py` (valid mutations 598/600, legs untouched, above/below only, levels = ranked days, same seed = same
+  run, budget, explore → refine, hall = ordinary backtests, Stop), `formulas_unit.py`, `killcore_unit.py`, `genmut_ui.py` (builder formula,
+  the three choices, a 1-lakh run from the page, result, Run as a quant, phone, console), gates61 (every engine suite, the four Quantman
+  comparisons IDENTICAL, golden sweep rows, smart_unit).
+- Round 61, later the same day: (1) the optimizer's shared cache also keeps a comparison's formula values (`sim.Run.operand_c`, key "op:" +
+  the formula + the indicators it reads): a level change reuses them; the gene bank pins its formulas' values — CRUDEOIL 5.5 years ~1.8×
+  faster a quant; gates62 all pass (golden sweep rows identical, the four Quantman comparisons identical, smart_unit, genmut_unit). (2) the
+  aim: a quant short of the quant now on profit, Kelly or the worst fall (ranked days) costs 0.15 + 1.5 × the shortfall — CRUDEOIL 2021-04 →
+  2026-11, 20,000 quants, 14 cores, 399 s: ₹4,53,425 → ₹8,84,050, worst fall ₹12,920 → ₹8,400, Kelly 1.44 → 1.44, unseen ₹2.54 L → ₹4.63 L,
+  better in every way, = an ordinary backtest. Before (1 lakh, 48 min): ₹6.97 L but Kelly 1.31 — not better in every way, nothing recommended.
+
+### 2026-12-01 — Quantman "DD NF CE + ADX 3 MINS copy-1" and Quantman's field names
+- Q397 ("NF CE 2" folder, an optimizer result) lacks copy-1's Rsi 2 (70, 1 min) > 59; the exact copy-1 is Q399 in the Quantman folder (run 822):
+  56 trades vs 55, 52 same entries, 48 same P&L, ₹1,50,914 vs ₹1,29,350. The rest are data, not formulas (Super Trend as TradingView = as
+  pandas-ta, same trades): 2025-05-15 Quantman's tick prices hit the trailing stop inside the 13:09 minute (−1,700; Lens's minute candles
+  +13,260); 2023-09-12 Fyers has no option prices; four signals within 1 point / 0.1 RSI of the level; two Super Trend exits 0.15 – 1 point
+  apart. From 2026-08-03 the index is flat 15:15 – 15:28 nearly every day (NSE's closing auction), which moves a 1-candle Super Trend.
+- Builder field names = Quantman's (`KINDS`): No of candles, Bollinger Multiplier, CPR Narrow range / Wide range, Traditional, Chandelier
+  ATR period / Use close price, Stochastic RSI K period / D period, Ichimoku Span period; the optimizer's knob labels use the same names.
+  Open: Quantman's CPR "Moderately range" and its "Moving Average For ATR" (read as ATR smoothing SMA) — rules not known, not built.
+- 2026-12-02 — Quantman's minute walk (from the :14 / :29 / :44 exit stamps of every CSV in `D:\Trading\oracle server\Data`): open (:14) →
+  high (:29) → low (:44) → close, on the index — a CE (or future) the same way, a PE low first. Same-day stops / targets: CE 59 targets at :29,
+  246 stops at :44; PE 111 stops at :29, none against. Lens checks the stop before the trail (= PE buys only). Tested on the Python engine
+  (scratchpad `tsl_order.py`, `index_path`): BN CE 11 AM 124 → 133 of 133 same P&L, copy-4 50 → 51, copy-1 48 → 49, nothing worse. Owner,
+  same day: "work like Quantman … change the engine like Quantman" → built (round 64, below).
+- Book profit P2 may equal P1 (Quantman "TSL P1(45%), P2(45%)"): strategy.py / builder.jsx edited, not deployed; then Q356 P2 44 → 45.
+
+## Round 64 (2026-12-02): Quantman's minute walk in the engine
+- **Rule** (owner: "change the engine like Quantman"): a minute is walked along the index — open → high → low → close. A CE or a future goes
+  the same way, a PE the other way (low first). When the leg's favourable extreme comes first (a CE / future bought, a PE sold) and the open
+  is not already past the stop: a target reached there closes the leg; else the trailing stop / book profit moves on that extreme, then the
+  adverse extreme is checked against the moved stop. Otherwise (a PE bought, a CE sold) the stop first, as before.
+- **Where:** `sim.Run.stops` (Python reference), `kern.rs` `stops` (lc_manage, lc_run and the sweep through run_days). Leg row field 34
+  `LOWF` (1 = a PE; `core.py` packs it from `L["ref"]`, `nat.rs` `Opened.lowf` from the contract's `ci`); `LF` 35; core VERSION 11.
+- **Fixed with it:** `kern.rs` `write_row` set `r[KEXP + 1] = 0.0` after `r[TICK]` — KEXP + 1 is TICK, so a leg Rust opened lost its MCX price
+  step (trailing stops rounded to 5 paise in the optimizer's runs); now `r[LOWF]`.
+- **Book profit P2 = P1** allowed (`strategy.py`, `builder.jsx`): Quantman "TSL P1(45%), P2(45%)".
+
+## Round 65 (2026-12-02): the Portfolio manager (side nav, below Commodity) — deployed 2026-12-02 with round 64
+Owner: "~₹1 Cr in my demat … the huge lot quantity … lost ~₹60 L within a month or two … I was poor on diversification — all the money on
+10 – 15 quants … I want an advanced portfolio manager, the best quant manager / research analyst … position size and scalability, even at
+₹10 Cr / ₹100 Cr … I need to sleep in peace". Plan: `~/.claude/plans/jazzy-chasing-wave.md`.
+- **Engine** `engine/pm.py`, bt_runs kind `portfolio` (runner `_execute`; strategy = the job: capital, limit ₹, months 1–3, sure 20 / 100 /
+  1000, fill_pct, window minutes, quants [{id, run_id, name, size}], others ≤ 200 of the person's finished quants):
+  - per quant per day at 1 unit (the quant as built; sizes are whole multiples): P&L (a held trade on its exit day), the day's worst point
+    (`quant_days`), money tied up (premiums; sold options 12 % of strike × qty, futures 15 % — estimates), turnover;
+  - the common period of all quants; correlation → effective bets (Σλ)²/Σλ², groups (average link ≥ 0.5, labelled by index · CE/PE bought
+    / sold · median entry time);
+  - risk: the deepest fall from a high within 21 / 42 / 63 days (`worst_drop`, the start counts as a high, intraday worst points included)
+    on 10,000 made-up futures (blocks of 10 real days, all quants together, seed 20261202) and on the real history (worst window + dates);
+  - liquidity (`read_volumes`, each day's chain read once): each leg's entry and exit traded quantity over `window` minutes (default 3 —
+    "a big order takes some seconds"); capacity = units fitting fill_pct on 9 of 10 trades; impact = 1 % × √(share) a side → c · m^1.5;
+    exits in thin minutes (deep ITM, near the close) are the usual limit; Bank Nifty monthly options are thin (~4,500 units a minute ATM);
+  - **sizes** (`Sizer.size`, greedy): candidates ranked by profit (net of impact, × 0.5 when the last 6 months fell under half the
+    earlier pace) per unit of added daily risk; the pick checked on the made-up futures in a ROUGHER market (every loss × 1.5) — that
+    1-in-N loss AND every quant's worst month at once both ≤ the limit; capital (busiest day ≤ 70 %), capacity (at least 1 unit — thin
+    quants flagged), ≤ 20 % of the risk a quant / 35 % a group (once the sizes are big enough to mean shares); `why` per quant
+    (limit / capital / volume / spread / impact / losing) → "stops at";
+  - report: verdict too_big / concentrated / ok / rethink + checklist, now vs recommended (1/2/3 months × 1-in-20/100/1000, history),
+    size curve × 0.25 … 4, stress (worst months together, rougher, +0.5 % fills, last 6 months), yearly per quant, scaling ladder ₹1 Cr …
+    ₹100 Cr (each from the one before), quants worth adding (near-copies shown once), rules (each quant's pause = 1.5 × its own 1-in-N
+    fall at its size; the monthly brake = half the limit), and `matrix` (days × quants P&L / low / money, the first 2,000 paths' block
+    starts, mu, impact) for the page's instant what-if.
+- **API** (`main.py`, `lens_portfolios` in db.py): `GET/POST /api/portfolios`, `GET/POST /api/portfolios/{id}`, `…/delete`, `…/analyse`
+  (own quants only, finished backtests required, the same open-run limits as backtests).
+- **Page** `pm.jsx` (`/pm`, `/pm/new`, `/pm/:id`): saved list; setup (quant picker with search / NSE / Commodity, your sizes, capital
+  chips, loss limit % or ₹, months, how sure, market share per order over 1/3/5 min); report (verdict + checklist, tiles, the sizes
+  table with a "Try" column re-checked in the browser — `riskOf` = pm.py on the first 2,000 paths — "Make these my sizes", risk table,
+  size curve, diversification groups + correlation map, stress, rules, scaling ladder, quants worth adding). Styles `.pm-*` in app.css.js.
+- **Checked:** `pm_unit.py` (scratchpad, made-up quants with known answers: P&L adds back, copies = 1 bet, 3 unrelated ≈ 3, a known
+  worst fall, limits / capacity / capital kept, 15 near-copies flagged, 80× sizes flagged, same input = same report, capacity by hand);
+  `pm_real.py` (read-only on the DB): the owner's Quantman folder, 99 quants, 25 s — "99 quants behave like 4.7 independent bets", the
+  BANKNIFTY CE group 39 % of the risk, every stress test within ₹15 L at the recommended sizes.
+- **Deployed** 2026-12-02 (lens-api / engine / worker / web, core VERSION 11). `pm_ui.py` on the live app (26 checks: menu, empty list,
+  picker, limit, Save and analyse → report in ~5 s, every section, Try changes the risk at once and equals the report's figure with the
+  recommended sizes — the page gets all 10,000 paths' block starts —, Make these my sizes, the list, 400 px phone emulation, console).
+  Still to do: a written walkthrough of the owner's own live portfolio.
+- **After the deploy:** Q400 (copy-4) ₹1,54,528 → ₹1,39,568, 51 of 58 trades = Quantman (the 15 May 2025 trade closes at 235.35);
+  Q356 BN CE 11 AM with P2 45 (was 44, the old check) → 133 of 133 same entries = Quantman's P&L, ₹97,898 vs ₹99,273.
+
+## Round 66 (2026-12-03 / 04): the genetic mutation's search in Rust · the manual sampled search on the Rust sweep · Rust first everywhere
+Owner: "convert the entire mutation to Rust"; then "most speed along with the quality … even for the small search use Rust … Python just
+the secondary backup … for the genetic optimization, mutation and manual, always Rust as default even for 100 runs or 1 Cr runs".
+Plan: `~/.claude/plans/jazzy-chasing-wave.md`. Core VERSION 12 (13 with the conditions below).
+- **The evaluator** (`core/src/gm.rs`, `engine/gmplan.py` GmPlan): a candidate (genome) = the knob vector + per case its Entry / Exit terms
+  (kind 0 a sweep term — the owner's own, its flipped copy, a time-of-day term per side; kind 1 gene g above / below level lv) with joins
+  read left to right. The template quant (every time term AND-appended to each Entry / Exit, never true) gives the sweep plan every term;
+  knobs = the legs' SL / trail / TP, targets, the owner's own levels (±6 round steps) — not the indicators' numbers (the final grid tunes the
+  winner's). Genes: each gene's minutes as one byte (levels below · equal-a-level bit · 255 NaN) from the ranked days' levels
+  (`genmut.levels_of`), worked out once on the search's cores (`_genes_run`: 16 genes a quant reading only them, written into one shared
+  map; a core's memory from the market's size — an MCX day is 895 minutes; the cores are watched every 0.2 s and a killed core's chunks
+  are redone on half as many: `gm_watch.py`). Fitness = `GenMut.fit` line for line (J, shortfall, consistency, fade, simpler wins, the
+  fade aim's steadiness). `gmplan.check`: 40 random genomes run by Rust must equal the Python engine's plain backtests bit for bit (rows,
+  fitness, refusals) before the search, else the Python search runs and the report says why (`genmut.engine_why`).
+- **The search** (`core/src/gmsearch.rs` `lc_gm_search`): Breeder + explore + refine with Python's rules (operator weights, islands,
+  tournament of 3, 35 % crossover, newcomers 5 – 30 %, heat ≤ 5, migration every 5, the 6 most different shapes walked with go-back steps;
+  shares 60 / 25 %), its own xoshiro256** numbers seeded per child → the same seed = the same search on any thread count. Limits: adding
+  stops at 8 entry / 6 exit (the owner's own may hold more), ≤ 48 items (base items read + each gene's), every case an Entry, Y ≤ 0.75 X
+  unless the owner's own pair. Ties are broken by the genome's hash, never a map's order. The hall (≤ 400, the owner's quant always kept)
+  goes back through a buffer sized from the quant's own condition counts (status −8 rather than a quant dropped — a 28-term quant lost 116
+  hall quants before). Exact speed-ups: tried before → its fitness (genome hash); "same output → skip" (`sweep.rs out_key`: a 128-bit
+  fingerprint of the candidate's own Entry / Exit bitsets, the other conditions' ids, the patched knobs and the day loop's end → an earlier
+  row, `OutMemo` ≤ 300 MB, `LENS_GM_SKIP=0` off); the ranked days only (`cut_day`: aim "better", intraday — the fitness reads nothing after
+  them; `LENS_GM_CUT=0` off). At the end every hall quant is run again over every day without the memo and its fitness must come out the
+  same (status −10 otherwise) — the hall's rows are always fresh, whole-period ones.
+- **genmut.py**: `_search_rust` (the plan, the check, the search on a thread; progress / Stop / the time limit read every second through
+  `ctr`), the hall into `self.hall`, then the same final steps (finalists → feel → the final grid → verify → report). `LENS_GM_RUST=0` or any
+  failure → the Python search, with the reason in the log and `rep.genmut.engine_why`. `summary.auto_phases.rust_plan / rust_search`.
+- **Manual optimizer**: the sampled search ("Smart (approximate)") now runs its batches on the Rust sweep (`Search.test_many` →
+  `Plan.many`, `run`: a plan for every method; variants that do not fit together → Python with the reason). The sweep's CHECK runs its
+  samples in one `many` call on the cores (was each sample alone on a cold worker, twice): copy-38 setup 12.3 → 5.3 s, the same check.
+- **Page**: the genetic mutation's time estimate = preparing + the search at this quant's measured pace (its last Rust run) + the final
+  tuning and report (`#opt-est-parts`).
+- **Checked:** `gm_cmp.py` (phase 1: random genomes = Python, 5 quant types + the fade aim) · `gm_search.py` (the same seed on 8 / 2 threads;
+  skip + cut = every day without skip; every hall quant = its Python backtest; limits, realism, nothing forbidden changed; the quant now's
+  row) on copy-38, BN 3N - 2 (pair), BN CE 11 AM, DD NF CE (fade aim), CRUDEOIL — all ALL SAME · `gm_watch.py` · `genmut_unit.py` (Rust and
+  LENS_GM_RUST=0) · `smp_cmp.py` (the sampled search's report, Rust = Python field for field, jobs A / B / C) · `bench_opt.py` golden rows
+  (job A re-recorded on the Python engine: round 64's minute walk had changed it by design — A / B / C identical, 40 / 40 plain backtests).
+- **Measured** (laptop, one-off container, 12 cores): 1 lakh — NIFTY DD NF CE 79 s (prepare 11 · search 46 · final steps 21), BANKNIFTY
+  copy-38 98 s (12 · 38 · 45), CRUDEOIL 4 min (41 · 141 · 54; found better than now in every way, verified: ₹4.83 L vs ₹3.23 L). The Python
+  search: ~16 min a lakh. The search on copy-38 (20,000): 1 thread 582 a second, 8 threads 1,684 (the laptop gives ~3× for 8 threads,
+  nothing more for 16). Preparing: copy-38 111 → 14 s, CRUDEOIL 340 → 30 s. 1 crore ≈ 1½ – 2 h (not run: each candidate is its own quant).
+- **The optimizer's runs' conditions on the core** (deployed 2026-12-04, core VERSION 13): `Run(lean=True)` (every quick test of the
+  genetic optimization / mutation, `Search.trades`, the Python-engine fallback) works each comparison out with `cond.rs` (`core.term_bits`
+  → `lc_term`: numpy's element-wise rules; an operand that is not float64 — a float32 price, NEP 50 — is compared by numpy and packed),
+  combines them left to right (`lc_combine`), keeps them in the shared cache as bits ("bits:" keys, 64× smaller), and the kernel reads
+  bits (`kern.rs Head.bits` — the 13th header value; `lc_run` passes it to `run_days`). A quant the kernel does not take gets bool arrays
+  back (`Run._unbits`). `LENS_RUST_COND=0` = numpy's. The CHECKs' reference stays independent: `sweep._numpy_ref` runs the Python side
+  with numpy's conditions (the sweep's CHECK and `gmplan.check`). Gate `cond_bits_cmp.py`: 6 quants (copy-38, BN 3N pair, BN CE 11 AM,
+  NIFTY, a positional, CRUDEOIL) every condition's minutes and every trade identical; the genetic optimization's quick tests the same rows —
+  prune 6.0 → 4.1 ms, feel 21 → 17–19 ms each (feel is mostly indicator work: windows / minutes / bars already on the core, numpy glue
+  left — the indicator pipeline in Rust, round 56's plan, is the next step there). gates67: every suite, core_cmp, golden rows, the report
+  four ways, the sampled search, the four Quantman comparisons identical; live genmut_ui passes (1 lakh in 21 s).
+- **Next (owner 2026-12-04: "the next gen of the genetic mutation in Rust — not random sampling; understand, try different indicators with
+  complex maths"):** formulas built by the search from a bank of basic values (Math / Previous value items, depth ≤ 3), learning which
+  genes / operators help (bandit), the quant's own losing trades pointing at filters, guards against luck; gated like round 66 and
+  measured against round 66 on 3 quants × 3 seeds.
+
+## Round 67 (2026-12-04): the next-gen genetic mutation — formulas built by the search, learning, the quant's losing trades, a validation stretch
+Owner: "mutation means not the random sampling … try different indicators with very complex maths … the next gen of the genetic mutation in
+Rust … quality and efficiency very important". Plan: `~/.claude/plans/next-gen-genmut.md`. Each part has its own switch (env, default on):
+`LENS_GM_FORM`, `LENS_GM_LEARN`, `LENS_GM_VAL`; all three 0 = round 66's search exactly.
+- **Formulas built by the search** (`core/src/gmform.rs`; GTerm kind 2):
+  - **Bank** (`gmplan._bank_pick` / `_bank_setup`): the genes' float64 values, the raw indicator outputs first, then the ready-made
+    formulas group by group. Size: `LENS_GM_BANK_MB`, else 8 % of the engine's memory LIMIT, ≤ 1.5 GB (the limit, not what is free, so
+    the same seed gives the same search on a machine). Written by the genes' own forked cores into `_bmap`.
+  - **Units** (gene `unit`: osc / side, else the formula's %, ×, 0-1, pts → classes OSC · SIDE · PCT · RATIO):
+    - `+` and `−` join one unit; two sides added = an agreement score;
+    - `×` gates or signs by a side, or weighs by a ratio or a number;
+    - `÷` makes a ratio of one unit, or scales by a ratio;
+    - x − x and the like are refused.
+  - **New formulas** (`FormTab::fresh`): a − b · a × side · a ÷ b · a + w × b · (a − b) ÷ c · a + b + c.
+  - **Mutation** (`grow`): wrap (× side, ± a value of its unit, + a weighted value, ÷ a ratio), swap a value for one of its unit, change an
+    operation, graft a part of another formula met in this search, simplify, change a weight. ≤ 5 values, depth ≤ 3.
+  - **Values:** numpy's rules exactly — `÷` gives NaN where the divisor is 0, no fused a × b + c. Gate `form_cmp.py`: 225 formulas
+    identical to the Math item to the bit.
+  - **Levels:** 5 round numbers at the ranked days' 10 … 90 % points, with 0 added when the values change sign. 11 points overfit (see
+    the measurements). Each formula is read as one byte a minute, like a gene (`Worker::form_bits`, cache kind 4).
+  - **Table:** made only on the search's main thread in task order. Worked out on the threads after each generation (`ensure`). Bytes
+    above `LENS_GM_FORM_MB` (else 5 % of the limit, ≤ 1 GB) are let go least-recently-used first and worked out again when needed.
+  - **Identity is content-based:** a formula term's hash in `sig` / `shape` is its content; grafts come only from this search (`begin`);
+    a formula that turns out to say nothing is still tried. So a second search on the same plan is the same search.
+  - **As a quant:** `gmplan.form_quant` writes a fully bracketed Math item (`id nf<k>`, `"built": true`, a readable name such as
+    "(RSI 21 (1 min) + +DI − −DI (7)) × Parabolic SAR side (5 min)"), with its genes' items above it.
+  - **Fitness:** each operation of a built formula costs 0.002 (`genmut.built_ops` = gm.rs). The 48-items limit counts the formula's
+    Math item plus its genes.
+  - **The check:** the CHECK's random genomes include random formulas (`form_add`).
+- **Learning** (step 2, `gmsearch.rs credit / reweigh`):
+  - Each child bred from a known parent credits what its breeding used: the operator, the gene, and the bank values of a new or changed
+    formula. That is a try, plus a success when it beat the parent (a crossover: the better parent). Credit is given in task order, so the
+    same seed learns the same on any thread count.
+  - Operator weights × 0.4 … 2.5. Genes and bank values are weighted ∝ (their shrunk success rate ÷ the average)^1.5, within 0.2 … 5.
+  - 25 % of the choices stay uniform (`EXPLORE`).
+- **Where the quant loses** (step 3, `gmplan.screen`):
+  - One ordinary backtest of the owner's quant. On each of its ranked-days trades, at the entry minute, every gene's level is tried
+    above / below as an extra Entry filter, keeping ≥ half of the trades and ≥ the fewest allowed.
+  - Score = the profit of the trades it leaves out, negated (it scores when it leaves out losers).
+  - → per gene a prior (× 1 … 3, fading as its own tries grow: ^20 / (20 + tries)), and the 8 best filters of different genes.
+    `lc_gm_prior`.
+  - The best filters are tried first, as Task kind 4 in each island's first generation, when the quant has one case.
+- **Validation stretch** (step 4; aim "better" with the ranked-days cut; `gm.rs Val`, `val_begin` / `val_end`):
+  - The search chooses on the ranked days' first 75 %. It has its own row layout (`train_spec`) and the quant now's training row; the
+    minimum trades are scaled on that part, and the full minimum still applies on the ranked days.
+  - A quant's place in the hall = its training fitness − the shortfall on the last 25 % (`val_pen`: profit below the quant now's by more
+    than 5 %; worst fall deeper).
+  - `full_rows` then works out every hall quant over the whole period with the plain fitness (= the Python engine's).
+  - The unseen days stay untouched for the report.
+- **The report:** `rep.genmut.formulas` {made, worked_out, mb, bank} and `formulas_used` (the built Math items the winner reads). The page
+  (GenMutCard) shows "N new formulas tried" and "New formulas it built and used".
+- **Checked** (scratchpad):
+  - `gm_search.py` / `gm_gate5.sh`, five quants — copy-38, BN 3N (pair + adjustments), BN CE 11 AM, NIFTY with the fade aim, CRUDEOIL.
+    The CHECK incl. formulas passes. The same seed gives the same hall on 8 / 2 threads. The skip + ranked-days cut = every day without
+    the skip. Every hall quant (up to 397 of 399 reading a formula) = its Python backtest, row bit for bit, fitness exactly.
+  - `form_cmp.py`.
+  - The existing gates (`gates68.sh`).
+- **Measured** (`gm_quality.py`, budget 30,000, seeds 11 / 12 / 13 — the hall's 10 best by fitness, their unseen-days profit ÷ the
+  quant now's):
+
+  | | NIFTY DD NF CE | copy-38 | BN CE 11 AM | mean |
+  |---|---|---|---|---|
+  | round 66 (all off) | 0.28 | 0.88 | 0.23 | 0.46 |
+  | + validation | 0.71 | 0.89 | 0.80 | 0.80 |
+  | all on (5 levels) | 0.91 | 0.68 | 0.77 | 0.79 |
+
+  - Formulas or learning without the validation stretch fit the ranked days harder: best fitness +12 – 22 %, unseen 0.64.
+  - Formulas with 11 levels, or without learning, overfit more.
+  - The validation stretch is what made the hall hold on unseen days.
+  - Speed: ~1.3 – 1.6× round 66's time a candidate (the formulas' values worked out on the threads).
+- **Deployed 2026-12-04** (core VERSION 14; idle check first): gates68 all pass. opt_unit's known time-limit item stays as since round 54.
+  The four Quantman comparisons are identical. Golden rows 1,296 / 320 / 648 identical. `gm_gate5` all five quants ALL SAME. Live
+  `genmut_ui.py` ALL PASSED: a 1-lakh run (98,110 tried) in 43 s from start to report (round 66: 21 – 24 s).
+- **Open:**
+  - the exits screen (values at the minutes where open trades gave back);
+  - a "k candles back" (Previous value) bank for slopes of any value;
+  - the quality measured at 1 lakh and on more quants (3 seeds × 3 quants here is noisy, ± 0.15 per quant).
+
+## Round 68 (2026-12-04): the unseen days' curve — what predicts it, measured; the optimizer's ranking; memory
+Owner: "the unseen section — the last few months or year — is not steady, flat over the period … the nature of all the quants … bring
+something better for the mutation and the optimization, in Rust; test the remaining".
+- **Study** (`gm_study.py`, ~1,700 different quants of 3 quants, the genetic mutation's halls; `opt_study.py`, every setting of the
+  bench jobs A / B / C from their golden rows):
+  - Read on the ranked days only, the **Sharpe ratio** predicts the unseen days' profit and steadiness, across quants (+0.13 … +0.55) and
+    across one quant's settings (job A +0.70 / +0.80).
+  - Kelly, the ranked days' profit and "strong lately" (the trend of the 8 stretches, the last stretches ÷ the first) do not; they are
+    often the opposite (BN CE 11 AM: profit −0.30, Kelly −0.40).
+  - The typical quant found earns 0.13 – 0.53× its earlier pace on the unseen days (the flat curve the owner sees).
+- **The optimizer's ranking** (`optimise.score`, every search type, walk-forward too): 75 % the goals in order + 25 % the Sharpe
+  ratio's standing (`STEADY`, `LENS_STEADY=0` off).
+  - On the bench jobs' every setting, the top 10 % earned on the unseen days ₹30,270 → ₹38,397 (copy-38's exit), ₹39,976 → ₹41,323
+    (BN 3N's legs), ₹42,698 → ₹42,765 (the NIFTY RSI quant).
+  - The page's goals (i) and ranking (i) say so.
+- **Not kept: the same idea in the search's fitness** (`auto.Smart.J` + gm.rs `steady`: the Sharpe gained 25 % instead of the
+  recency-weighted profit, Kelly 10 %). It made the genetic mutation's 10 best hold worse on the unseen days: NIFTY 0.91 → 0.35,
+  copy-38 0.68 → 0.90, BN CE 11 AM 0.77 → 0.64; mean 0.79 → 0.63. A number searched for hard gets fitted to the noise. It stays behind
+  `LENS_STEADY_FIT=1` (default off; the gm.rs flag bit 4 follows it).
+- **Honest choices** (owner: "which is best for my research and better results, go with that"; `optimise.HONEST`, `LENS_HONEST=0` as
+  before). Before, "Only better than now" (whole period), "Still strong lately" (the last `recent_pct` % of the whole period), the smart
+  optimizer's ~10 step checks (`oos_ok` = the unseen days' profit) and `keeps_better` (whole-period Kelly / drawdown) all read the unseen
+  days, so the page's unseen numbers were partly chosen on. Now every choice reads the ranked days only:
+  - `Search.tags` / `tags_all`: "beats" = the ranked days' profit / Kelly / drawdown vs the quant now; "fades" = the ranked days' last
+    quarter (2 of their 8 stretches) lost money or earned under half the pace of the rest.
+  - `auto.oos_ok`: the ranked days' latest quarter (those 2 stretches) not below ref's by more than tol. `unseen_ok` = the old test, for
+    what is shown (the genetic mutation's hall "oos_ok").
+  - `keeps_better`: the ranked days.
+  - The aim "remove the fade" keeps the whole period by its own definition.
+  - The lean store keeps part 0's Kelly / drawdown and every scored part's Sharpe (`lean_cols`).
+  - Page: the two filters' (i) say "on the days used to choose … the unseen days stay an honest test".
+- **Memory** (BN 3N, a pair, was killed at budget 30,000 in 6 GB):
+  - the bank is now 8 % of the engine's limit (was 12 %), the formulas 5 % (was 8 %);
+  - the "same output" memo is limited in bytes (`OutMemo.held` / `cap`; with the validation stretch each row is two rows).
+  - BN 3N at 30,000 now peaks at 5.98 GB in 6 GB (round 66 at 10,000: 4.4 GB).
+- **1 lakh, round 66 vs now** (`gm_lakh.sh`, honest picking, 3 seeds; the hall's 10 best: unseen profit ÷ the quant now's):
+
+  | | pick's unseen profit (round 66 → now) | 10 best (round 66 → now) |
+  |---|---|---|
+  | NIFTY DD NF CE | ₹15,771 → ₹27,745 | 0.30 → 0.39 |
+  | copy-38 | ₹26,786 → ₹27,066 | 0.61 → 0.60 |
+  | BN CE 11 AM | ₹2,310 → ₹8,998 | 0.23 → 0.59 |
+  | BN 3N | ₹27,291 → ₹39,037 | 0.47 → 0.81 |
+  | mean | | 0.40 → 0.60 |
+
+  - The unseen pace ÷ the earlier pace stays 0.12 – 0.35.
+  - At 30,000 the same version averaged 0.79: a larger budget fits the ranked days harder.
+- **Checked:**
+  - gm_gate6, all five quants ALL SAME.
+  - gates69: the four Quantman comparisons identical; golden rows identical; smart_unit, genmut_unit, core_cmp, cond_bits all pass;
+    rep_cmp passes after the `lean_cols` fix.
+  - opt_unit: the two ranking checks now work the new number by hand (75 % goals + 25 % Sharpe); only the known time-limit item fails.
+    `better_unit` still encodes the whole-period "better" (`LENS_HONEST=0`).
+  - Peaks in 6 GB at 1 lakh: 3.2 – 6.3 GB (BN 3N, a pair, the most).
+- **Deployed 2026-12-04 ~13:10** (idle check first). Live `genmut_ui.py`: ALL PASSED, 1 lakh in 38 s.
+
+## Round 69 (2026-12-05): pause for every optimization · Math in the Entry / Exit · goals in strict order · the portfolio manager's matrix, drawdown and optimizer
+Owner: "a pause button for all the optimizations, restart from the pause — in Rust"; "if I select Math with indicators, ask Math at Entry or
+Exit"; "Steady growth · more profit hierarchy — not sure it works, make it work properly"; "the portfolio manager is not helpful — no
+correlation matrix, no cumulative drawdown graph … an (i) on every metric … a portfolio optimization: less investment for better results — what
+the top quant companies use from research … you know the backstory of my loss". Plan: `~/.claude/plans/jazzy-chasing-wave.md` (its §4
+correction: the round-65 Portfolio manager is improved, not rebuilt; the owner keeps every section). Owner's choices: strict order with a 5 %
+band; the optimizer's aim = most profit per rupee within the loss limit; capital = premium paid (sold legs not counted); pause within seconds.
+Also found and fixed this round: the laptop's slowdown (2026-12-05) was its power state (the processor at ~13 % of its speed after an unclean
+shutdown / on battery; MyASUS Full-speed + Best performance + a full shut down fixed it — memory `laptop_throttle`), not the code: O793 re-run
+on the new code 30,917 settings a second vs 11,776 on 30 Nov.
+- **Pause** (bt_runs status `paused`; `POST /api/bt/runs/{id}` action `pause` for `main.PAUSABLE` = grid · smart · genmut · smartauto, `resume`
+  also from paused; one search at a time also on Resume). The runner's callbacks answer "pause" (`told`); each engine saves its place and
+  raises `sim.Paused`; `_execute` leaves the run paused ("Paused · N settings tested — Resume carries on from here"). Results files live in the
+  engine's volume `lens_work` (`LENS_WORK_DIR=/data/work`, kept by a restart); `runner.main` removes those of runs done / deleted (and of
+  stopped / failed ones after 3 days) every 10 minutes (`sweep.clean_work`). Page: Pause beside Stop (`#opt-pause`), "Saving its place…",
+  Resume (`#opt-resume`) on paused runs.
+  - Grid on the Rust sweep: Stop / Pause set the threads' stop (they finish their chunk — rows are flushed before a chunk ends, so a state of
+    "tested" always has its row); `Search.sweep` saves the states + the store's layout (`pack_sweep`, opt_checkpoints) and leaves the rows in
+    `sweep_run<id>.f64` (or `.mem.npy` for a store held in memory); Resume: `sweep.Plan.run` reopens them (`S.sweep_resume`, same layout or it
+    starts again) and `lc_sw_run` skips the tested settings. A crash keeps nothing (a chunk may be half written). Grids inside the genetic
+    optimization / mutation (no `save`) just stop. The Python engine's grids keep the dict checkpoint (`Search._poll`).
+  - Genetic mutation (core VERSION 15): replay. The search is deterministic (each child's numbers from its seed), so it keeps a journal: every
+    quant run → (signature, fitness, hall value) and every formula's levels (by content hash) — `gmsearch.rs jr` / `write_journal`, out through
+    `lc_gm_journal`, written at every end. Resume: `lc_gm_replay` → the search runs from the start, every quant in the journal taken from it
+    (`rc`), formula levels adopted without their values (`FormTab.adopt`; values worked out only for quants run now) → the same state at the
+    pause, then it carries on. Pause stops within a second: the threads check the stop flag before each quant (`ctr[3]` 2 = pause, 1 = stop).
+    The hall no longer holds rows while searching (`Ev.hv`, `fresh`; full_rows works every hall row out at the end anyway). Files:
+    `gm_run<id>.journal` + `smart_run<id>.journal` (the final steps); opt_checkpoints data `GMJ1`.
+  - Genetic optimization (`auto.Smart`): the same replay in Python — `rows()` and `_grid()` journal every row / grid report by the exact quant /
+    grid asked (`_jkey`), pickled to `smart_run<id>.journal`; Resume answers from it (no random numbers in the smart optimizer).
+    opt_checkpoints data `SMJ1`.
+- **Math placement** (`allow.math_side` entry | exit | both, `lc_gm_fside(h, mask, formula-gene flags)`): `Br.term` makes formulas and
+  ready-made formula genes only on allowed sides (a formula gene drawn for a disallowed side → a plain gene), `form_op` and the screen's seeds
+  likewise. "both" draws the same numbers as before. Page: "Math in the Entry · the Exit · both" under "Add indicators with Math"
+  (`#opt-gm-mside`); "Add indicators" off → the mutation is refused (422) and the page says to use the genetic optimization.
+- **Goals in strict order** (`optimise.STRICT`, `LENS_STRICT=0` = the old 50/33/17 + 25 % Sharpe): `strict_keys` / `score_strict` — goal 1 in
+  5 % bands of the best (`BAND`), goal 2 in 5 % bands inside each, the last goal by value, the Sharpe only for exact ties; the score = the place
+  (100 first). Rust `rep.rs lc_strict` (= numpy bit for bit, `strict_cmp.py` 300 awkward sets; 1 crore 8.6 s vs numpy 22.9 s). The final picks
+  follow it after their gates (`genmut._finalists`, `auto._better_end`). The searches' own fitness is unchanged (weights in order). Page:
+  goal chips say "decides · within 5 % · then the most" and the (i) explains the order.
+- **Portfolio manager** (pm.jsx): the correlation matrix with names and numbers + "losing on the same day" (of the days either lost, both
+  did) (`Matrix`, `#pm-matrix`), the profit + cumulative drawdown chart at the Try sizes, per quant or all (`Underwater`, `#pm-under`), an (i)
+  on every tile, column and section; the old unlabelled heat grid removed.
+- **Portfolio optimizer** (`pm.optimizer`, report `optimizer`, page `Optimizer` `#pm-opt` with "Try these"): five ways of sizing under the same
+  rules as the recommended sizes (1-in-N loss in a rougher market, every worst month together, busiest day ≤ 70 % of capital, capacity):
+  most profit per rupee (`_per_rupee`: Δprofit ÷ Δ(premium tied up + bad-stretch loss)), recommended, equal units, risk parity (1 ÷ σ),
+  hierarchical risk parity (`_hrp`, López de Prado 2016), each scaled with `_scale`; capital needed = premium on the busiest day + the 1-in-N
+  loss; each also chosen on the first 70 % of the days and run on the last 30 %. "Best" = among the ways that reach 75 % of the largest
+  profit, the most profit per rupee on the later days. `measure`'s max drawdown fixed (the peak before the day, as `worst_drop`).
+- **Focus: Entry · Exit · Both** (owner 2026-12-05/06: "default both; Exit = only the SL, TSL, target and the exit conditions"; `allow.focus`):
+  mutation (Rust `Br.scope`, `lc_gm_fside` mask bits 2 – 3): `cands` / `flip_join` skip the other side's slots, `add` refuses it, `cross` never
+  crosses it, `random_quant` keeps it as the owner's, `seed_term` (Entry), `tweak_number` (the legs' / targets' numbers = Exit side). Genetic
+  optimization and the mutation's final steps: `Smart.knobs` = knobs_of within `auto.in_focus` (Exit: `is_exit_side` or an indicator only the
+  Exit reads — `side_reads`; Entry: Entry levels or indicators only the Entry reads); `_prune` only its side; exits / targets only with Exit,
+  filters / setups only with Entry. The Python fallback search (`Breeder`) does not know the focus. Page: "What it may change" in both setups
+  (`#opt-gm-focus`, `#opt-sm-focus`). `focus_test.py`: mutation Exit only — 295 hall quants, every Entry + level untouched; Entry only — 382,
+  every Exit, level and SL / TSL / target untouched; genetic optimization both ways — every tuned number / removed condition on its side.
+- **Quantman-only outputs** (owner 2026-12-05: "Super Trend side · Direction is not in Quantman"): the mutation's genes no longer read
+  `direction` / Aroon `oscillator`; `genmut.side_genes` builds them as Math items over Quantman's outputs (close − Super Trend / SAR / Half Trend
+  value: above 0 = the up side; Aroon up − down), only with Math on; Chandelier side dropped (no single line); the ready-made formula
+  "Aroon oscillator" is (up − down) ÷ 100.
+- **Build in Quantman** (owner 2026-12-06: "it takes most of the time to implement a Lens strategy in Quantman … Quantman doesn't support the
+  full Math — one by one … a copy-and-paste button on every quant page; keep View details"): `quantman.jsx` (`#r-qm` beside `#r-details`,
+  pop-up `#qm`): numbered steps in Quantman's order (create · each indicator with its settings / Item / interval / chart · Math items split
+  one sign at a time by precedence (`mathSteps`: shunting-yard → steps "<name> 1 … <name>", the last keeps the name) · a value n candles back
+  first as a Previous value item · Signals · Entry / Exit When per case (left-to-right note when AND and OR mix) · legs · targets ·
+  adjustments · advanced options · expiry), Copy per step, Copy all, tick-off.
+- **Checked:** pause — grid 32,000 in memory (stops 0.1 – 0.2 s) and 33,35,904 in memory / on file (0.3 – 0.4 s), each paused twice: the
+  report = the straight run's; mutation (copy-38, 20,000, paused inside the search twice, 0.1 s) and genetic optimization (30,000, 0.1 – 0.2 s):
+  the report = the straight run's (`pause_grid2.sh`, `pause_gm.sh` — one process per leg, frozen code). Math placement: "both" = the round-68
+  search (hall, timeline, spent), Entry / Exit only never put a formula on the other side (`gm_ref.sh`). Strict order: Rust = numpy on 300
+  awkward sets (`strict_cmp.py`). gates70: the four Quantman comparisons IDENTICAL to round 67, golden rows identical, ind_cmp 1,944
+  identical, smart_unit / genmut_unit / core_cmp / cond_bits / gm_search ALL PASSED; resume_unit's stop-without-run-id fixed; opt_unit's two
+  ranking checks rewritten for the strict order. Portfolio optimizer on the owner's 105 quants (₹1 Cr, ₹15 L limit, 95 s): most profit per
+  rupee ₹2.04 Cr a year on ₹47.9 L needed (425 %), recommended ₹1.99 Cr on ₹58.5 L (340 %); on the later days equal units 208 % vs per rupee
+  205 % (marked best).
+- **Deployed 2026-12-06** (idle check first; core VERSION 15, volume `lens_work`).
+
+## Round 70 (2026-12-06): the Portfolio manager's report rebuilt around your capital and the quant page's charts (frontend only, `pm.jsx`)
+Owner: "the cumulative P&L first … eliminate some … the stats of all the quants … the correlation matrix … how the P&L changes as I increase the size —
+sized automatically from my input"; "the quant graphs … my capital is ₹1 Cr: how much is used, how much is the buffer for the drawdown — first";
+"long and short on the same capital — when a CE is in, no short trade enters — as a button"; "not the same quantity for every quant — the lots the best optimized way".
+- **Order of the report:** Your capital (`#pm-capital`) → Profit and drawdown (`#pm-pnl`: `charts.EquityChart` + `DrawdownChart` with cycles) → Numbers
+  (`#pm-stats`: `results.Metrics` + 6 portfolio tiles) → Each quant (`#pm-quants`, tick boxes, side, share, moves with the rest) → Correlation matrix (ticked
+  only; `pearson` = numpy corrcoef) → Sizing (`#pm-sizing`) → Profit and loss by month (`MonthlyPnl`) → Transactions analytics → **Deeper checks** (everything
+  before: verdict, Try sizes, optimizer, stress, rules, growth, quants worth adding). The old hand-drawn P&L / underwater chart is gone.
+- **Data:** each quant's trades from its own finished run (`useQuantTrades`), on the analysis's common days, illiquid out (`buildBook`); trades at size n ×
+  n (`scaledTrades`) → `stats.summarize` → the quant page's charts and cards. The day × quant profit (`book.P`) replaces `matrix.pnl` (`withPnl`); checked:
+  as built the metric card's max drawdown = the analysis's (₹17,936.25 on the owner's 6-Dec portfolio).
+- **Your capital:** capital + maximum drawdown (typed here, saved with "Make these my sizes"), sizes Your sizes / Optimized ★ / As built (+ any sizing row).
+  In trades = the premium at the busiest moment (+ a typical day); keep aside = max(worst fall in the history, the 1-in-N bad stretch of `riskOf`);
+  free = capital − both. **Long and short share the capital** (`#pm-share`, off by default): one side at a time — a trade does not enter while a quant of the
+  other side is in one (first come, first served, minute keys day × 1440 + minute; side from the legs: CE bought / PE sold / future bought = long); the
+  trades left out leave the P&L and are listed (`#pm-clash`); in trades = the most really open at the same minute (`useFnOf`). Off = every quant's premium of
+  the day added up (the engine's `money`). Owner's 6-Dec portfolio: 4 long · 4 short, 1 clash in 4 years.
+- **Optimized sizes** (`optSizes`, in the browser, ~0.1 s): greedy, units (a few at a time once a quant holds many) to the quant with the most profit per
+  added portfolio drawdown (+ 5 % of its own as a floor), within: history drawdown ≤ limit; each quant's own worst fall ≤ max(35 %, 1.5 ÷ quants) of it;
+  in trades + drawdown ≤ capital; (switch `#pm-fillcap`, on) ≤ what the market can fill on a typical trade (`capacity_med`; the 9-of-10 `capacity` reads 0
+  for most quants because of minutes without a trade in the data); losing quants get 0; then all scaled down until `riskOf`'s bad stretch also fits.
+  Owner's 6-Dec portfolio, ₹1 Cr / ₹20 L: market limit on 86 · 4 · 5 · 3 · 18 · 3 · 6 · 6 units (every quant at its market fill, ₹81 L free —
+  `#pm-bound` says so); off 305 · 271 · 47 · 135 · 60 · 18 · 38 · 5 (₹88 L in trades, ₹9.7 L buffer).
+- **Sizing table:** as built, your sizes, the optimized mix × 0.25 … 3: profit, a year, return, max drawdown, bad stretch, in trades, within limits, market fill.
+- Test: scratchpad `pm71_ui.py` (a test user with copies of the 8 quants and runs, a fresh analysis, 24 checks incl. phone 400 px via CDP emulation —
+  `set_window_size(400)` hits headless Chrome's ~500 px minimum).
+
+## Lens Live, step 1 (2026-12-09): the instrument map — plan `~/.claude/plans/jazzy-chasing-wave.md`
+`backend/app/live/instruments.py`, table `live_instruments` (+ `live_instrument_runs`), built by the worker from 08:30 IST on weekdays
+(`worker.live_map_due`, retry after 10 min) or `python -m app.live.instruments`. Fyers' public list is the base; Shoonya (`api.shoonya.com/
+{NFO,BFO}_symbols.txt.zip`) and Flattrade (`flattrade.s3…/scripmaster/{Nfo,Bfo}_Index_Derivatives.csv`) join on the exchange token; a contract is
+tradable (`ok`) only if expiry, strike, CE/PE and lot agree everywhere. 2026-12-09: 15,318 contracts, 0 blocked. Test: scratchpad `live_map_unit.py`.
+**Brokers page (2026-12-09):** `/brokers` (`frontend/src/brokers.jsx`), `/api/brokers` (+ `/{id}` edit / delete), table `live_accounts` (per user),
+`live/accounts.py` FORMS = each broker's fields (Flattrade, Shoonya — order brokers only; Dhan moved to the admin, see below). Secrets AES-GCM sealed (salt `lens-live-accounts`, field name as AAD), never
+returned (only "saved"); `accounts.secrets(row)` is the engine's read. `LENS_PUBLIC_IP` shows the IP to register. Test: scratchpad `bk_ui.py` (17).
+
+## Dhan in the admin (2026-12-09) — and the plan for one data set
+Owner: "if Fyers is in the admin, keep Dhan there as well … only the admin can load the data … the data must be one set, not two — Dhan only
+fetches what is left … plan the rate limits dedicatedly for Dhan".
+- **Built:** Dhan left the Lens Brokers page (`accounts.FORMS` = Flattrade, Shoonya; old `dhan` rows are never shown). `app/dhan.py`: table
+  `dhan_settings` (id 1, client_id, `sealed` {access_token, api_key, api_secret} AES-GCM salt `lens-dhan`, field name as AAD), `check` = GET
+  `/v2/profile` (token validity, `dataPlan`, `dataValidity`, the token's client) — `DHAN_API_BASE` for tests. Routes `/internal/admin/dhan`
+  (+ `/settings`, `/check`, `/remove`) ← Hyperplane `/api/admin/lens/dhan[/{settings|check|remove}]` (admin_user). Hyperplane ⚙ Admin → Lens
+  admin → **Dhan** tab (`fyerslab.jsx DhanAdmin`, ids `#dh-*`). Tests (scratchpad): `dhan_unit.py` (20, a stand-in Dhan inside lens-api),
+  `dhan_ui.py` (20, browser; Check is never pressed — no real Dhan call).
+- **Dhan facts (docs export 2026-11-25):** Data API ₹499 / month (Pro ₹999). Intraday `POST /v2/charts/intraday` (securityId, exchangeSegment
+  NSE_EQ / NSE_FNO / BSE_EQ / BSE_FNO / MCX_COMM / IDX_I, instrument, interval 1 / 5 / 15 / 25 / 60, oi, from / to dates) — 90 days a request,
+  the last 5 years, arrays open / high / low / close / volume / timestamp (epoch s) / open_interest. Expired options `POST
+  /v2/charts/rollingoption` — NSE_FNO / BSE_FNO only (no MCX), OPTIDX / OPTSTK, expiryFlag WEEK / MONTH, expiryCode 1 near · 2 next · 3 far,
+  strike ATM … ATM±10 (index, near expiry) / ±3 (others), CALL / PUT, one day a call, 5 years, returns per minute the real `strike`, iv, oi,
+  spot. Expired contracts are addressed by underlying + expiry code + ATM offset (no security ID): the expiry DATE is ours (Fyers' list).
+  Limits: Data APIs 5 a second, 1,00,000 a day (no minute limit given); option chain 1 per 3 s. US stocks: only "Global Stocks" (US
+  orders + a live price WebSocket, segment INX_EQ) — no US candle history in the docs; which plan covers it is not stated.
+- **Plan (to build):** one data set — Dhan writes into the SAME Parquet files / manifest (column `source` fyers | dhan), only where Fyers has
+  nothing (a piece `no_data` after its recheck, or an instrument Fyers lacks); Fyers always wins if it later has the day. First an overlap
+  gate (days both have: every minute's OHLC / volume / OI / timestamps compared, shown in the Dhan tab) — no fill until it passes. Its own
+  limiter (80 %: 4 a second, 80,000 a day, sliding windows) and call log `dhan_calls`; a token refusal stops the job until a new token,
+  "not subscribed" stops it, a rate error pauses 65 s (2 a day → until tomorrow), network drops retry. Known fills: NIFTY / BANKNIFTY options
+  12 – 13 Sep 2023 and BANKNIFTY 28 Sep 2023 (±10 strikes only). Dhan cannot fill MCX contracts (no MCX in the expired-options call).
+- **The running data job in detail (2026-12-09, owner: "nothing in detail — show what is pending and how much time"):** `Running` (fyerslab.jsx)
+  shows while listing (step 1 of 2) Step · Scripts checked n of N (`progress.script_i / scripts / list_eta_min`, set by `plan_bulk` per
+  script) · Waiting to download · Time left; while downloading the four tiles as before; always **What is waiting** (`#dc-wait`: per script
+  and data set the requests left, failed, days, time at the usual speed). Status gives `waiting` and `rate` (`_dl_rate`: the middle of the
+  busy download minutes of 30 days, ≤ the limiter, cached 10 min — the query reads the whole call log, ~4 s). The status took 7 – 17 s
+  while a job ran (Hyperplane waits 8 s → "Lens is not running" / a page stuck on Loading): `lab.coverage` now reuses a summary under a
+  minute old while pieces change, `_summaries60` keeps the blocks' summaries a minute, and lens-api warms both at start → ~0.6 s.
+  Missing-data check (scratchpad `missing_inv.py`, `fut_gaps.py`, `refetch_probe.py`): Fyers still has nothing for 12 / 13 / 28 Sep 2023
+  (index and stock F&O); IDEA futures 15 May 2024 came back at Fyers (piece re-queued); Muhurat evenings exist at Fyers (60 minutes) but are
+  not loaded (owner to decide).
+- **Machine & speed per machine (2026-12-10, owner: "the setting is not properly changed based on the laptop or server size"):** on the laptop
+  the Server button built "server" numbers from the laptop's own share (16 cores, 32 lakh) and cut downloads to 1 — and the engine put Local
+  back at its next start anyway. Now each machine has only its own preset: the laptop Local (`#fl-laptop`; Server locked, the API refuses
+  `profile: server` off the server), the server Server (Local locked, as before). Local downloads at once 6 → 8 (`runner.LOCAL`,
+  `PROFILES.local`; owner asked for 8 — Fyers' pace stays ≤ 250 a minute, the limiter's cap). Test: scratchpad `limits_ui.py`.
+
+## Round 71 (2026-12-10): quant templates + the template agent (knowledge base) + the template maker in Rust — deployed 2026-12-10
+Owner: "I was too concentrated on building the app, not on the strategy … the template for CE, PE and the bi-directions (→ Range selling,
+straddle / strangle sell) … 6 – 10 indicators for entry, 3 – 4 exits with OR … high frequency / intraday / swing … different timeframes and
+correlation (no repeating indicators · across timeframes · different from my quants) … add more similar indicators after the template …
+a very intelligent template agent that learns from the best results — not random … the agent is a knowledge base updated by the
+optimization, mutation, manual optimization and every quant, pooled for everyone … Default template or Trained agent template … in Rust".
+Plan: `~/.claude/plans/jazzy-chasing-wave.md`.
+- **Library** (`engine/tpl.py`): ~110 blocks a kind × style (idea × interval × level; entries above / below only; exits single-term, OR-ed),
+  mirrored CE / PE, Range selling's own entries / exits; styles hf (1 / 3 – 5 / 15 min, 18 months, 3 unseen) · intraday (3 / 5 – 15 / 60,
+  36 months, 6 unseen) · swing (15 / 60 + day / week levels, positional 1 day before expiry, 48 months, 6 unseen); legs the owner's way
+  (premium = the style's expiry's median ATM premium at ~30 min after the open, ₹10 / ₹5 steps; SL 10 / 18 / 30 %, trail 15·8 / 40·24 /
+  50·30; range: straddle ATM / strangle OTM 2 sold, SL 20 – 35 %). `canon_term` / `atom` / `decompose` (any quant → learning atoms).
+- **Rust** (`core/src/tpl.rs`, core VERSION 16): lc_tpl_base / stats (forward move after a block's "episodes" — first true minute after a
+  cooldown), overlap (popcount), eps, setstats, compose (beam: 6 – 10 blocks, one per group, containment ≤ 0.85, trigger + trend + regime /
+  level roles, episode band, fold consistency² on 4 folds, + w_prior × prior, avoid-days share), exits (every 3 – 4 set, ≥ 2 roles, judged
+  inside the entries' trades vs holding), exit_eval. `tplmake.py` holds the exact Python reference (*_py); gate `tpl_cmp.py` (scratchpad
+  tpl/): every value equal, 1 and 8 threads, 4 kinds × styles — ALL SAME.
+- **make** (`tplmake.make`): Profile (library + the quant's own conditions as "user" blocks) on train (first 75 % of the ranked days, 4 folds)
+  · val (last 25 %) · unseen (the style's last months, never chosen on); block score = its edge averaged over 6 windows of the train days
+  (persistence measured: rank correlation +0.14 window to window, top quarter beats bottom quarter on every instrument) → compose (w_prior 4)
+  → 30 entry sets × 2 exit sets → ordinary backtests (the engine, shared `_Cache`) → pick = min(Sharpe train, Sharpe val) (round 68: Sharpe
+  predicts unseen days; Kelly does not) → 6 shown with train / val / ranked / unseen numbers. 4 – 30 s.
+- **Suggestions** (`tplmake.suggest`): each library block measured WITH the quant's own entry (setstats) / exits (exit_eval); time-of-day
+  terms ignored for "repeats a condition"; never one already there.
+- **Knowledge base** (`engine/kb.py`, tables `tpl_kb` (ctx = kind|style|group, side, atom, tries, gain, wins, levels) and `tpl_kb_log` —
+  pooled, no user / quant columns): half-life 120 days, shrunk to the library prior (K 5); hooks in runner (never failing a run):
+  every finished backtest (W 0.2 × its quality), each made template's UNSEEN result (0.5), every optimization's pick vs the quant
+  (`learn_diff`: added +, removed −, re-levelled; improved = unseen profit change + beats); `KB.block_score` = the Trained agent's prior;
+  the genetic mutation reads it too (`gmplan._kb_boost`: genes with positive evidence tried first; `kb.CURRENT` set per job, LENS_GM_KB=0 off).
+- **API**: `GET /api/tpl/options?index`, `POST /api/tpl/make {index, kind, style, source}` (avoid days = the person's own quants' trade days on
+  that instrument), `POST /api/tpl/suggest {strategy, side}`, `GET /api/tpl/{rid}`; bt_runs kind `tpl` (runner `tpl_job`).
+- **Screens**: builder (new quant) "Start from a template" card (`tpl.jsx TemplateCard`: What · Style · Template, Make, the 6 with chosen
+  vs unseen numbers, why each condition, Use this); "+ Add similar indicators" beside "+ Add condition" (Entry `#b-sg-entry`, Exit
+  `#b-sg-exit` → `SuggestPop`, `addBlock` merges items by content).
+- **Measured honestly** (`tpl_quality.py`: made #1 vs 8 random templates from the same library, same legs, unseen months only, 15 cases):
+  first version beat the random median 13 / 30 (two windows); now 17 / 30 on profit and 17 / 30 on Sharpe (window ending now 12 / 15,
+  ending 2026-06-09 5 / 15 — a bad stretch for CE buys whatever the conditions). A modest edge, close to noise: the agent's value has to grow
+  with evidence. Tests also: `kb_unit.py` (learning, levels, decay, pooled, hooks, suggestions valid, rolled back) — ALL PASSED.
+- **Deployed 2026-12-10** (owner: "need to deploy"; the blocks rebuild job 1004 re-queued). The first lens-api start crashed (`Query` not
+  imported in main.py → 502 on every /api call, "can't see anything"): fixed, and every new module import-checked + pyflakes before a deploy.
+  Live browser test `tpl_ui.py` (scratchpad tpl/) ALL PASSED: card, 6 templates in 7 s, Use this, Entry / Exit suggestions added, phone,
+  Run backtest done, the agent learned. Still to do: the admin's "Template agent" panel; a "Find the best template" button (= Genetic
+  mutation on the template, already KB-seeded).
+- **2026-12-10, later** (owner: "why is Start from a template at the top — keep it below, toggle Manual / Template first … from / to presets
+  last 1 – 5 yr or the whole data, updated by the indicator calculation"): the card is below the name / instrument / dates card, titled
+  "How to build" with `#b-start` Manual (default) / From a template (the options only then). Period presets `#b-period` 1 – 5 yr · All data
+  (`withPeriod`: the last N years to the newest stored day, never before `span`'s first allowed day — warm-up and option data included);
+  a chosen period is re-applied on every indicator / case / instrument change (`set`), a typed date or a used template = custom; a new
+  quant starts at 1 yr. `tpl_ui.py` extended (order, switch, presets, All data follows the template's warm-up 2019-10-04 → 2019-12-04).
+- 2026-12-10 (owner: "don't mention the indicators near the dates … move the start by itself and show a short notice at the bottom"): the
+  warm-up wording is gone from the period line, the data line (`#b-span`) and the Trading section (`#b-warm` removed); the "start date
+  moved" pop-up became a bottom notice (`#b-moved`, `.b-toast`, ~2.4 s, above the action bar): "Start date moved from A to B — RSI 14
+  (1-hour candles) needs N trading days of calculation first" / "— less calculation history is needed now" / "— to stay inside the stored
+  data". Also after "+ Add similar indicators". Not shown for a period click or a typed date. Test: scratchpad `tpl/toast_ui.py`.
+
+## Upstox in the admin (2026-12-10)
+Owner: "instead of Dhan, any free way?" → researched (ICICI Breeze and Upstox Plus give expired option minutes with an account; NSE / BSE
+bhavcopy is daily only; Angel One has no expired F&O; Kite needs ₹500); "I have the Upstox account already, how to connect".
+- `app/upstox.py`: `upstox_settings` (id 1: api_key, redirect_uri, sealed {api_secret, access_token} — AES-GCM, HKDF salt `lens-upstox`),
+  `upstox_oauth` (state, 10 min, single use — committed before the code exchange). Default Redirect URL `https://127.0.0.1/upstox` (the page
+  need not load; the admin pastes the address with `code=` + `state=`). `check` = `/v2/user/profile` + `/v2/expired-instruments/expiries` for
+  NIFTY / BANKNIFTY / SENSEX (count, first, last; UDAPI1149 / 401 → "needs Upstox Plus"). Nothing loads data from Upstox yet.
+- Routes `/internal/admin/upstox` (+ settings · login · code · check · remove) ← Hyperplane `/api/admin/lens/upstox/*` (`LENS_UPSTOX_POST`).
+- Hyperplane `fyerslab.jsx` `UpstoxAdmin` (ids `#up-*`), tab `["upstox", "Upstox"]` in `lens.jsx`.
+- Tests: scratchpad `upstox_ui.py` (browser; the only console error is Upstox's own favicon in its sign-in tab) + an in-container API test
+  (10 checks, a fake code → Upstox's 401 UDAPI100069).
+
+## Two data vendors, Phase A (2026-12-10): Dhan fills what Fyers lacks — plan `~/.claude/plans/jazzy-chasing-wave.md`
+Owner: "Dhan only fills the gaps … two vendor engines, the same, no dependency on each other — Dhan the backup". Facts (docs.dhanhq.co, 10 Dec):
+expired options `rollingoption` ATM ±10 (index, near expiry; ±3 otherwise — NOT ±20), one day a call, 5 years, per minute the real strike + iv +
+oi + spot; no expired futures; Data APIs 5/s, 1,00,000/day; Dhan's security id = the exchange token (NIFTY 15 Dec 25650 PE = 52794, as Angel /
+NSE); index ids NIFTY 13, BANKNIFTY 25, FINNIFTY 27, NIFTYNXT50 38, MIDCPNIFTY 442 (NSE_FNO), SENSEX 51, BANKEX 69 (BSE_FNO).
+- `dhan.py` data engine: `Dhan(c, job_id).post` — own pace (`PER_SEC` 4, `PER_DAY` 80,000, sliding 1.05 s), call log `dhan_calls`, `_kind` maps
+  answers (429 / 805 / DH-904 → 65 s pause, twice a day → `Wait` until tomorrow; 806 / DH-902 → `Stop` "not active"; 401 / 403 / 807 – 810 / DH-901
+  → `Stop` "refused the token"; 811 – 814 / 400 → `Bad` = that request has no data; network → asked again, then `Offline`). `rolling(idx, day,
+  flag, off, cp, code=1)`. `UNDERLYING`, `OFFSETS` 10. dhan_settings + `overlap`, `holes`, `holes_at`.
+- `dhanfill.py`: `scan` (holes = full trading days — index minutes ≥ 300, so no Muhurat hour — inside an expiry window Fyers WAS asked for
+  (manifest done / no_data, source fyers) whose file has no minute of that day; only the day's nearest weekly or nearest monthly expiry;
+  last 5 years; flag MONTH for a monthly expiry) · `verify` (the gate: the day before the last expired near expiry that Fyers itself has
+  (`_file_days(..., fyers_only)`), ATM ±3 CE / PE, minute by minute vs Fyers' rows: close within ₹0.051, volume, OI, timestamp shift 0 / ±60;
+  pass = shift 0, ≥ 80 % of Dhan's minutes found, ≥ 98 % equal; kept 7 days) · `fill` (42 calls a hole, rows regrouped by the REAL strike,
+  parts `{strike}{cp}_{day}_dhan.parquet` with `src` 1, manifest rows `source` 'dhan' symbol `DHAN:{idx}:{exp}:{strike}{cp}:{day}`, packed).
+- `lab.pack_expiry` / `merge_into`: ORDER BY …, `COALESCE(src, 0)` → Fyers wins a minute both have. `fyers_manifest.source` (default fyers).
+- Worker kinds `dhan_scan` / `dhan_check` / `dhan_fill` (in `NO_FYERS`; blocks rebuild after a fill). Routes `/internal/admin/dhan/job/{scan|verify
+  |fill}` (one data job at a time; fill needs holes + a passed gate) ← Hyperplane `/api/admin/lens/dhan/{scan|verify|fill}`. Dhan tab card
+  `#dh-fill` (1 Find the gaps `#dh-scan` · 2 Compare with Fyers `#dh-verify` · 3 Fill `#dh-go`, table `#dh-holes`, jobs `#dh-jobs`).
+- First real scan (job 73): NIFTY 12 / 13 / 28 Sep 2023 + 2 – 8 Dec 2026 (the 8 Dec expiry Fyers has not archived yet), BANKNIFTY 12 / 13 / 28 Sep
+  2023 + 28 Mar 2024 — 14 holes, 588 calls.
+- Test: scratchpad `dhan_fill_unit.py` (16: a stand-in Dhan with a walking ATM, a throwaway schema `dhan_t`, /tmp market — scan, gate, a
+  shifted clock refused, stitching = expected per strike, Fyers wins, 806 / token refusals, 805 pause, call log).
+
+## Two data vendors, Phase B + C (2026-12-10)
+**B · the daily sign-in by itself** (owner: "both automatic … an option to turn it to manual — sometimes I take a break and don't pay"):
+`fyers_settings` / `dhan_settings` `mode` auto · manual · paused (Manual and Paused never call). Worker `logins_due` every loop.
+- Fyers: `finish_login` keeps the 15-day `refresh_token` (sealed `refresh_enc`, `refresh_at`); the admin saves the PIN once (`pin_enc`, sealed,
+  FyersSettingsIn `pin` / `clear_pin`, never returned — status gives `pin_set`). `fy.auto_refresh`: no working token → POST
+  `/api/v3/validate-refresh-token` {grant_type refresh_token, appIdHash, refresh_token, pin} → today's token; failure noted (`auto_note`), retried
+  after 15 min; `refresh_left` ≤ 0 → "click Connect once". Card `FyersAuto` (`#fl-auto`, `#fl-mode`, `#fl-pin`).
+- Dhan: `token_exp` read from the token (JWT exp) on save; `dh.auto_renew`: under `RENEW_BEFORE_H` 3 h left → GET `/v2/RenewToken` (headers
+  access-token + dhanClientId) → `accessToken` sealed, `token_exp`, `renew_note`; an ended token can't be renewed (paste a new one). Card
+  `DhanAuto` (`#dh-auto`, `#dh-mode`). A mode-only POST to `/internal/admin/dhan/settings` changes only the mode.
+- Test: scratchpad `login_auto_unit.py` (22, stand-ins, throwaway schema `login_t`).
+**C · multi-tenant:** `engine/pm.py run(..., user_id=)` reads only the owner's backtests (runner passes `r["user_id"]`; active after the next
+engine restart); `bt_action` resume checks ownership before reading `opt_checkpoints`. Test: scratchpad `tenant_test.py` (45: user B calls every
+`/api` route with user A's ids and every list — all refused / nothing of A; A's rows byte-identical after; cross links — a quant in A's folder,
+B's quant moved there, a portfolio of A's quants — refused). Run inside lens-api; removes its two users. Browser: `vendors_ui.py` (12).
+- **First real fill (2026-12-10):** the gate measured Dhan vs Fyers on 30 Nov (NIFTY) / 20 Nov 2026 (BANKNIFTY): minutes and volume / OI the same,
+  closes exactly equal only 52 / 66 % (each vendor builds its own candles: ₹0.05 – 0.35 on a ₹130 option), within 0.5 % 91 %, within 1 % 98.7 /
+  98.4 %. Owner: "just fill the gaps" → `NEAR` = 1 % on ≥ `PASS_PCT` 95 % of minutes (`near_pct`). Job 81 filled all 14 holes: 719 contracts, 2,20,372
+  minutes, 760 calls; the scan after it finds none. The Dhan / Fyers / Upstox tabs now share one pattern: `VendorStrip` (Connection · Sign-in ends
+  · Plan · Requests today, ids `#fl-strip` / `#dh-strip` / `#up-strip`), `VendorTabs` (Connection · Usage & limits · Fill the gaps; Fyers keeps its
+  extras), Dhan usage tiles from `dhan_calls` (`_dhan_view` `usage`), Upstox `mode` (Automatic not offered — its sign-in needs the browser).
+  Browser test `vendor_same_ui.py` (17). The lens-worker uses the lens-api image: rebuild `lens-api` together with it.
+
+## Missing futures from Fyers' continuous series (2026-12-10) — `app/futfill.py`
+Owner: "most of my quants use the futures for the entry … check the continuous futures". Fyers `/data/history` with `cont_flag` 1 on TODAY's
+futures contract (`lab.live_contracts`) returns past days stitched from the old contracts = the near-month contract until its expiry (Sep / Oct
+2023: equal to the stored contracts; a few minutes differ ≤ 5.5 pts on a 20,000 NIFTY future — Fyers' two services record them slightly
+differently; the next month's contract is ~0.5 % away). Dhan cannot give expired futures (their ids are deleted), Upstox starts Oct 2024.
+- `scan`: per script with futures (not MCX / spot): NIFTY's full days inside a futures contract's asked window (manifest fut done / no_data,
+  source fyers) whose near contract file lacks the day → `fyers_settings.fut_holes` (+ `fut_holes_at`). Days before a stock entered F&O look
+  like gaps (Fyers was asked) — the fill writes nothing there (the continuous series has no minutes).
+- `fill` (job `fut_fill`, needs Fyers + consent; `force` = also stretches with no stored day around): holes grouped ≤ 80 days, one request
+  ± 7 days; the check = the near contract's stored neighbour days: ≥ 98 % of closes within `NEAR` 0.05 %, ≥ 300 minutes; the expiry day: the
+  continuous open must be nearer the expiring contract's last close than the next one's; written via `lab.merge_into` with `src` 2 (a stored
+  minute wins); manifest rows `source` 'fyers_cont' symbol `FYC:{idx}:{exp}:{day}`; result in `fyers_settings.fut_result`.
+- Job `gap_scan` = `dhanfill.scan` + `futfill.scan` (the Data console's **Check the gaps** `#dc-gaps`, line `#dc-gapline`). Fyers sub-tab **Fill the
+  gaps** (`FyersFill`, `#fl-fill`, `#fl-gscan`, `#fl-gfill`, warning `#fl-gwarn` + `#fl-gforce`). JobIn kinds `gap_scan` / `fut_fill`, `force`.
+- First run (job 87): NIFTY 12 / 13 / 28 Sep 2023 filled (the check 100 %), BANKNIFTY the same 3 (its whole Apr 2024 contract — 28 Mar → 24 Apr 2024
+  — has no stored day around: left for the admin's tick), SENSEX 4 filled, 44 left (its first BSE months differ more: 74 – 97.6 %).
+- Dhan tab: refreshes itself every 15 s (3 s while a Dhan job runs); Fill is pressable once compared — a check that did not pass shows "⚠ differs
+  by paise" and the fill asks first (`#dh-warn`, `force`). Tests: scratchpad `gaps_ui.py` (8), `warn_ui.py` (10, a faked answer in the browser).
+
+## Lens Live, Phase 1 (2026-12-10): the two-vendor live feed — plan `~/.claude/plans/jazzy-chasing-wave.md`
+Owner: "the value of Fyers and Dhan simultaneously … two data sources is most trustable … 1 is fine, 2 is good … any broker later … Rust
+for every calculation, Python only where it is the only way". Facts: Dhan live feed `wss://api-feed.dhan.co?version=2&token&clientId&authType=2`,
+JSON subscribe (RequestCode 21 Full, ≤ 100 per message, 5 sockets × 5,000), binary little-endian packets (layouts in `core/src/live.rs`);
+Fyers via the official SDK `fyers-apiv3==3.3.0` (requirements.txt; protocol unpublished), SymbolUpdate (no OI on this socket).
+- **Rust (core VERSION 17, `live.rs`):** `lc_dhan_decode` (codes 2 / 4 / 5 / 6 / 8 / 50, index 1 read as a ticker); the bar builder `lc_bars_*`
+  (sources 0 Fyers, 1 Dhan, 2 merged = the freshest exchange time; the running minute's OHLC, volume from the day's cumulative, OI;
+  `close(minute)` each :00; `drain`; `current` for the :59 decision; `last`; `stats` = ticks, trades, delay histogram p50 / p99 in 100 ms
+  steps, instruments silent ≥ 3 s while the other ticked). Python reference `app/live/barsref.py`. Test: scratchpad `live_bars_unit.py` (11:
+  300 Dhan packets of every type packed from the docs' tables = decode = reference; 6 random two-vendor streams with late ticks — every
+  finished bar, current, last and count = the reference; the merged stream's freshest-tick rule). Core wrappers `core.dhan_decode`, `LiveBars`.
+- **Service `lens-live`** (compose; image lens-api, `python -m app.live.service`, internal :8010, 768 MB / 1 CPU, cpu_shares 256,
+  data in `./data/live`): `universe.build` (indices + near futures + NIFTY / BANKNIFTY / SENSEX options of the 2 nearest expiries ATM ±20
+  from the last close + every MCX near future; Dhan id = the exchange token, IDX_I ids `INDEX_DHAN`) → `hub.Hub` (feeds queue tuples; every
+  100 ms → Rust; each :00 the minute is closed; bars written to `data/live/{day}/bars_*.parquet` every 5 min; `live_feed_stats` each minute)
+  ← `feeds/dhan_feed.py` (websockets, Full mode, reconnect with backoff; code-50 805–810 waits 5 min; Dhan prices rounded to paise — they
+  come as float32) and `feeds/fyers_feed.py` (SDK thread, chunks of 100, restarts when the token changes). Each feed runs alone if the
+  other is off / Paused. Restarts itself after 08:55 IST each day for today's instruments.
+- **Access:** `lens_users.live_on` (admin switch: Hyperplane Lens admin → People "Live"); lens-api `/api/live/snapshot`, `/api/live/health`
+  (403 without Live), `/internal/admin/live/health` ← Hyperplane `/api/admin/lens/live/health`; `/api/me` gives `live_on`. The owner (user 38)
+  has Live on.
+- **Screens:** Lens side nav **Live** (`live.jsx` `LiveData`: both feeds' state, filters All / Indices / Futures / Options / MCX + search,
+  table Fyers · Dhan · difference · ages · this minute (merged) · volume · OI, refresh 1 s). Hyperplane Lens admin **Live feeds** tab
+  (`LiveFeeds`: the strip, per-vendor now, reliability by day with a plain verdict).
+- **First live run (10 Dec, 23:40, MCX):** both connected, 533 instruments; Fyers and Dhan prices identical to the paisa on every MCX future
+  (GOLD 1,28,347 · CRUDEOIL 7,620 …); Dhan's MCX security id = the exchange token (confirmed). Browser test `live_ui.py` (14: the admin tab,
+  the People switch, the Live page, the MCX filter, phone width, a person without Live: no nav item, API 403).
+- Still to do in Phase 1: an index-hours session (spots, futures, options); the next morning's check of the live bars vs Fyers' history; raw
+  ticks are not stored yet (bars + stats only).
+
+## Lens Live, Phase 2 (2026-12-11): the instrument map v2 + the full live universe
+- `live/instruments.py` v2: every future and option of NFO (indices + F&O stocks), BFO and MCX; providers Fyers (base) · Shoonya · Flattrade ·
+  **Dhan** (its detailed master `api-scrip-master-detailed.csv`, streamed — as dicts it took > 1 GB; segments NSE/D, BSE/D, MCX/M; its
+  `SM_FREEZE_QTY` → column `freeze_qty`); Flattrade files Nfo_Index / Nfo_Equity / Bfo_Index / Bfo_Equity_Derivatives + Commodity.csv; Shoonya
+  `{NFO,BFO,MCX}_symbols.txt.zip` (MCX has an extra GNGD column — read by name). MCX lots: Fyers and Dhan count 1 a lot, Noren the contract's
+  units (SILVER 30) → `noren_lot`, not compared. `freeze` is a reserved word in Postgres → `freeze_qty`. Build: 70 s, 278 MB peak.
+  First build (for 10 Dec): NFO 87,446 contracts all ok; BFO 9,157 ok / 256 blocked (Flattrade's strike differs, e.g. 198 vs 197.5); MCX 17,075 ok
+  / 734 blocked (MCX index options not at Shoonya). (Scratchpad `live_map_unit.py` used v1's file names — update before rerunning.)
+- `live/universe.py`: + every F&O stock's price (NSE_EQ; Dhan id = the NSE token from Fyers' NSE_CM list), near future and near-expiry options
+  ATM ±3; GOLD / GOLDM / SILVER / SILVERM / CRUDEOIL / CRUDEOILM options ATM ±5; index futures only from the index list; cut at `CAP` 4,900
+  (Fyers Prime 5,000). Now 4,154 instruments (INDEX 6 · FUT 7 · OPT 492 · MCX 29 · MOPT 132 · STOCK 218 · SFUT 218 · SOPT 3,052); both feeds
+  subscribed all of them. Live page filters for every kind (API `kind` pattern extended).
+
+## Lens Live, Phase 3 (2026-12-11): the decision engine = the backtest
+- `live/engine.py`: the live engine runs the backtest's own `sim.Run` (Rust kernel) on the day so far — `masked(mk, di, t)` = the day known up
+  to minute t (spot, futures, every option chain NaN after t) — and acts only on the decisions due now (`events(trades, upto=t + 1)`: entries /
+  exits per leg with minute, contract, side, qty, price, reason). Nothing is re-implemented. `day_market` = `Market(idx, day, day, warm, HISTORY
+  40)`. `replay(strategy, day)` / `gate(...)`: every decision of the masked minute-by-minute replay = the full-day backtest's, and known on
+  the close of the minute before it falls due (`n_late`). Pair quants (another script) and positional quants are skipped for now.
+- Tests (scratchpad): `live_replay.py` (Q185 copy-38 and Q216 NF CE BUY copy-42: 2 days each — identical, 0 late, 33 ms a masked run);
+  `live_anchor.py` (a 40-day-history day run = the owner's long stored backtest: 10 of 10 days identical for both quants).
+
+## Lens Live, Phase 4 (2026-12-11): Paper deployments end to end
+- **Hub keeps today** (`hub.py`): `day_bars` per market (NSE 375 / MCX 895 minutes, o h l c vol oi), `keep_day` under the lock, `today(insts, t)` = the
+  day so far + the running bar (its close = the last price, the ":59" rule) with `blocks.ffill`'s own rules. `core.LiveBars.drain` returns a COPY
+  (a slice kept the 16 MB scratch buffer alive per minute: +15 MB a minute, the OOM that looked like an engine leak).
+- **`live/paper.py`**: `Deployment` = stored history (blocks, `engine.HISTORY` 40 + warm-up) + today from the hub as one Market (today = the only
+  traded day); `step(t, hold, stop)` runs the backtest's own `sim.Run` each minute → the decisions due at t + 1 (`engine.events`, keyed by `ekey`
+  = without qty), the checklist (`run.term` per Entry / Exit term at the minute), today's trades with each open leg's last price and open P&L,
+  realized / mtm / pnl. `hold` = paused at that minute: trades entered later are hidden (exact: one trade at a time). `stop` squares off at the
+  last price ("stopped by you"). `save()` writes state + `live_events`; `run()` (lens-live, every :59) steps running / paused / stopping Paper
+  deployments one after another, rebuilds one when its row changes or the day changes, reloads `seen` from today's events (no duplicate log).
+  **Guard:** a trading day in `fyers_spot_daily` after the last stored block day and before today → no trading ("10 Dec is not in the stored
+  backtest data yet …"), shown at once, re-checked every 5 minutes. Pair and positional quants: refused ("not in Paper yet").
+- **Universe:** NIFTY / BANKNIFTY / SENSEX options = the 2 nearest expiries + this and next month's (4,482 instruments).
+- **Tables** (paper.SCHEMA via `db.init_db`): `live_deployments` (status running / paused / stopping / stopped / error, `hold_day` / `hold_minute`,
+  settings, state jsonb; one active deployment per quant — partial unique index) · `live_events`.
+- **API** (`main.py`, `live_on` + own rows): `GET/POST /api/live/deployments`, `GET /api/live/deployments/{id}` (+ strategy, checklist, trades,
+  300 events), `POST …/{id}` {pause | resume | stop | delete}. Settings checked by `paper.clean_settings` (`SETTINGS`: product, entry / exit
+  buffers, cancel-after, retries, SL-L buffer, SL/TP at the broker or Lens watches, signal / traded basis, buy legs first, square off on a failed
+  entry, day max loss). Mode `live` → 422 "comes in the next step" until Phase 5. ≤ 20 active a person.
+- **Screens** (`frontend/src/deploy.jsx`): result page **Deploy** (Live access, a finished run) → centred pop-up (Paper / the person's order
+  accounts, lot multiplier, order settings with (i)); side nav Live = **Deployments** | **Market data** (`/live`, `/live/data`); run page
+  `/live/:id`: tiles, Pause (no new trades today, the open one managed; Resume → new trades from the next trading day) / Resume / Stop (closes
+  what is open) / Delete pop-ups, **Conditions now** (each term in words, green ✓ / red ✗, AND / OR inline; > 8 terms full width in columns),
+  open positions, today's trades, the log.
+- lens-live now mounts `data/blocks` / `data/market` / `lens_fast` read-only (compose).
+- Tests (scratchpad): `live_paper_replay.py` (a stored day played as ticks through the hub, the deployment stepping each minute: Q185 3 days,
+  Q216 2 days — decisions identical to the full-day backtest, 0 late, memory flat ~140 MB) · `deploy_api_test.py` (36: access, refusals, another
+  person, actions, lens-live finishing a Stop; `clean`) · `deploy_fill.py` (a stored day into a deployment's "today") · `deploy_ui.py` (30: list,
+  run page checklist = the step's values, pop-ups centred, phone width, Deploy pop-up, console).
+- Still to come: Paper proven on a live session; pair / positional in Paper; Phase 5 (brokers, order manager).
+
+## Lens Live, Phase 4b (2026-12-11): tick stops, primary / backup feed, market hours, 1000 deployments, pairs, positional
+Owner (11 Dec, market open): "one broker for the data, the other just the backup … entry, exit and adjustment on the 1-minute candle; TP, TSL
+and SL live, tick based … the live board with the data and indicator values … stop checking outside NSE / MCX hours … peak optimization in
+Rust, light — the free server must carry even 1000 strategies … positional entries, futures rolling at expiry, BTST … all tested".
+- **Feeds** (`live.rs`, core VERSION 19): the merged stream = the PRIMARY vendor (`lens_limits.live_primary`, default fyers; Hyperplane Lens
+  admin → Live feeds → "Prices from", `POST /api/admin/lens/live/primary` → `/internal/admin/live/primary`, lens-live reads it each minute);
+  the backup's tick is taken for an instrument only after the primary was silent on it for 3 s (`lc_bars_set` 0 primary / 1 failover ms).
+  Volume never subtracts one vendor's cumulative count from the other's (`vadd`, the new vendor goes on from its own last count). The
+  session's first minute counts the day's volume from 0 (`lc_bars_first`; before, the 09:15 bar had ~no volume and a futures VWAP read
+  NaN on its first candle — copy-38 missed its 09:15 entries). A feed with ticks flowing shows "connected" (the SDK's callback can come late).
+- **Hours** (`live/hours.py`): feeds connect 08:55 – the last session's end + 5 min (NSE 15:30, MCX 23:55), Mon – Fri; deployments step only
+  in their market's session; a deployment whose index had no tick for 2 minutes takes no decision ("No live prices for 2 minutes").
+- **The :59 freeze** (`hub.snap59`, `hub.dec`): each minute's bar as it was at :59 is the decision bar for ever (written as src
+  `decision`); a minute never frozen takes its finished bar. Bars are written every minute and `hub.reload(day)` brings the day back after
+  a restart. Universe lists are retried 3× and kept on disk (`data/live/lists/`); the instrument map retries after 2 min (and commits —
+  it was rebuilt every 36 s and thrown away inside the worker's transaction).
+- **Tick stops**: the Rust watcher inside the bar builder (`lc_watch_put / drain / state`, groups = deployments, legs: dir, entry, SL, TP,
+  trail X / Y, book P1 / P2, sl0, best, trails, tick) checks every merged tick: the trail moves on the price (sim.Run.trail's arithmetic,
+  one count a minute), SL / TP compared in float32 as the backtest. Python reference `barsref.WLeg`. Events → `hub.wq` → `Deployment.absorb`
+  → `live_events` kind `tick` + an immediate `paper_out`. The engine replays them: `Run(live={(trade no, leg place): [(minute, kind, price, sl,
+  best, trails)]})` → `stops()` uses ONLY those events (`sim.tick_stops`, and in Rust `kern.rs tick_stops` via `lc_live_events`, per thread;
+  `LENS_LIVE_RUST=0` = the Python manage). An event before a leg's entry minute counts in it. Each step: `watch_take` (legs off, events in) →
+  the run → `arm` (the legs open after minute t, with the watcher's best) → `watch_put`.
+- **Decisions**: identity without the price (`ekey`): an order made by the clock fills at the next minute's open, known a minute later →
+  `paper_fix` (the log says so), never a second exit. Day max loss (setting) squares off and holds the day.
+- **Pairs**: `Feed` per index (price line, two nearest futures, chains, monthly); `today_market(h, feed, …)`; the other script's history
+  `Market(sc, h.days[0], last stored)` + today → `m._others`. A leg's instrument by its script and (futures) by its expiry.
+- **Positional / BTST**: `Run.run(held0=…)`, `carry_out()` / `_restore()` (number 0, legs with their days, wait / re-entry state, mem, base);
+  state keeps `carry` (end of the day) and `carry_in` (today's start, so a restart begins from it). Live `close_plan` counts the weekdays to
+  the expiry (today is never "the end of the test"). Universe: each index's two nearest futures (`fut2_i`, `m.fut[1]`).
+- **Scale** (`paper.HIST`, `MINUTE`): the stored history once per (script, warm-up, last stored day); per market and minute one today-market,
+  one indicator cache, one run per identical strategy (+ its tick events + carry) and its checklist; after the minute `trim()` = gc.collect +
+  malloc_trim (the runs' reference cycles waited for Python's rare full collection: +3 – 6 MB a minute). Measured (laptop, 1 core): 200
+  copies of copy-38 0.04 s a minute; 100 deployments of 42 of the owner's quants 0.17 s a minute (they share most indicators); one copy-38 alone
+  ~85 ms (46 indicators — the next speed step is incremental indicators in Rust); memory flat ~140 – 300 MB.
+- **Live board** (`deploy.jsx`): each condition row shows the two values now (`checklist[].values`), the price strip (index, future, prices
+  from, F / D dots, legs watched on ticks, contracts not streamed), open legs with the stop now / target / trailed n×, carried trades.
+- **Tests** (scratchpad, all with the fresh core mounted): `live_bars_unit.py` (primary / backup, volume, 09:15), `live_watch_unit.py` (11 +
+  30 random streams = the reference), `live_tick_replay.py` (a stored day as walking ticks through hub + watcher + Paper = the backtest;
+  REASON / DAYS / DEBUG), `live_features.py` (11 feature quants × 3 days), `live_positional.py` (two days with the carry, BTST, futures across the
+  Nov expiry), `live_scale.py` (K deployments, time + memory), `live_reload_unit.py` (a restart reloads the decision bars exactly; bar files are
+  named uniquely — two writes in one second overwrote each other), `deploy_api_test.py` (+ pair / positional: NRML by itself, MIS refused),
+  `deploy_fill.py` (Hub(day=), snap59), `deploy_ui.py` (+ the price strip, both values per condition, stop now; waits for a Stop to finish at
+  the next :59). A minute that cannot step keeps the day's state and adds the reason (`save`: before, a feed drop or the missing-day guard
+  wiped the run page). Gates (`gates72.sh`, core 19): engine 73 · adj 13 · pos 14 · re 11 · fill 8 pass; first_unit / qm_rules_unit's 09:15
+  checks are out of date (signal_0915 became the default in a later round); BN 3N identical; copy-1 / copy-2 / copy-38 differ from round 71
+  only by the 10 Dec gap fills (copy-38: 29 Sep 2023 now matched, 261 all equal). Known differences, by design: a stop / target gapped through at a minute's
+  open fills live at the open (the backtest at the level); a held trade's later-day stop fills live at the crossing tick (the backtest at the
+  minute's worst — Quantman's next-day rule).
+
+## Lens Live, Phase 5 (2026-12-11): real orders — Shoonya / Flattrade, the order manager, Live deployments
+Owner: "I need the order manager for all my live … SL, TSL and TP added to the broker the next second of the entry … I want to test placing
+the order in Shoonya … the complete algo system … don't force Paper".
+- **Broker interface** (`live/brokers/base.py`): Broker (login, place, modify, cancel, orders, positions, funds), Contract, OrderState, normalized
+  statuses, errors Rejected / RateLimited / SessionExpired / Network, `round_tick`. A new broker = one adapter file.
+- **Noren** (`live/brokers/noren.py`, Shoonya + Flattrade): form body `jData=<json>&jKey=<token>`, every answer HTTP 200 with stat Ok / Not_Ok;
+  Shoonya's classic QuickAuth (sha256 password, the TOTP made by `totp()` — RFC 6238, appkey = sha256("uid|API key"), vendor code); PlaceOrder
+  (LMT / SL-LMT only — algos may not send market orders; prd M / I; ret DAY; ordersource API; remarks = Lens's tag; `algo_id` only when saved —
+  Shoonya says the field name is "being finalized"); ModifyOrder, CancelOrder, OrderBook, PositionBook, Limits. Shoonya's own documents
+  disagree on the address (classic NorenWClientTP vs NorenWClientAPI) — `base` in the account's public data or LENS_NOREN_BASE picks one.
+  Flattrade: Connect opens auth.flattrade.in with the API key; its Redirect URL `https://<Lens>/api/brokers/flattrade/callback` (server:
+  https://lens.quantfriday.in/api/brokers/flattrade/callback) gets ?code=&client= → `exchange()` (authapi.flattrade.in/trade/apitoken,
+  api_secret = sha256(key + code + secret)) → the day's token. Sessions sealed in live_accounts.sealed["session"] (`accounts.keep_session`).
+- **Order manager** (`live/orders.py` Desk, one per account, shared by its deployments): one pacer (≤ 8 actions a second; cancels / exits
+  first, then stop changes, then entries; Rate_Limited → wait; Session Expired → sign in again once (Shoonya TOTP) → retry; a lost answer to
+  a NEW order is never re-sent — it is looked up by its tag); entries LMT at LTP ± buffer on the tick, cancel after N s, N retries every S s,
+  partial fills kept; protection right after the fill: SL-LMT (trigger = the stop, limit = ∓ the SL-L buffer) + target LMT; the trail
+  modifies the stop order (never back); one-cancels-other by Lens (`_protect_fill`); `exit` cancels the protection first, then exit LMTs
+  until out (past the set retries it keeps going and says so); `ensure_out` chases a stop-limit that jumped over its limit; freeze slicing;
+  `reconcile` (positions vs Lens).
+- **Live deployments** (`live/execute.py` Exec + paper.run): the engine decides as in Paper; decisions → orders (buy legs first; a leg that
+  does not fill → the trade is not taken, filled legs squared off, no new trades today); the watcher is armed with the TRADED levels (as the
+  broker's orders), its trail moves → modify, its stop / target touch → at the broker: ensure_out, "Lens watches": exit orders; the broker's
+  stop / target fill → the engine's tick events (the replay closes the leg there). Every 15 s each account's positions vs Lens's (only the
+  symbols Lens trades) → an alert. Orders and statuses → `live_orders` (kinds placed / order / cancel / modify / entry / exit / fill / alert /
+  test / connect).
+- **API / screens**: POST /api/brokers/{id}/connect (Shoonya: signs in + reads the funds; Flattrade: returns its sign-in URL), GET
+  /api/brokers/flattrade/callback, POST /api/brokers/{id}/test-order (a REAL 1-lot buy of a cheap NIFTY option at half its price — it cannot
+  fill — read back and cancelled; every step returned), GET /api/brokers/{id}/orders. Deploy: Live allowed on a signed-in order account
+  ("Deploy with real orders"). Run page: "Orders at the broker" and alerts.
+- **Deploy defaults** (owner): NRML · entry buffer 1 % · cancel after 120 s · 3 retries every 3 s · exit buffer 2 % · 5 retries every 3 s ·
+  SL-L buffer 0 % · at the broker · traded price · buy legs first · square off on a failed entry.
+- **Tests** (scratchpad): `orders_unit.py` (17, the simulated exchange: fills, cancel-retry, partial, refused, rate / session / lost answer,
+  stop + target at the broker 0 ms after the fill, trail modify, OCO, exits past the retries, 8 a second with exits first, freeze slicing,
+  a jumped stop chased out, reconcile), `noren_unit.py` (16, a stand-in Noren server: the wire format, TOTP = RFC 6238's values, QuickAuth,
+  Algo ID, statuses, errors, the Desk through the wire), `live_exec_unit.py` (stored days through hub + engine + Exec + Desk on the simulated
+  exchange: every leg filled, stops at the broker, trail modifies, broker stop fills = the backtest's, flat at the end; "Lens watches" too).
+- **Not proven yet**: a real Shoonya order — orders only from the IP registered with the broker (the server's): Brokers → Connect + Test
+  order there first, then one lot live.
+
+## Before production (2026-12-11, Phase A of the move) — `lens/deploy/MOVE.md` is the owner's step-by-step
+Owner: "a server restart must bring every live quant back … only 1–2 people, no sign-in page … ultra security … research must never affect
+live … Lens its own docker … a smooth go-live". Server facts: Oracle Always Free = 2 OCPU / 12 GB (the owner's), disk grown to 96 GB.
+- **Live restart recovery** (`execute.Exec.recover` / `settle`): a Live deployment rebuilt (restart, pause, a new day's object) reads the
+  broker's order book, takes its own tagged orders (`dep:tno:k:role`), rebuilds each leg (filled entries − exits, the resting stop / target
+  re-attached, interrupted entries cancelled with the filled part kept, an interrupted exit finished); at its first step the engine and the
+  broker are made to agree (a leg the engine closed meanwhile goes out, a held leg without its stop at the broker gets it again, a decided entry
+  with no order = not taken). The broker's stop / target fills are stored as `tick` events and failed trades as `live_failed` (a restart
+  replays both). Test `live_exec_unit.py RESTARTS=auto` (restarts 3 min after each entry and 1 min before each exit).
+- **Research never touches live**: compose — lens-live cpu_shares 4096, oom_score_adj −800, LIVE_MEM 1536m; lens-engine cpu_shares 64,
+  oom_score_adj 900; `runner.research_paused()` — on the server (host() = server; LENS_RESEARCH_WINDOW=off lifts it, =on forces it on a
+  laptop) optimizations start only outside 09:00 – 15:35 IST on weekdays (their message says so); plain backtests still run.
+- **No sign-in page** (LENS_SSO_ONLY=1, written by setup.sh): /api/login and /api/signup answer 404; GET /api/public-config tells the page;
+  Hyperplane `GET /api/admin/lens/open` (admin_user) → Lens `POST /internal/admin/sso` (the shared key; the admin must be in
+  LENS_SSO_USERS "admin:email,…") → a one-time token (32 random bytes, only its sha256 stored in `lens_sso`, 60 s, single use) →
+  `https://<LENS_PUBLIC_URL or LENS_DOMAIN>/api/sso?t=…` sets the session cookie (strict, HttpOnly) and logs the sign-in. Hyperplane Lens admin
+  has **Open Lens ↗** (`#ln-open`). Test `sso_test.py` (13).
+- **Deploy guard**: `lens/deploy/deploy.sh` (Hyperplane's deploy.sh calls it) — builds, restarts every Lens service except lens-live; lens-live
+  only outside 09:00 – 23:59 on weekdays, or `--live` with a typed LIVE in hours. The front door stays Hyperplane's Caddy: live trading never
+  goes through it, and Lens is opened from Hyperplane admin anyway.
+- **Shadow mode** (`brokers/sim.Shadow`, setting `shadow`): a Live deployment whose orders are worked out exactly (the broker's symbols, buffers,
+  levels, trail, exits) and filled on live prices in a private book (desk key `shadow:<dep>`) — nothing sent; may be deployed without a
+  signed-in account. Deploy pop-up `#dp-shadow`, run page chip "Shadow". Test `shadow_unit.py`.
+- **Alerts** (`live/notify.py`): Telegram with Lens's own LENS_TELEGRAM_TOKEN / LENS_TELEGRAM_CHAT — Exec alerts, desk alerts (refused orders),
+  a step that failed, no live price for 2 minutes in the NSE session; the same text once in 10 minutes, ≤ 20 a minute, never blocking.
+- **The move**: `deploy/export-all.ps1` (laptop: the whole database + the market files, checksums) → `deploy/import-all.sh` (server: the same
+  LENS_SECRET needed; restores, every deployment STOPPED, broker sessions dropped, jobs cancelled, market files in, day files queued — indices
+  first). first_unit / qm_rules_unit now switch the old 09:16 rule off by hand (acting on 09:15 is the default).
+- **Server prep before the move** (MOVE.md §0a / §0b): a 4 GB swap FILE on the existing boot disk (`/swapfile`, in `/etc/fstab`,
+  `vm.swappiness=10` in `/etc/sysctl.d/99-swappiness.conf`) — free, no new Oracle resource, stays inside Always Free (owner asked
+  2026-12-11; answer: it is only a file on the 96 GB disk); `timedatectl` synchronized. Undo steps are in MOVE.md.
+- **Restart test bug fixed (2026-12-11):** `Exec.settle` skips legs decided in the same step (`L["eg"] >= D + t + 1`; their order goes out
+  right after) — before, they were marked "not taken" (adjust quant, 8 Dec). `live_exec_unit.py` checks resting stops only when the quant
+  has a leg SL (`has_sl`). All 7 quants × 2 days pass with automatic restarts.

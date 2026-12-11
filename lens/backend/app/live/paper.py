@@ -1,0 +1,860 @@
+"""Lens Live — deployments (Phase 4, 2026-12-11: Paper). A deployment = one quant (its strategy frozen when deployed) on one account — Paper
+for now — with a lot multiplier. Each minute, at :59 (the owner's rule: the running minute's close = the last price now), the engine
+(live/engine.py = the backtest's own code) runs on the stored history + today so far (the hub's decision bars, frozen at each :59) and the
+decisions due now are taken: entries, Exit when, adjustments and targets on the minute's close.
+
+Owner 2026-12-11: "TP, TSL and SL live, tick based". The legs' stop loss, take profit and trailing stop are watched on every tick by the
+Rust watcher inside the hub (live.rs); its events are kept (live_events kind "tick") and replayed into the same engine (Run(live=…)), so the
+state each minute = what really happened, and a restart loses nothing. An exit on a tick is logged the moment it fires."""
+import json
+import time
+import traceback
+from datetime import date, datetime
+
+import numpy as np
+
+from .. import fyers as fy
+from ..engine import market as mkt_mod
+from ..engine.sim import Run
+from ..engine.strategy import normalize
+from . import engine
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_deployments (
+  id bigserial PRIMARY KEY, user_id bigint NOT NULL REFERENCES lens_users(id) ON DELETE CASCADE, quant_id bigint, name text NOT NULL,
+  strategy jsonb NOT NULL, mode text NOT NULL DEFAULT 'paper' CHECK (mode IN ('paper', 'live')), account_id bigint,
+  lot_mult int NOT NULL DEFAULT 1 CHECK (lot_mult BETWEEN 1 AND 100), settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'stopping', 'stopped', 'error')), note text NOT NULL DEFAULT '',
+  hold_day date, hold_minute int,
+  state jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz NOT NULL DEFAULT now(),
+  stopped_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS live_deployments_user ON live_deployments (user_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS live_deployments_one ON live_deployments (quant_id) WHERE status IN ('running', 'paused', 'stopping');
+CREATE TABLE IF NOT EXISTS live_events (
+  id bigserial PRIMARY KEY, dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now(),
+  day date NOT NULL, kind text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'::jsonb);
+CREATE INDEX IF NOT EXISTS live_events_dep ON live_events (dep_id, id DESC);
+"""
+
+# the execution settings (Qubit's "Deploy Strategy in Live" dialog) — Paper fills at the engine's own prices and keeps them for Live
+SETTINGS = {
+    # the defaults (owner 2026-12-11, "keep this as the default"): NRML · entry buffer 1 % · cancel after 120 s · 3 retries every 3 s · exit buffer
+    # 2 % · 5 retries every 3 s · stop-loss limit buffer 0 % · stop and target at the broker · from the traded price · buy legs first · square off
+    # if an entry fails · no day loss limit
+    "product": ("NRML", ("MIS", "NRML")),
+    "entry_buffer_pct": (1.0, (0.0, 10.0)), "entry_cancel_s": (120, (5, 600)), "entry_retries": (3, (0, 10)), "entry_every_s": (3, (1, 60)),
+    "exit_buffer_pct": (2.0, (0.0, 10.0)), "exit_retries": (5, (0, 20)), "exit_every_s": (3, (1, 60)),
+    "sll_buffer_pct": (0.0, (0.0, 10.0)),
+    "sl_at_broker": (True, None), "sltp_basis": ("traded", ("signal", "traded")),
+    "margin_seq": (True, None), "squareoff_on_fail": (True, None),
+    "day_max_loss": (None, (0.0, 1e9)),
+    "shadow": (False, None),                                       # Live: work out every order, send nothing (testing on a production account)
+}
+
+
+class Bad(ValueError):
+    pass
+
+
+# Shared work (owner 2026-12-11: "the Always-Free server must carry even 1000 strategies"): the stored history once per (index, warm-up, last
+# stored day); today's market once per minute; each indicator once per minute for every deployment of that market (the same spec = the same
+# numbers); a whole run once per minute for deployments of the same strategy, lots and tick events (copies on several accounts).
+HIST = {}
+MINUTE = {}                                                       # market → {"t": its session minute, "mk": …, "ind": …, "run": …}
+
+
+class _IndCache(dict):
+    """Run(cache=…)'s interface: `key in c`, c[key], c.put(key, value)"""
+    def put(self, k, v):
+        self[k] = v
+
+
+def hist(key, build):
+    """a stored history Market, shared; key = (script, …, last stored day) — a newer stored day drops that script's older ones"""
+    if key not in HIST:
+        for k in [k for k in HIST if k[0] == key[0] and k[-1] != key[-1]]:
+            HIST.pop(k)
+        HIST[key] = build()
+    return HIST[key]
+
+
+def trim():
+    """the memory freed this minute goes back to the computer: the runs' reference cycles collected now (they waited for Python's rare full
+    collection), then glibc's freed pages returned (+3 – 6 MB a minute per deployment otherwise)"""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def new_minute(mkt, t):
+    """this market's shared work for its minute t (a new minute drops the last one's)"""
+    b = MINUTE.get(mkt)
+    if b is None or b["t"] != t:
+        b = MINUTE[mkt] = {"t": t, "mk": {}, "ind": {}, "run": {}}
+    return b
+
+
+def clean_settings(d, positional=False):
+    """the dialog's settings → every key, each within its range (plain words otherwise)"""
+    d = d or {}
+    out = {}
+    for k, (dflt, rule) in SETTINGS.items():
+        v = d.get(k, dflt)
+        if k == "product" and positional:
+            dflt = "NRML"
+            v = d.get(k, dflt)
+        if v is None:
+            if dflt is not None:
+                raise Bad(f"{k} is needed")
+            out[k] = None
+            continue
+        if rule is None:
+            if not isinstance(v, bool):
+                raise Bad(f"{k} must be yes or no")
+        elif isinstance(rule[0], str):
+            if v not in rule:
+                raise Bad(f"{k} must be one of {', '.join(rule)}")
+        else:
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise Bad(f"{k} must be a number")
+            if not rule[0] <= v <= rule[1]:
+                raise Bad(f"{k} must be between {rule[0]:g} and {rule[1]:g}")
+            v = int(v) if isinstance(dflt, int) else float(v)
+        out[k] = v
+    if positional and out["product"] == "MIS":
+        raise Bad("A positional quant holds overnight: choose NRML")
+    return out
+
+
+def paper_ready(s):
+    """why a quant can't run in Paper yet (None = it can)"""
+    return None
+
+
+def ekey(e):
+    """an event's identity — without the quantity (a lot change re-works the day, the decisions stay the same ones) and without the price: an
+    order made by the clock fills at the next minute's open, known only a minute after the decision (11 Dec 2026, "BN 3N - 1 live": the 15:14
+    exit was logged at the 15:13 close, then again at the 15:14 open) — a later price for the same decision is a correction, not a new one"""
+    e = tuple(e)
+    return e[:6] if e[0] == "in" else e[:4] + e[5:]
+
+
+def eprice(e):
+    return float(e[7]) if e[0] == "in" else float(e[4])
+
+
+
+def _lot(c, idx):
+    r = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()
+    return int(r["lot"]) if r else 1
+
+
+class Feed:
+    """one index's instruments in today's live universe: its price line, near future, option chains (strike places) and monthly expiries"""
+
+    def __init__(self, hub, c, u):
+        self.spot_i = next((x["i"] for x in hub.inst if x["kind"] in ("INDEX", "STOCK") and x["under"] == u), None)
+        if self.spot_i is None:                                  # a commodity: its price line is the near future
+            self.spot_i = next((x["i"] for x in hub.inst if x["kind"] == "MCX" and x["under"] == u), None)
+        futs = sorted((x for x in hub.inst if x["kind"] in ("FUT", "SFUT", "MCX") and x["under"] == u), key=lambda x: (x.get("expiry") or "", x["i"]))
+        self.fut_i = futs[0]["i"] if futs else None
+        self.fut_exp = futs[0].get("expiry") if futs else None
+        self.fut2_i = futs[1]["i"] if len(futs) > 1 else None   # next month's future (when streamed)
+        self.fut2_exp = futs[1].get("expiry") if len(futs) > 1 else None
+        opts = {}
+        for x in hub.inst:
+            if x["kind"] in ("OPT", "SOPT", "MOPT") and x["under"] == u:
+                opts.setdefault(x["expiry"], []).append(x)
+        self.chains = {}
+        for e, xs in opts.items():
+            strikes = sorted({float(x["strike"]) for x in xs})
+            pos = {k: j for j, k in enumerate(strikes)}
+            self.chains[e] = (strikes, [(pos[float(x["strike"])], 0 if x["cp"] == "CE" else 1, x["i"]) for x in xs])
+        mon = {r["expiry"].isoformat() for r in c.execute("SELECT DISTINCT expiry FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) "
+                                                           "AND underlying = %s AND kind = 'FUT'", (u,)).fetchall()}
+        self.monthly = {e: (e in mon or hub.mkt.get(xs[0]["i"]) == "MCX") for e, xs in opts.items()}
+        self.inst_of = {(x["expiry"], float(x["strike"]), x["cp"]): x["i"] for x in hub.inst
+                        if x["kind"] in ("OPT", "SOPT", "MOPT") and x["under"] == u}
+        self.mkt = hub.mkt.get(self.spot_i, "NSE") if self.spot_i is not None else "NSE"
+
+
+def today_market(h, f, hub, today, t, lots):
+    """a stored history Market h + today up to minute t from the hub (feed f) → one Market, today its last day and the only one traded"""
+    m = mkt_mod.Market.__new__(mkt_mod.Market)
+    m.__dict__.update(h.__dict__)
+    N = h.N
+    sp = hub.today([f.spot_i], t)[0] if f.spot_i is not None else np.full((N, 6), np.nan, np.float32)
+    fu = hub.today([f.fut_i], t)[0] if f.fut_i is not None else np.full((N, 6), np.nan, np.float32)
+    m.days = list(h.days) + [today]
+    m.spot = np.concatenate([h.spot, sp[None, :N, :5]], axis=0)
+    f2 = np.full((2, 1, N, 6), np.nan, np.float32)
+    f2[0, 0] = fu[:N]
+    if getattr(f, "fut2_i", None) is not None:                     # next month's future (blocks: the nearest two, nearest first)
+        f2[1, 0] = hub.today([f.fut2_i], t)[0][:N]
+    m.fut = np.concatenate([h.fut, f2], axis=1)
+    D = len(m.days) - 1
+    meta = {"opt": {}, "fut": [x for x in (f.fut_exp, getattr(f, "fut2_exp", None)) if x]}
+    # yesterday's chains and last prices are read through the shared history (not again every minute); today's chains are this minute's own
+    m._kept, m._prev, m._chains, m._others = dict(h._kept), h._prev, h._chains, {}
+    for e, (strikes, cells) in f.chains.items():
+        a = hub.today([i for _, _, i in cells], t)
+        ch = np.full((len(strikes), 2, N, 6), np.nan, np.float32)
+        for k, (j, cp, _) in enumerate(cells):
+            ch[j, cp] = a[k][:N]
+        meta["opt"][e] = {"strikes": strikes, "monthly": bool(f.monthly.get(e)), "shape": [len(strikes), 2, N, 6]}
+        m._kept[(D, e)] = (np.array(strikes, dtype=np.float64), ch)
+    meta["_exps"] = sorted(meta["opt"])
+    m.meta = list(h.meta) + [meta]
+    m.first = D
+    m.wanted = today
+    m.lots = lots
+    return m
+
+
+def pair_scripts(s):
+    """the other scripts a pair quant reads or trades"""
+    out = {i.get("script") for i in s["indicators"]}
+    for cs in s["cases"]:
+        out |= {L.get("script") for L in cs["legs"]}
+        out |= {x["leg"].get("script") for a in cs.get("adjustments") or [] for x in a["actions"] if x["do"] == "open"}
+    return sorted(x for x in out if x and x != s["index"])
+
+
+class Deployment:
+    """one running deployment for today: the stored history once, today's bars from the hub each minute"""
+
+    def __init__(self, row, hub, c, today=None):
+        self.id, self.row, self.hub = row["id"], row, hub
+        self.today = today or datetime.now(fy.IST).date()
+        st = row["strategy"]
+        self.s = normalize({**st, "from": self.today.isoformat(), "to": self.today.isoformat()})
+        self.idx = self.s["index"]
+        self.lot = _lot(c, self.idx) * int(row["lot_mult"])
+        self.why = paper_ready(self.s)
+        self.hist = self._history()
+        self.built, self.gap = time.time(), None
+        # every trading day before today must be stored (yesterday's candle feeds CPR, "yesterday" and every indicator's history): a day the daily
+        # candles know of but the blocks do not → no trading until it is stored (re-checked every 5 minutes)
+        miss = [r["d"] for r in c.execute("SELECT d FROM fyers_spot_daily WHERE idx = %s AND d > %s AND d < %s ORDER BY d",
+                                          (self.idx, self.last_stored, self.today)).fetchall()]
+        if miss and not self.why:
+            self.gap = miss
+            self.why = (f"{', '.join(f'{d:%d %b}' for d in miss)} is not stored yet — Lens is loading it from Fyers by itself (a few minutes); "
+                        f"trading starts as soon as it is stored (the indicators need every day before today)")
+        self.lots = None
+        self.seen = {}                                            # a decision's identity → the price it was logged at
+        # today's instruments of this index in the live universe (and of a pair's other scripts)
+        f = Feed(hub, c, self.idx)
+        self.spot_i, self.fut_i, self.fut_exp, self.chains, self.monthly, self.inst_of, self.mkt = (
+            f.spot_i, f.fut_i, f.fut_exp, f.chains, f.monthly, f.inst_of, f.mkt)
+        self.fut2_i, self.fut2_exp = f.fut2_i, f.fut2_exp
+        self.others = {}
+        for sc in pair_scripts(self.s):
+            fo = Feed(hub, c, sc)
+            if fo.spot_i is None and fo.fut_i is None and not self.why:
+                self.why = f"{sc} is not in today's live prices — a pair quant needs both scripts streaming"
+            self.others[sc] = fo
+            if not self.why:
+                ms = [r["d"] for r in c.execute("SELECT d FROM fyers_spot_daily WHERE idx = %s AND d > (SELECT max(d) FROM fyers_spot_daily WHERE "
+                                                "idx = %s AND d <= %s) AND d < %s", (sc, sc, self.last_stored, self.today)).fetchall()]
+                if self._stored_to(sc) < self.last_stored or ms:
+                    self.why = f"{sc} (the pair's other script) is not stored up to {self.last_stored:%d %b} yet — Lens admin → Data console → Up to date"
+        self.open_min = 555 if self.mkt == "NSE" else 540
+        self.slip = self.s["options"].get("slippage_pct", 0) / 100
+        self.ticks = {}                                           # (trade no, leg place) → [(minute, kind, price, sl, best, trails)]
+        self.armed = {}                                           # (trade no, leg place) → what the watcher holds for it
+        self.unwatched = []                                       # open legs whose contract is not streamed (their stops cannot be watched)
+        self.day_stop = None                                      # the day's max loss reached: no new trades today
+        # a positional trade held overnight: the state it ended yesterday with (kept as "carry_in" all day, so a restart starts from it again)
+        st0 = row.get("state") or {}
+        self.carry_in = (st0.get("carry_in") if st0.get("day") == self.today.isoformat() else st0.get("carry")) if self.s["options"].get("positional") else None
+
+    def _history(self):
+        """the stored Market up to the last stored day before today (warm-up + 40 days of history, as engine.day_market)"""
+        from ..blocks import trading_days
+        ds = [d if isinstance(d, date) else date.fromisoformat(str(d)) for d in trading_days(self.idx)]
+        ds = [d for d in ds if d < self.today]
+        if not ds:
+            raise mkt_mod.NoData(f"No stored {self.idx} data before today")
+        self.last_stored = ds[-1]
+        key = (self.idx, self.s["warmup"]["days"], ds[-1])
+        self.hkey = key
+        return hist(key, lambda: mkt_mod.Market(self.idx, ds[-1], ds[-1], warm=self.s["warmup"]["days"], history=engine.HISTORY))
+
+    def market(self, t):
+        """the stored history + today up to minute t (from the hub) as one Market — today is its last day and the only one traded (shared
+        by every deployment of the same history in this minute)"""
+        b = new_minute(self.mkt, t)
+        m = b["mk"].get(self.hkey)
+        if m is None:
+            m = b["mk"][self.hkey] = self._market(t)
+        return m
+
+    @staticmethod
+    def _stored_to(idx):
+        from ..blocks import trading_days
+        ds = [d if isinstance(d, date) else date.fromisoformat(str(d)) for d in trading_days(idx)]
+        return max(ds) if ds else date.min
+
+    def _market(self, t):
+        m = today_market(self.hist, self, self.hub, self.today, t, self.lots)
+        for sc, f in self.others.items():                         # a pair: the other script's history + today, on this run's days
+            key = (sc, "pair", self.hist.days[0], self.last_stored)
+            om = today_market(hist(key, lambda: mkt_mod.Market(sc, self.hist.days[0], self.last_stored)), f, self.hub, self.today, t, self.lots)
+            pos = {d: j for j, d in enumerate(om.days)}
+            m._others[sc] = (om, np.array([pos.get(d, -1) for d in m.days]))
+        return m
+
+    def price(self, mk, ref, t):
+        """a contract's last price at minute t of today (None before its first trade)"""
+        D = len(mk.days) - 1
+        try:
+            if ref[0] == "opt":
+                strikes, ch = mk._kept[(D, ref[1])]
+                j = int(np.searchsorted(strikes, float(ref[2])))
+                col = ch[j, 0 if ref[3] == "CE" else 1, :t + 1, 3]
+            elif ref[0] == "fut":
+                col = mk.fut[int(ref[1]), D, :t + 1, 3]
+            else:
+                return None
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        ok = col[~np.isnan(col)]
+        return float(ok[-1]) if len(ok) else None
+
+    # ── the stop watcher's events ──
+    def load_ticks(self, rows):
+        """today's stored tick events (live_events kind "tick") → the replay's input"""
+        for r in rows:
+            d = r["detail"]
+            self.ticks.setdefault((int(d["tno"]), int(d["k"])), []).append(
+                (int(d["u"]), int(d["kind"]), float(d["price"]), float("nan") if d.get("sl") is None else float(d["sl"]), float(d["best"]),
+                 int(d["trails"])))
+
+    def absorb(self, evs):
+        """the watcher's events → kept for the replay; → the rows to store (each tick event, and at once the exit it makes)"""
+        out = []
+        for r in evs:
+            tno, k = divmod(int(r[1]), 1000)
+            a = self.armed.get((tno, k))
+            if a is None:
+                continue
+            kind, px, sl, best, trails = int(r[2]), float(r[4]), float(r[5]), float(r[6]), int(r[7])
+            u = max(int(r[8]) % 1440 - self.open_min, a["em"])
+            self.ticks.setdefault((tno, k), []).append((u, kind, px, sl, best, trails))
+            det = {"tno": tno, "k": k, "u": u, "kind": kind, "price": px, "sl": None if sl != sl else sl, "best": best, "trails": trails,
+                   "ts": int(r[3])}
+            out.append(("tick", det))
+            if kind in (2, 4):
+                a["live"] = False
+                why = ("trailing stop loss" if trails else "stop loss") if kind == 2 else "take profit"
+                e = ("out", tno, k, u, round(px * (1 - a["dir"] * self.slip), 4), why)
+                self.seen[ekey(e)] = eprice(e)
+                out.append(("paper_out", {"e": list(e), "tick": True}))
+        return out
+
+    def leg_inst(self, ref, script=None):
+        if not ref:
+            return None
+        f = self.others.get(script) if script and script != self.idx else self
+        if f is None:
+            return None
+        if ref[0] == "opt":
+            return f.inst_of.get((str(ref[1])[:10], float(ref[2]), ref[3]))
+        if ref[0] == "fut":                                       # by its expiry (a held contract's place moves when the nearer one expires)
+            e = str(ref[2])[:10]
+            return f.fut_i if e == f.fut_exp else getattr(f, "fut2_i", None) if e == getattr(f, "fut2_exp", None) else None
+        return None
+
+    def arm(self, run, t, hold, now_state):
+        """the legs open after minute t (entered by t + 1, not closed by then) → the watcher (only those with a stop, target or trail)"""
+        D, N = len(run.mk.days) - 1, run.N
+        rows, armed, unw = [], {}, []
+        for tno, tr in run._trs.items():
+            for k, L in enumerate(tr["legs"]):
+                em = L["eg"] - D * N                              # its entry minute today (negative: carried overnight)
+                closed = L["xg"] is not None and L["xg"] <= D * N + t + 1
+                if L["eg"] > D * N + t + 1 or closed or (hold is not None and em > hold + 1):
+                    continue
+                tg = L.get("trail") or {}
+                if L["sl"] is None and L["tp"] is None and not tg:
+                    continue
+                i = self.leg_inst(L.get("ref"), L.get("script"))
+                if i is None:
+                    unw.append(L.get("desc"))
+                    continue
+                key = tno * 1000 + k
+                ex = getattr(self, "exec", None)
+                real = ex.real.get((tno, k)) if ex else None
+                if ex and not real:                               # Live: a leg that did not fill is not watched (nothing is held)
+                    continue
+                best = L["best"]
+                st = now_state.get(key)
+                if st is not None and st[1] == st[1]:
+                    best = max(best, float(st[1]))
+                tmin = max([self.open_min + e[0] + self.today_min0 for e in self.ticks.get((tno, k), ()) if e[1] == 1] or [-1])
+                book = tg.get("book") or {}
+                nan = float("nan")
+                ent, slv, tpv, sl0v = L["entry"], L["sl"], L["tp"], L["sl0"]
+                if real and real.get("avg") and ex.s.get("sltp_basis", "traded") == "traded":
+                    ent = real["avg"]                             # Live: the stop / target / trail from the traded price (as the broker's orders)
+                    s0, tpv = ex.levels(L, ent)
+                    slv = L["sl"] if any(e[1] == 1 for e in self.ticks.get((tno, k), ())) else s0     # (a trailed stop is already the traded one)
+                    sl0v = None if sl0v is None else sl0v + (ent - L["entry"])
+                row = [key, i, L["dir"], ent, nan if slv is None else slv, nan if tpv is None else tpv,
+                       tg.get("x", nan) if tg else nan, tg.get("y", nan) if tg else nan, book.get("p1", nan), book.get("p2", nan),
+                       nan if sl0v is None else sl0v, best, L["trails"], L.get("tick", 0.05), tmin]
+                rows.append(row)
+                armed[(tno, k)] = {"em": em, "dir": L["dir"], "live": True, "desc": L.get("desc"), "sl": L["sl"], "tp": L["tp"], "row": row}
+        self.armed = armed
+        self.unwatched = unw
+        self.hub.watch_put(self.id, rows)
+        return len(rows)
+
+    def disarm(self):
+        self.hub.watch_put(self.id, [])
+        self.armed = {}
+
+    @property
+    def today_min0(self):
+        """the IST minute number of today's 00:00"""
+        return int(datetime(self.today.year, self.today.month, self.today.day, tzinfo=fy.IST).timestamp() + 19800) // 60
+
+    def fresh(self, t):
+        """are today's prices live? (the index / its price line had a tick in the last 2 minutes)"""
+        if self.spot_i is None:
+            return True
+        with self.hub.lock:
+            last = self.hub.bars.last(2)[self.spot_i]
+        return last[2] > 0 and time.time() - last[2] / 1000 < 120
+
+    def step(self, t, hold=None, stop=False):
+        """minute t of today (its close known now): the watcher's events so far, the engine on the day, the decisions due at t + 1, the
+        checklist with each side's value, the legs armed again. hold = paused at that minute: trades entered after it are not taken (an open
+        one is still managed); stop = square off what is open"""
+        now_state, evs = self.hub.watch_take(self.id)
+        rows = self.absorb(evs)
+        if self.why:
+            return {"error": self.why, "rows": rows}
+        if not stop and not self.fresh(t):
+            self.arm_again_only(now_state)
+            return {"error": "No live prices for 2 minutes — waiting for the feeds (no decision is taken on old prices)", "rows": rows,
+                    "stale": True}
+        if self.day_stop is not None and hold is None:
+            hold = self.day_stop
+        b = new_minute(self.mkt, t)
+        mk = self.market(t)
+        live = {key: list(v) for key, v in self.ticks.items()}
+        if getattr(self, "skey", None) is None:
+            self.skey = json.dumps([{k: v for k, v in self.s.items() if k != "name"}, self.lot, self.hkey], sort_keys=True, default=str)
+        rkey = self.skey + (repr(sorted(live.items())) if live else "") + (json.dumps(self.carry_in, sort_keys=True) if self.carry_in else "")
+        got = b["run"].get(rkey)
+        if got is None:
+            try:
+                cache = b["ind"].setdefault(self.hkey, _IndCache())
+                run = Run(self.s, mk, self.lot, cache=cache, live=live)
+                run._tc = None                                    # (the cache was for the indicators only: the trades keep their curves)
+                trades = run.run(held0=self.carry_in)
+            finally:
+                from ..engine import indicators
+                if hasattr(indicators, "clear_reuse"):            # its reuse keeps candles per source array — a new array every minute here
+                    indicators.clear_reuse()
+            got = b["run"][rkey] = [run, trades, None]
+        run, trades = got[0], got[1]
+        self.last_run, self.last_t = run, t                       # (Live: the legs' own numbers for the orders)
+        if hold is not None:
+            trades = [tr for tr in trades if tr.get("em", 0) <= hold + 1]
+        due = engine.events(trades, upto=t + 1)
+        if self.carry_in:                                         # a carried trade's legs were entered (and logged) on an earlier day
+            car, d0 = run._trs.get(0, {}).get("legs") or [], (len(mk.days) - 1) * mk.N
+            due = [e for e in due if not (e[1] == 0 and e[2] < len(car) and car[e[2]].get("carried") and (
+                e[0] == "in" or (car[e[2]].get("xg") is not None and car[e[2]]["xg"] < d0)))]
+        new = [e for e in due if ekey(e) not in self.seen]
+        fix = [e for e in due if ekey(e) in self.seen and abs(self.seen[ekey(e)] - eprice(e)) > 1e-9]
+        D, N = len(mk.days) - 1, mk.N
+        u = D * N + t
+        check = got[2] if got[2] is not None else self.checklist(run, u)
+        got[2] = check
+        self._post = None
+        st = self._finish(t, hold, stop, mk, run, trades, new, check, rows, now_state)
+        for e in fix:
+            self.seen[ekey(e)] = eprice(e)
+        st["fix"] = [list(e) for e in fix]
+        if self.s["options"].get("positional"):
+            st["carry"], st["carry_in"] = (None if stop else run.carry_out()), self.carry_in     # (stopped: what was held is squared off)
+        return st
+
+    def checklist(self, run, u):
+        check = []
+        for ci, cs in enumerate(self.s["cases"]):
+            for side in ("entry", "exit"):
+                c = cs.get(side)
+                if not c:
+                    continue
+                vals, nums = [], []
+                for term in c["terms"]:
+                    try:
+                        vals.append(bool(run.term(term)[u]))
+                    except Exception:                            # noqa: BLE001 — a leg-reading term: only inside a trade
+                        vals.append(None)
+                    nums.append([_num(run, term.get("left"), u), _num(run, term.get("right"), u)])
+                whole = run.entry[ci][u] if side == "entry" else (run.exit[ci][u] if run.exit[ci] is not None else None)
+                check.append({"case": ci, "side": side, "terms": vals, "values": nums, "joins": c.get("joins") or [],
+                              "all": None if whole is None else bool(whole)})
+        return check
+
+    def _finish(self, t, hold, stop, mk, run, trades, new, check, rows, now_state):
+        op = self.open_min
+        now = f"{(t + op) // 60:02d}:{(t + op) % 60:02d}"
+        with self.hub.lock:
+            last = self.hub.bars.last(2)
+        shown, realized, mtm = [], 0.0, 0.0
+        for tr in trades:
+            if tr.get("em", 0) > t + 1:
+                continue
+            legs = []
+            for k, L in enumerate(tr["legs"]):
+                if L.get("em", tr.get("em", 0)) > t + 1:
+                    continue
+                if L.get("closed_before"):
+                    continue
+                done = L.get("xm") is not None and L["xm"] <= t + 1 and L.get("exit") == L.get("exit")
+                x = {"leg": k, "instrument": L.get("instrument"), "action": L.get("action"), "qty": L.get("qty"), "entry": L.get("entry"),
+                     "entry_time": L.get("entry_time") or ("earlier day" if L.get("carried") else None), "exit": L.get("exit") if done else None, "exit_time": L.get("exit_time") if done else None,
+                     "reason": L.get("reason") if done else None, "pnl": L.get("pnl") if done else None, "ltp": None, "mtm": None}
+                if done:
+                    realized += float(L.get("pnl") or 0.0)
+                else:
+                    sign = 1.0 if L.get("action") == "buy" else -1.0
+                    i = self.leg_inst(L.get("ref"), L.get("script"))
+                    p = float(last[i][0]) if i is not None and last[i][0] == last[i][0] else self.price(mk, L.get("ref") or [], t)
+                    x["ltp"] = p
+                    lv = run._trs[tr["no"]]["legs"][k] if tr["no"] in run._trs and k < len(run._trs[tr["no"]]["legs"]) else None
+                    if lv is not None:
+                        x.update(sl=lv["sl"], tp=lv["tp"], trails=lv["trails"])
+                    if p is not None:
+                        x["mtm"] = round((p - float(L["entry"])) * float(L.get("qty") or 0) * sign, 2)
+                        if stop:                                 # Stop: square off at the last price now
+                            x.update(exit=p, exit_time=now, reason="stopped by you", pnl=x["mtm"], ltp=None)
+                            new.append(("out", tr["no"], k, t + 1, round(p, 4), "stopped by you"))
+                            realized += x["mtm"]
+                            x["mtm"] = None
+                        else:
+                            mtm += x["mtm"]
+                legs.append(x)
+            closed = all(x["exit"] is not None for x in legs)
+            shown.append({"no": tr["no"], "case": tr.get("case"), "entry_time": tr.get("entry_time"),
+                          "exit_time": (tr.get("exit_time") if not stop else now) if closed else None,
+                          "pnl": round(sum(float(x["pnl"] or 0) for x in legs), 2) if closed else None, "open": not closed, "legs": legs})
+        # the day's max loss (the deployment's setting): square off now, no new trades today
+        ml = (self.row.get("settings") or {}).get("day_max_loss")
+        if not stop and ml and realized + mtm <= -float(ml) and any(x["open"] for x in shown):
+            self.day_stop = t
+            return {**self.step(t, hold=t, stop=True), "day_stop": f"The day's max loss (₹{float(ml):,.0f}) was reached — squared off, no new trades today"}
+        if stop:
+            self.disarm()
+        else:
+            self.arm(run, t, hold, now_state)
+        self.seen.update((ekey(e), eprice(e)) for e in new)
+        feeds = {v: (self.hub.health.get(v) or {}).get("status") for v in ("fyers", "dhan")}
+        sp = None
+        if self.spot_i is not None and last[self.spot_i][0] == last[self.spot_i][0]:
+            sp = round(float(last[self.spot_i][0]), 2)
+        fu = round(float(last[self.fut_i][0]), 2) if self.fut_i is not None and last[self.fut_i][0] == last[self.fut_i][0] else None
+        return {"minute": t, "time": now, "stored_to": self.last_stored.isoformat(), "held": hold is not None,
+                "new": [list(e) for e in new], "trades": shown, "checklist": check, "realized": round(realized, 2), "mtm": round(mtm, 2),
+                "pnl": round(realized + mtm, 2), "open": sum(1 for x in shown if x["open"]), "count": len(shown), "rows": rows,
+                "prices": {"spot": sp, "fut": fu, "primary": self.hub.primary, "feeds": feeds},
+                "watched": len(self.armed), "unwatched": self.unwatched, "alerts": getattr(self, "alerts", []),
+                **({"day_stop": "No new trades today (the day's max loss was reached, or a live entry failed)"} if self.day_stop is not None else {})}
+
+    def arm_again_only(self, now_state):
+        """no step this minute (stale prices): the legs the watcher held stay watched as they were"""
+        rows = []
+        for (tno, k), a in self.armed.items():
+            if not a.get("live", True):
+                continue
+            rows.append(a.get("row"))
+        rows = [r for r in rows if r]
+        if rows:
+            self.hub.watch_put(self.id, rows)
+
+
+def _num(run, o, u):
+    """an operand's value at minute u (None for a leg's number or when there is none) — the live board shows it beside the tick / cross"""
+    if not o or "leg" in o:
+        return None
+    try:
+        v = float(run.operand(o)[u])
+    except Exception:                                            # noqa: BLE001
+        return None
+    return None if v != v else round(v, 4)
+
+
+def session_minute(mkt, now=None):
+    n = now or datetime.now(fy.IST)
+    return n.hour * 60 + n.minute - (555 if mkt == "NSE" else 540)
+
+
+def save(c, k, day, st, stopping=False):
+    """one step's result → the deployment's state, its new decisions and the watcher's events → the log; Stop → stopped"""
+    keep = {x: v for x, v in st.items() if x not in ("rows", "fix")}
+    at = datetime.now(fy.IST).isoformat(timespec="seconds")
+    if "checklist" not in keep:
+        # a minute that could not step (no live prices, a day not stored …): today's trades, positions and checklist stay on the run page with
+        # the reason beside them — never wiped (a feed dropping mid-day must not hide what is open)
+        c.execute("UPDATE live_deployments SET state = CASE WHEN state->>'day' = %s THEN state || %s::jsonb ELSE %s::jsonb END WHERE id = %s",
+                  (day.isoformat(), json.dumps({**keep, "at": at}, default=str), json.dumps({**keep, "day": day.isoformat(), "at": at}, default=str), k))
+    else:
+        c.execute("UPDATE live_deployments SET state = %s::jsonb WHERE id = %s",
+                  (json.dumps({**keep, "day": day.isoformat(), "at": at, "error": keep.get("error")}, default=str), k))
+    save_rows(c, k, day, st.get("rows") or [])
+    for e in st.get("new") or []:
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, %s::jsonb)",
+                  (k, day, "paper_" + e[0], json.dumps({"e": e}, default=str)))
+    for e in st.get("fix") or []:                                 # the fill price known a minute later (an order made by the clock)
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'paper_fix', %s::jsonb)", (k, day, json.dumps({"e": e}, default=str)))
+    if stopping:
+        c.execute("UPDATE live_deployments SET status = 'stopped', stopped_at = now(), updated_at = now() WHERE id = %s", (k,))
+
+
+def save_rows(c, k, day, rows):
+    for kind, det in rows:
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, %s::jsonb)", (k, day, kind, json.dumps(det, default=str)))
+
+
+async def run(hub, stop, pool):
+    """lens-live's loop for the deployments: each minute at :59 the decision bars are frozen and every running (or paused / stopping) Paper
+    deployment of a market in session takes a step; between steps the stop watcher's events are logged as they come (every 250 ms)"""
+    import asyncio
+    from ..engine.runner import lot_sizes
+    from . import hours
+    deps, failed = {}, {}
+
+    async def watch():
+        """the watcher's exits → the log at once (and kept for the next step's replay)"""
+        while not stop.is_set():
+            await asyncio.sleep(0.25)
+            try:
+                hub.flush()
+                todo = []
+                for k, d in list(deps.items()):
+                    evs = hub.wq.pop(k, None)
+                    if evs:
+                        rows = d.absorb(evs)
+                        if rows:
+                            todo.append((k, d.today, rows))
+                            if getattr(d, "exec", None) is not None:
+                                asyncio.create_task(guard(d.exec.on_ticks(rows)))
+                if todo:
+                    def store():
+                        with pool.connection() as c:
+                            for k, day, rows in todo:
+                                save_rows(c, k, day, rows)
+                    await asyncio.to_thread(store)
+            except Exception:                                    # noqa: BLE001
+                traceback.print_exc()
+
+    async def minutes():
+        while not stop.is_set():
+            await asyncio.sleep(max(0.05, 59.0 - (time.time() % 60)))
+            try:
+                await one_minute()
+            except Exception:                                    # noqa: BLE001
+                traceback.print_exc()
+            await asyncio.sleep(1.2)
+
+    async def one_minute():
+        today = datetime.now(fy.IST).date()
+        hub.flush()
+        hub.snap59(time.time())                                   # the :59 freeze — every deployment decides on the same bars
+        with pool.connection() as c:
+            rows = c.execute("SELECT * FROM live_deployments WHERE status IN ('running', 'paused', 'stopping') AND mode IN ('paper', 'live')").fetchall()
+        want = {r["id"]: r for r in rows}
+        handed = {}
+        for k in list(deps):
+            if (k not in want or deps[k].row["updated_at"] != want[k]["updated_at"] or deps[k].today != today
+                    or (deps[k].gap and time.time() - deps[k].built > 300)):
+                d = deps.pop(k)
+                rows_ = d.absorb(hub.wq.pop(k, None) or [])       # its events not taken yet are logged by it (it knows the legs)
+                if rows_:
+                    with pool.connection() as c:
+                        save_rows(c, k, d.today, rows_)
+                if k not in want or want[k]["status"] not in ("running", "paused", "stopping"):
+                    d.disarm()
+                elif d.today == today:
+                    handed[k] = d.armed                           # rebuilt in the day (a pause …): the new one knows the watched legs
+        for k, r in want.items():
+            if k not in deps and failed.get(k, 0) < time.time() - 300:
+                try:
+                    with pool.connection() as c:
+                        d = await asyncio.to_thread(Deployment, r, hub, c)
+                        d.lots = lot_sizes(c)
+                        ev = c.execute("SELECT kind, detail FROM live_events WHERE dep_id = %s AND day = %s AND (kind LIKE 'paper_%%' OR kind = 'tick') "
+                                       "ORDER BY id", (k, today)).fetchall()
+                        d.seen = {ekey(x["detail"]["e"]): eprice(x["detail"]["e"]) for x in ev if x["kind"] in ("paper_in", "paper_out", "paper_fix")}
+                        d.load_ticks([x for x in ev if x["kind"] == "tick"])
+                    d.armed = handed.get(k, d.armed)
+                    if r["mode"] == "live" and not d.why:          # Live: the account's desk and this deployment's orders
+                        d.exec = await live_exec(d, r)
+                        with pool.connection() as c:
+                            lost = [x["detail"] for x in c.execute(
+                                "SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'live_failed'", (k, today)).fetchall()]
+                        await d.exec.recover([int(x["tno"]) for x in lost])   # what it holds at the broker (after a restart, or a rebuild)
+                        if lost and d.day_stop is None:           # a trade not taken earlier today: still no new trades today
+                            d.day_stop = min(int(x.get("t") or 0) for x in lost)
+                    deps[k] = d
+                    failed.pop(k, None)
+                    with pool.connection() as c:                # shown on the run page at once (not only from 09:15): why it cannot trade, or nothing
+                        c.execute("UPDATE live_deployments SET state = (state - 'error') || %s::jsonb WHERE id = %s",
+                                  (json.dumps({"error": d.why, "day": today.isoformat()} if d.why else {}), k))
+                except Exception as e:                           # noqa: BLE001
+                    failed[k] = time.time()
+                    with pool.connection() as c:
+                        c.execute("UPDATE live_deployments SET state = state || %s::jsonb WHERE id = %s",
+                                  (json.dumps({"error": f"{type(e).__name__}: {e}"[:300], "day": today.isoformat()}), k))
+        for k, d in list(deps.items()):
+            r = want[k]
+            t = session_minute(d.mkt)
+            N = 375 if d.mkt == "NSE" else 895
+            stopping = r["status"] == "stopping"
+            if not hours.in_session(d.mkt) or not 0 <= t < N:
+                held = bool((r.get("state") or {}).get("carry")) and d.s["options"].get("positional")
+                if stopping and not held:                        # outside the session nothing is open (intraday): stopped at once; a
+                    # positional trade held overnight is squared off at the next session's first step instead
+                    d.disarm()
+                    with pool.connection() as c:
+                        c.execute("UPDATE live_deployments SET status = 'stopped', stopped_at = now(), updated_at = now() WHERE id = %s", (k,))
+                continue
+            hold = r["hold_minute"] if r["hold_day"] == today else (-1 if r["status"] == "paused" else None)
+            try:
+                st = await asyncio.to_thread(d.step, t, hold, stopping)
+            except Exception as e:                               # noqa: BLE001
+                traceback.print_exc()
+                st = {"error": f"{type(e).__name__}: {e}"[:300]}
+                from . import notify
+                notify.send(f"{r['name']} #{k} could not take its step: {st['error']}", key=f"step:{k}")
+            with pool.connection() as c:
+                save(c, k, today, st, stopping and not st.get("stale"))
+            ex = getattr(d, "exec", None)
+            if ex is not None and not st.get("error"):
+                asyncio.create_task(guard(ex.on_step(st)))          # the orders run beside the next steps (an entry may wait 2 minutes)
+        if deps:
+            for b in MINUTE.values():                             # the minute's shared work is done: let it go, and give the memory back
+                b.update(mk={}, ind={}, run={})
+            await asyncio.to_thread(trim)
+
+    desks = {}
+
+    async def guard(coro):
+        try:
+            await coro
+        except Exception:                                        # noqa: BLE001 — an order problem is logged, the loop goes on
+            traceback.print_exc()
+
+    async def live_exec(d, r):
+        """the account's desk (one per account, started once) and the deployment's order layer"""
+        from . import accounts
+        from .execute import Exec
+        from .orders import Desk
+        aid = r["account_id"]
+        with pool.connection() as c:
+            acc = c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone()
+        shadow = bool((r.get("settings") or {}).get("shadow"))
+        dkey = f"shadow:{r['id']}" if shadow else aid              # a shadow deployment has its own private book
+        if dkey not in desks:
+            if shadow:
+                from .brokers.sim import Shadow
+
+                def tsym_ltp(tsym):
+                    with pool.connection() as c4:
+                        row = c4.execute(f"SELECT fyers FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND "
+                                         f"{'shoonya' if acc['broker'] == 'shoonya' else 'flattrade'} = %s", (tsym,)).fetchone()
+                    i = hub.by_fyers.get(row["fyers"]) if row else None
+                    if i is None:
+                        return None
+                    with hub.lock:
+                        v = hub.bars.last(2)[i][0]
+                    return None if v != v else float(v)
+                n = Shadow(tsym_ltp)
+            else:
+                n = accounts.broker_of(acc)
+
+            def relogin():
+                who = n.login()
+                with pool.connection() as c2:
+                    accounts.keep_session(c2, aid, n, who)
+
+            def ltp(con):
+                if con.inst is None:
+                    return None
+                with hub.lock:
+                    v = hub.bars.last(2)[con.inst][0]
+                return None if v != v else float(v)
+
+            def on_event(kind, det):
+                tag = str(det.get("key") or det.get("tag") or "")
+                if kind == "alert":
+                    from . import notify
+                    notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}")
+                dep = int(tag.split(":")[0]) if tag.split(":")[0].isdigit() else None
+                try:
+                    with pool.connection() as c3:
+                        c3.execute("INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+                                   (aid, dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str)))
+                except Exception:                                # noqa: BLE001
+                    pass
+
+            desk = Desk(n, ltp, on_event=on_event, relogin=None if shadow else relogin)
+
+            def on_protect(key, which, q, avg):
+                dd = deps.get(int(key.split(":")[0]))
+                if dd is not None and getattr(dd, "exec", None) is not None:
+                    dd.exec.protect_filled(key, which, q, avg)
+            desk.on_protect = on_protect
+            desk.start()
+            desks[dkey] = desk
+        return Exec(d, desks[dkey], pool, acc)
+
+    async def reconcile():
+        """every 15 s: each account's positions at the broker vs what Lens holds there (only the symbols Lens trades) → an alert; and both
+        feeds silent in the session → an alert"""
+        from . import hours, notify
+        last = {}
+        quiet = [0.0]
+        while not stop.is_set():
+            await asyncio.sleep(15)
+            if deps and hours.in_session("NSE"):
+                with hub.lock:
+                    rec = hub.bars.last(2)[:, 2]
+                newest = float(np.nanmax(rec)) / 1000 if len(rec) else 0.0
+                if newest and time.time() - newest > 120:
+                    if not quiet[0]:
+                        quiet[0] = time.time()
+                    notify.send(f"No live prices for {int(time.time() - newest) // 60} min from either feed — no decisions are being taken "
+                                f"(Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: {(hub.health.get('dhan') or {}).get('status')})", key="feeds-down")
+                elif quiet[0]:
+                    quiet[0] = 0.0
+                    notify.send("Live prices are back", key="feeds-back")
+            for dk, desk in list(desks.items()):
+                want = {}
+                for d in deps.values():
+                    ex = getattr(d, "exec", None)
+                    if ex is not None and (f"shadow:{d.id}" == dk if ex.s.get("shadow") else ex.acc["id"] == dk):
+                        for t, q in ex.expected().items():
+                            want[t] = want.get(t, 0) + q
+                syms = set(want) | {L.c.tsym for L in desk.legs.values()}
+                res = await desk.reconcile(want)
+                diff = {t: v for t, v in (res.get("diff") or {}).items() if t in syms}
+                if diff and diff != last.get(dk):
+                    for d in deps.values():
+                        ex = getattr(d, "exec", None)
+                        if ex is not None and (f"shadow:{d.id}" == dk if ex.s.get("shadow") else ex.acc["id"] == dk):
+                            ex.alert("The broker's positions differ from Lens's: " + ", ".join(f"{t}: Lens {a}, broker {b}" for t, (a, b) in diff.items()))
+                last[dk] = diff
+
+    await asyncio.gather(watch(), minutes(), reconcile())

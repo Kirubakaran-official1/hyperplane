@@ -8,6 +8,7 @@ Hyperplane accounts and Hyperplane cookies mean nothing here. Security follows H
 Lens has no admin page of its own (owner 2026-11-21): Hyperplane's admin dashboard shows "Lens admin". Its server calls /internal/admin/*
 here over the private docker network with LENS_ADMIN_KEY; Lens's web server (lens-web) only passes /api/*, so /internal is never public.
 """
+import copy
 import hmac
 import json
 import os
@@ -17,12 +18,17 @@ from datetime import datetime
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import fyers as fy
+from . import upstox as _upstox                                                  # the admin's Upstox (expired contracts, 2026-12-10)
+from . import dhanfill as _dhanfill                                              # Dhan fills what Fyers lacks (2026-12-10)
+from . import dhan as _dhan                                                      # the admin's second data source (2026-12-09)
 from .db import init_db, pool
 from .security import hash_password, verify_password
 
@@ -38,14 +44,44 @@ LOCK_AFTER, LOCK_MINUTES = 5, 15
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+
+    def _warm():                              # 2026-12-09: the admin's data console answers at once after a restart (cold: ~14 s)
+        try:
+            with pool.connection() as c:
+                fy.load_scripts(c, 0)
+                _lab.coverage(c)
+                _summaries60()
+                _dl_rate(c)
+        except Exception:                     # noqa: BLE001 — only a warm-up
+            pass
+    import threading
+    threading.Thread(target=_warm, daemon=True).start()
     yield
 
 
 app = FastAPI(title="Hyperplane LENS", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+# answers compressed (owner 2026-11-25: the builder's data list carries ~225 scripts' trading days — 3.4 MB, ~10× smaller zipped)
+app.add_middleware(GZipMiddleware, minimum_size=4096)
 
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def _load_scripts():
+    with pool.connection() as c:
+        fy.load_scripts(c)
+
+
+@app.middleware("http")
+async def scripts_mw(request: Request, call_next):
+    """every request sees the current script list (read from the database at most every 30 seconds)"""
+    if time.monotonic() - fy._SCRIPTS_AT[0] > 30:
+        try:
+            await run_in_threadpool(_load_scripts)
+        except Exception:                                        # noqa: BLE001 — the list stays as it was
+            pass
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -109,7 +145,7 @@ def current(request: Request):
     if not isinstance(data, dict) or not isinstance(data.get("id"), int):
         raise HTTPException(401, "Please sign in")
     with pool.connection() as c:
-        u = c.execute("SELECT id, email, name, role, status, session_ver FROM lens_users WHERE id = %s", (data["id"],)).fetchone()
+        u = c.execute("SELECT id, email, name, phone, role, status, session_ver, created_at, live_on FROM lens_users WHERE id = %s", (data["id"],)).fetchone()
     if not u or u["session_ver"] != data.get("v") or u["status"] != "approved":
         raise HTTPException(401, "Please sign in")
     return u
@@ -147,8 +183,66 @@ def _field(field, message):
     return HTTPException(422, {"field": field, "message": message})
 
 
+# ── single sign-on from Hyperplane admin (owner 2026-12-11: "remove the sign-in page … only the QuantFriday / Hyperplane admin can log in …
+# ultra security"): with LENS_SSO_ONLY=1 (the server) there is no password sign-in or sign-up at all — both answer 404. Hyperplane's admin
+# server asks Lens over the private network for a one-time token (32 random bytes; only its sha256 is stored; 60 s; single use) and opens
+# https://<Lens>/api/sso?t=<token>; LENS_SSO_USERS maps a Hyperplane admin name to a Lens account ("admin:email,admin2:email2"). ──
+SSO_ONLY = os.environ.get("LENS_SSO_ONLY") == "1"
+
+
+def _sso_users():
+    out = {}
+    for part in (os.environ.get("LENS_SSO_USERS") or "").split(","):
+        if ":" in part:
+            a, e = part.split(":", 1)
+            out[a.strip().lower()] = e.strip().lower()
+    return out
+
+
+@app.get("/api/public-config")
+def public_config():
+    return {"sso_only": SSO_ONLY}
+
+
+@app.post("/internal/admin/sso")
+def admin_sso(who=Depends(hp_admin)):
+    if who.strip().lower() not in _sso_users():
+        raise HTTPException(403, "This Hyperplane admin has no Lens access — add it to LENS_SSO_USERS in lens/.env")
+    import hashlib
+    import secrets as _sec
+    t = _sec.token_urlsafe(32)
+    with pool.connection() as c:
+        c.execute("DELETE FROM lens_sso WHERE created_at < now() - interval '1 day'")
+        c.execute("INSERT INTO lens_sso (token_hash, admin) VALUES (%s, %s)", (hashlib.sha256(t.encode()).hexdigest(), who.strip().lower()))
+    return {"token": t}
+
+
+@app.get("/api/sso")
+def sso(request: Request, t: str = Query("", max_length=100)):
+    from fastapi.responses import RedirectResponse
+    import hashlib
+    _rate("sso", _ip(request), 20, 900)
+    with pool.connection() as c:
+        r = c.execute("UPDATE lens_sso SET used_at = now() WHERE token_hash = %s AND used_at IS NULL AND created_at > now() - interval '60 seconds' "
+                      "RETURNING admin", (hashlib.sha256(t.encode()).hexdigest(),)).fetchone()
+        email = _sso_users().get(r["admin"]) if r else None
+        u = c.execute("SELECT id, email, name, role, status, session_ver FROM lens_users WHERE email = %s", (email,)).fetchone() if email else None
+        if not u or u["status"] != "approved":
+            _log(c, request, u, email or "", False, "sso refused" if r else "sso link unknown / used / expired")
+            raise HTTPException(404, "Not found")
+        c.execute("UPDATE lens_users SET last_login_at = now(), login_count = login_count + 1 WHERE id = %s", (u["id"],))
+        _log(c, request, u, email, True, f"signed in from Hyperplane admin ({r['admin']})")
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    resp = RedirectResponse("/", 303)
+    resp.set_cookie(COOKIE, _signer().dumps({"id": u["id"], "v": u["session_ver"]}), max_age=SESSION_SECONDS, httponly=True, samesite="strict",
+                    secure=secure, path="/")
+    return resp
+
+
 @app.post("/api/signup")
 def signup(body: SignupIn, request: Request):
+    if SSO_ONLY:
+        raise HTTPException(404, "Not found")
     _rate("signup", _ip(request), 5, 3600)
     email = body.email.lower()
     if not NAME_RE.match(body.name):
@@ -171,6 +265,8 @@ def signup(body: SignupIn, request: Request):
 
 @app.post("/api/login")
 def login(body: LoginIn, request: Request, response: Response):
+    if SSO_ONLY:
+        raise HTTPException(404, "Not found")
     email = body.email.lower()
     _rate("login", _ip(request), 10, 900)
     _rate("login-email", email, 10, 900)
@@ -211,7 +307,206 @@ def logout(response: Response):
 
 @app.get("/api/me")
 def me(u=Depends(current)):
-    return {"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"]}
+    return {"id": u["id"], "name": u["name"], "email": u["email"], "phone": u["phone"], "since": u["created_at"], "live_on": bool(u.get("live_on"))}
+
+
+# ── Lens Live (2026-12-10): the lens-live service's health and snapshot (inside the network only) — the admin sees the feeds, a person with
+# Live access (lens_users.live_on, set by the admin) sees the market values side by side ──
+LIVE_URL = os.environ.get("LENS_LIVE_URL", "http://lens-live:8010")
+
+
+def _live(path):
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(LIVE_URL + path, timeout=6) as f:
+            return json.loads(f.read())
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        raise HTTPException(503, "Lens Live is not running")
+
+
+class PrimaryIn(Model):
+    primary: str = Field(pattern="^(fyers|dhan)$")
+
+
+@app.post("/internal/admin/live/primary")
+def admin_live_primary(body: PrimaryIn, _=Depends(hp_admin)):
+    """which vendor's prices Lens Live uses (the other is the backup, per instrument after 3 s of silence) — lens-live reads it each minute"""
+    with pool.connection() as c:
+        c.execute("UPDATE lens_limits SET live_primary = %s WHERE id = 1", (body.primary,))
+    return {"primary": body.primary}
+
+
+@app.get("/internal/admin/live/health")
+def admin_live_health(_=Depends(hp_admin)):
+    out = _live("/health")
+    with pool.connection() as c:
+        r = c.execute("SELECT live_primary FROM lens_limits WHERE id = 1").fetchone()
+        out["primary_set"] = r["live_primary"] if r else "fyers"
+        out["days"] = c.execute("SELECT day, vendor, ticks, trades, delay_p50, delay_p99, seen, silent_max, reconnects, connected_s, subscribed "
+                                "FROM live_feed_stats WHERE day > current_date - 30 ORDER BY day DESC, vendor").fetchall()
+    return out
+
+
+def _live_user(u):
+    if not u.get("live_on"):
+        raise HTTPException(403, "Lens Live is not switched on for your account")
+    return u
+
+
+@app.get("/api/live/snapshot")
+def live_snapshot(kind: str | None = Query(None, pattern="^(INDEX|FUT|OPT|MCX|MOPT|STOCK|SFUT|SOPT)$"), q: str | None = Query(None, max_length=40), u=Depends(current)):
+    _live_user(u)
+    import urllib.parse
+    qs = urllib.parse.urlencode({k: v for k, v in (("kind", kind), ("q", q)) if v})
+    return _live(f"/snapshot?{qs}")
+
+
+@app.get("/api/live/health")
+def live_health(u=Depends(current)):
+    _live_user(u)
+    h = _live("/health")
+    return {"ready": h.get("ready"), "instruments": h.get("instruments"), "kinds": h.get("kinds"),
+            "feeds": {v: {k: s.get(k) for k in ("status", "since", "delay_p50", "delay_p99", "seen", "silent", "ticks", "subscribed")}
+                      for v, s in (h.get("feeds") or {}).items()}}
+
+
+# ── Lens Live deployments (Phase 4, 2026-12-11): one quant on Paper (or, later, one broker account), its own job in lens-live; own rows only ──
+MAX_DEPLOY = 20
+DEP_COLS = ("id, quant_id, name, mode, account_id, lot_mult, settings, status, note, hold_day, hold_minute, state, created_at, started_at, stopped_at, "
+            "updated_at")
+
+
+class DeployIn(Model):
+    quant_id: int
+    mode: str = Field("paper", pattern="^(paper|live)$")
+    account_id: int | None = None
+    lot_mult: int = Field(1, ge=1, le=100)
+    settings: dict = Field(default_factory=dict)
+
+
+class DeployAct(Model):
+    action: str = Field(..., pattern="^(pause|resume|stop|delete)$")
+
+
+def _dep_out(r, full=False):
+    st = r.get("state") or {}
+    today = datetime.now(fy.IST).date().isoformat()
+    on_day = st.get("day") == today
+    out = {k: r[k] for k in ("id", "quant_id", "name", "mode", "account_id", "lot_mult", "status", "created_at", "started_at", "stopped_at")}
+    out.update(day=st.get("day"), at=st.get("at"), time=st.get("time"), error=st.get("error"), today=on_day,
+               pnl=st.get("pnl") if on_day else None, realized=st.get("realized") if on_day else None, mtm=st.get("mtm") if on_day else None,
+               open=st.get("open") if on_day else 0, count=st.get("count") if on_day else 0,
+               held=bool(r.get("hold_day") and str(r["hold_day"]) == today) or r["status"] == "paused")
+    if full:
+        out.update(alerts=st.get("alerts") or [] if on_day else [])
+        out.update(settings=r["settings"], strategy=r.get("strategy"), checklist=st.get("checklist") or [], trades=st.get("trades") or [],
+                   stored_to=st.get("stored_to"), minute=st.get("minute"), prices=st.get("prices") if on_day else None,
+                   watched=st.get("watched") if on_day else 0, unwatched=st.get("unwatched") or [] if on_day else [],
+                   day_stop=st.get("day_stop") if on_day else None, stale=bool(st.get("stale")) and on_day)
+    return out
+
+
+@app.get("/api/live/deployments")
+def deployments(u=Depends(current)):
+    _live_user(u)
+    with pool.connection() as c:
+        rows = c.execute(f"SELECT {DEP_COLS} FROM live_deployments WHERE user_id = %s ORDER BY (status IN ('stopped', 'error')), id DESC LIMIT 200",
+                         (u["id"],)).fetchall()
+    return {"deployments": [_dep_out(r) for r in rows], "max": MAX_DEPLOY}
+
+
+@app.get("/api/live/deployments/{did}")
+def deployment(did: int, u=Depends(current)):
+    _live_user(u)
+    with pool.connection() as c:
+        r = c.execute(f"SELECT {DEP_COLS}, strategy FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        ev = c.execute("SELECT id, at, day, kind, detail FROM live_events WHERE dep_id = %s ORDER BY id DESC LIMIT 300", (did,)).fetchall()
+        orders = c.execute("SELECT id, at, kind, tag, oid, detail FROM live_orders WHERE dep_id = %s ORDER BY id DESC LIMIT 300", (did,)).fetchall() \
+            if r["mode"] == "live" else []
+        acc = c.execute("SELECT broker, client_id, label FROM live_accounts WHERE id = %s", (r["account_id"],)).fetchone() if r["account_id"] else None
+    out = _dep_out(r, full=True)
+    out["events"], out["orders"], out["account"] = ev, orders, acc
+    return out
+
+
+@app.post("/api/live/deployments")
+def deploy(body: DeployIn, u=Depends(current)):
+    _live_user(u)
+    _rate("deploy", str(u["id"]), 60, 3600)
+    from .live import paper as _paper
+    with pool.connection() as c:
+        q = c.execute("SELECT id, name, strategy FROM lens_quants WHERE id = %s AND user_id = %s", (body.quant_id, u["id"])).fetchone()
+        if not q:
+            raise HTTPException(404, "Quant not found")
+        try:
+            s = _strat.normalize(q["strategy"])
+        except _strat.Invalid as e:
+            raise HTTPException(422, str(e))
+        why = _paper.paper_ready(s)
+        if why:
+            raise HTTPException(422, why)
+        if body.mode == "live":
+            if body.account_id is None or not c.execute("SELECT 1 FROM live_accounts WHERE id = %s AND user_id = %s",
+                                                        (body.account_id, u["id"])).fetchone():
+                raise HTTPException(422, "Choose one of your broker accounts")
+            acc = c.execute("SELECT broker, status, sealed ? 'session' AS signed FROM live_accounts WHERE id = %s", (body.account_id,)).fetchone()
+            if acc["broker"] not in ("shoonya", "flattrade"):
+                raise HTTPException(422, "This account does not place orders")
+            if (not acc["signed"] or acc["status"] != "connected") and not (body.settings or {}).get("shadow"):
+                raise HTTPException(422, "Sign this account in first — Brokers → Connect (Lens then keeps it signed in)")
+        try:
+            settings = _paper.clean_settings(body.settings, bool(s["options"].get("positional")))
+        except _paper.Bad as e:
+            raise HTTPException(422, str(e))
+        if c.execute("SELECT count(*) AS n FROM live_deployments WHERE user_id = %s AND status IN ('running', 'paused', 'stopping')",
+                     (u["id"],)).fetchone()["n"] >= MAX_DEPLOY:
+            raise HTTPException(429, f"{MAX_DEPLOY} deployments at once at most — stop one first")
+        if c.execute("SELECT 1 FROM live_deployments WHERE quant_id = %s AND status IN ('running', 'paused', 'stopping')", (q["id"],)).fetchone():
+            raise HTTPException(409, "This quant is already deployed — stop it first, or copy and edit it to deploy it again")
+        r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings) "
+                      "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb) RETURNING id",
+                      (u["id"], q["id"], q["name"], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
+                       body.lot_mult, json.dumps(settings))).fetchone()
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'deployed', %s::jsonb)",
+                  (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult})))
+    return {"ok": True, "id": r["id"]}
+
+
+@app.post("/api/live/deployments/{did}")
+def deployment_act(did: int, body: DeployAct, u=Depends(current)):
+    _live_user(u)
+    _rate("deploy_act", str(u["id"]), 120, 3600)
+    with pool.connection() as c:
+        r = c.execute("SELECT id, status, strategy->>'index' AS idx FROM live_deployments WHERE id = %s AND user_id = %s FOR UPDATE",
+                      (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        st, a = r["status"], body.action
+        now = datetime.now(fy.IST)
+        if a == "pause":
+            if st != "running":
+                raise HTTPException(409, "Only a running deployment can be paused")
+            t = now.hour * 60 + now.minute - _session.of(r["idx"])["open_min"]     # paused from this minute: no new trades today (an open one stays managed)
+            c.execute("UPDATE live_deployments SET status = 'paused', hold_day = %s, hold_minute = %s, updated_at = now() WHERE id = %s",
+                      (now.date(), max(-1, t), did))
+        elif a == "resume":
+            if st != "paused":
+                raise HTTPException(409, "Only a paused deployment can be resumed")
+            c.execute("UPDATE live_deployments SET status = 'running', updated_at = now() WHERE id = %s", (did,))
+        elif a == "stop":
+            if st not in ("running", "paused"):
+                raise HTTPException(409, "It is not running")
+            c.execute("UPDATE live_deployments SET status = 'stopping', updated_at = now() WHERE id = %s", (did,))
+        else:
+            if st not in ("stopped", "error"):
+                raise HTTPException(409, "Stop it before deleting it")
+            c.execute("DELETE FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"]))
+            return {"ok": True}
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, '{}'::jsonb)", (did, now.date(), a))
+    return {"ok": True}
 
 
 @app.get("/api/health")
@@ -233,19 +528,23 @@ def admin_summary(_=Depends(hp_admin)):
 @app.get("/internal/admin/users")
 def admin_users(_=Depends(hp_admin)):
     with pool.connection() as c:
-        return c.execute("SELECT id, name, email, phone, status, created_at, approved_at, approved_by, last_login_at, login_count "
+        return c.execute("SELECT id, name, email, phone, status, created_at, approved_at, approved_by, last_login_at, login_count, live_on "
                          "FROM lens_users ORDER BY (status = 'pending') DESC, created_at DESC").fetchall()
 
 
 class UserChange(Model):
-    status: str = Field(pattern="^(approved|blocked|pending)$")
+    status: str | None = Field(None, pattern="^(approved|blocked|pending)$")
+    live_on: bool | None = None                                  # Lens Live for this person (2026-12-10) — the admin decides
 
 
 @app.post("/internal/admin/users/{uid}")
 def admin_change(uid: int, body: UserChange, who=Depends(hp_admin)):
     with pool.connection() as c:
         u = c.execute("SELECT id, status FROM lens_users WHERE id = %s FOR UPDATE", (uid,)).fetchone()
-        if u and body.status != u["status"]:
+        if u and body.live_on is not None:
+            c.execute("UPDATE lens_users SET live_on = %s WHERE id = %s", (body.live_on, uid))
+            c.execute("INSERT INTO lens_admin_log (action, target_id, detail) VALUES ('live', %s, %s::jsonb)", (uid, json.dumps({"live_on": body.live_on, "by": who})))
+        if u and body.status is not None and body.status != u["status"]:
             c.execute("UPDATE lens_users SET status = %s, session_ver = session_ver + (CASE WHEN %s <> 'approved' THEN 1 ELSE 0 END), "
                       "approved_at = CASE WHEN %s = 'approved' THEN now() ELSE approved_at END, "
                       "approved_by = CASE WHEN %s = 'approved' THEN %s ELSE approved_by END WHERE id = %s",
@@ -296,6 +595,118 @@ def fyers_callback(request: Request, auth_code: str = "", state: str = "", s: st
     return _page("Fyers connected ✓", "The Data Lab can use Fyers until 6:30 am tomorrow. You can close this tab.", True)
 
 
+# ── the script list (owner 2026-11-24: "the data console for all the stocks"): indices + F&O stocks from Fyers' public lists ──
+class ScriptIn(Model):
+    options_on: bool | None = None
+    active: bool | None = None
+
+
+class ScriptAdd(Model):
+    spot: str = Field(pattern=r"^NSE:[A-Z0-9&\-_]{1,30}-EQ$")                   # a stock outside F&O: spot only
+
+
+@app.post("/internal/admin/scripts/refresh")
+def scripts_refresh(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        try:
+            return fy.refresh_scripts(c)
+        except (OSError, ValueError) as e:
+            raise HTTPException(502, f"Fyers' symbol lists could not be read: {e}")
+
+
+@app.post("/internal/admin/scripts/{symbol}")
+def script_edit(symbol: str, body: ScriptIn, who=Depends(hp_admin)):
+    with pool.connection() as c:
+        fy.load_scripts(c, 0)
+        if symbol in fy.BASE_INDICES:
+            raise HTTPException(422, f"{symbol} is one of the three main indices — always on")
+        if not c.execute("SELECT 1 FROM lens_scripts WHERE symbol = %s", (symbol,)).fetchone():
+            raise HTTPException(404, "No such script")
+        if body.options_on is not None:
+            c.execute("UPDATE lens_scripts SET options_on = %s, updated_at = now() WHERE symbol = %s", (body.options_on, symbol))
+        if body.active is not None:
+            c.execute("UPDATE lens_scripts SET active = %s, updated_at = now() WHERE symbol = %s", (body.active, symbol))
+        c.commit()
+        fy.load_scripts(c, 0)
+    return {"ok": True}
+
+
+@app.post("/internal/admin/scripts")
+def script_add(body: ScriptAdd, who=Depends(hp_admin)):
+    sym = body.spot.split(":")[1][:-3]
+    with pool.connection() as c:
+        c.execute(fy.SCRIPTS_SCHEMA)
+        if c.execute("SELECT 1 FROM lens_scripts WHERE symbol = %s", (sym,)).fetchone() or sym in fy.BASE_INDICES:
+            raise HTTPException(409, f"{sym} is already in the list")
+        c.execute("INSERT INTO lens_scripts (symbol, name, grp, spot, added_by) VALUES (%s, %s, 'spot', %s, %s)", (sym, sym, body.spot, who))
+        c.commit()
+        fy.load_scripts(c, 0)
+    return {"ok": True, "symbol": sym}
+
+
+class CorpIn(Model):
+    symbol: str = Field(pattern=r"^[A-Z0-9&\-_]{1,30}$")
+    ex_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    ratio: float | None = Field(None, gt=0, lt=1)                # the price after ÷ before (½ = a 1:1 bonus or a 1-for-2 split)
+    on: bool = True
+    delete: bool = False
+    note: str = Field("", max_length=120)
+
+
+@app.post("/internal/admin/corp")
+def corp_edit(body: CorpIn, who=Depends(hp_admin)):
+    """a stock's split / bonus: add, switch on / off, delete — then that stock's backtest data is rebuilt"""
+    with pool.connection() as c:
+        c.execute(fy.CORP_SCHEMA)
+        m = fy.INDICES.get(body.symbol)
+        if not m or m["grp"] == "index":
+            raise HTTPException(422, "Splits and bonuses are for stocks only")
+        if body.delete:
+            c.execute("DELETE FROM lens_corp_actions WHERE symbol = %s AND ex_date = %s", (body.symbol, body.ex_date))
+        elif body.ratio is None and not c.execute("SELECT 1 FROM lens_corp_actions WHERE symbol = %s AND ex_date = %s", (body.symbol, body.ex_date)).fetchone():
+            raise HTTPException(422, "Give the ratio")
+        else:
+            c.execute("INSERT INTO lens_corp_actions (symbol, ex_date, ratio, source, on_, note) VALUES (%s, %s, %s, 'admin', %s, %s) "
+                      "ON CONFLICT (symbol, ex_date) DO UPDATE SET ratio = coalesce(%s, lens_corp_actions.ratio), on_ = EXCLUDED.on_, note = EXCLUDED.note",
+                      (body.symbol, body.ex_date, body.ratio or 0.5, body.on, body.note, body.ratio))
+        c.execute("INSERT INTO bt_runs (kind, name, strategy, by_admin) VALUES ('blocks', 'Build data blocks', %s, %s)",
+                  (json.dumps({"width": 25, "indices": [body.symbol]}), who))
+    return {"ok": True}
+
+
+_RATE = [0.0, None]
+_SUMS = [0.0, None]
+
+
+def _summaries60():
+    """the backtest data summaries for the admin page, at most a minute old (reading ~250 of them over the drive link takes ~3.5 s)"""
+    if _SUMS[1] is None or time.monotonic() - _SUMS[0] > 60:
+        _SUMS[:] = [time.monotonic(), _blocks.summaries()]
+    return _SUMS[1]
+
+
+def _dl_rate(c):
+    """the usual download speed a minute (the middle of the busy download minutes of the last 30 days, at most the limiter) — worked out
+    at most every 10 minutes (the query reads the whole call log: ~4 s)"""
+    if _RATE[1] is None or time.monotonic() - _RATE[0] > 600:
+        _RATE[:] = [time.monotonic(), min(fy._CAP[0], float(c.execute("SELECT coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY n), %s) AS r FROM (SELECT count(*) AS n "
+                              "FROM fyers_calls WHERE at > now() - interval '30 days' AND endpoint IN ('history', 'historical-data') "
+                              "GROUP BY date_trunc('minute', at) HAVING count(*) >= 20) x", (int(fy._CAP[0] * 0.8),)).fetchone()["r"]))]
+    return _RATE[1]
+
+
+def _fut_holes_by(holes):
+    by = {}
+    for h in holes:
+        by.setdefault(h["idx"], []).append(h["day"])
+    return {k: {"days": len(v), "first": min(v), "last": max(v), "list": sorted(v)[:12]} for k, v in by.items()}
+
+
+def _opt_holes_count(c):
+    r = c.execute("SELECT holes, holes_at FROM dhan_settings WHERE id = 1").fetchone()
+    return {"n": len((r or {}).get("holes") or []), "at": (r or {}).get("holes_at")}
+
+
 @app.get("/internal/admin/fyers/status")
 def fyers_status(_=Depends(hp_admin)):
     with pool.connection() as c:
@@ -303,17 +714,28 @@ def fyers_status(_=Depends(hp_admin)):
         return {
             "settings": {"app_id": st["app_id"], "secret_set": bool(st["secret_enc"]), "redirect_uri": st["redirect_uri"], "plan": st["plan"],
                          "connected": fy.token_valid(st), "token_at": st["token_at"], "token_bad": st["token_bad"], "profile": st["profile"],
+                         "nightly_on": st["nightly_on"], "mode": st["mode"], "pin_set": bool(st["pin_enc"]), "refresh_set": bool(st["refresh_enc"]),
+                         "refresh_left": fy.refresh_left(st), "auto_note": st["auto_note"], "auto_at": st["auto_at"],
+                         "fut_holes_by": _fut_holes_by(st.get("fut_holes") or []), "fut_holes_at": st.get("fut_holes_at"), "fut_result": st.get("fut_result"),
+                         "opt_holes": _opt_holes_count(c),
                          "consent": {"on": st["consent_on"], "ref": st["consent_ref"], "note": st["consent_note"], "by": st["consent_by"]}},
-            "limits": {k: (int(v * fy.SHARE) if v else None) for k, v in fy.PLANS[st["plan"]].items()},
+            "limits": {**{k: (int(v * fy.SHARE) if v else None) for k, v in fy.PLANS[st["plan"]].items()}, "per_min": min(fy._CAP[0], int(fy.PLANS[st["plan"]]["per_min"] * fy.SHARE)),
+                       "per_sec": min(fy._CAP[1], int(fy.PLANS[st["plan"]]["per_sec"] * fy.SHARE))},
             "usage": fy.usage(c, st["plan"]),
             "per_min": c.execute("SELECT to_char(date_trunc('minute', at) AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS t, count(*) AS n, "
                                  "count(*) FILTER (WHERE code = -429 OR http = 429) AS limited FROM fyers_calls WHERE at > now() - interval '60 minutes' "
                                  "GROUP BY 1 ORDER BY 1").fetchall(),
             "calls": c.execute("SELECT at, endpoint, symbol, http, code, ok, ms, rows, note FROM fyers_calls ORDER BY id DESC LIMIT 40").fetchall(),
             "jobs": c.execute("SELECT id, kind, status, params, progress, message, by_admin, created_at, started_at, ended_at, wait_until "
-                              "FROM fyers_jobs ORDER BY id DESC LIMIT 25").fetchall(),
+                              "FROM fyers_jobs ORDER BY id DESC LIMIT 200").fetchall(),
             "manifest": c.execute("SELECT kind, status, count(*) AS n, coalesce(sum(rows), 0) AS rows, coalesce(sum(bytes), 0) AS bytes "
                                   "FROM fyers_manifest GROUP BY 1, 2 ORDER BY 1, 2").fetchall(),
+            # what is waiting to be downloaded, per script and data set (owner 2026-12-09: "show what is pending and how much time"), and the
+            # usual download speed (the middle of the busy download minutes of the last 30 days, at most the limiter) for the time left
+            "waiting": c.execute("SELECT idx, kind, count(*) FILTER (WHERE status IN ('pending', 'running', 'recheck')) AS n, "
+                                 "count(*) FILTER (WHERE status = 'failed') AS failed, min(range_from) AS first, max(range_to) AS last "
+                                 "FROM fyers_manifest WHERE status IN ('pending', 'running', 'recheck', 'failed') GROUP BY 1, 2 ORDER BY 3 DESC").fetchall(),
+            "rate": _dl_rate(c),
             "failures": c.execute("SELECT id, kind, symbol, range_from, range_to, attempts, last_error FROM fyers_manifest WHERE status = 'failed' "
                                   "ORDER BY updated_at DESC LIMIT 50").fetchall(),
             "depth": c.execute("SELECT idx, kind, earliest, note, checked_at FROM fyers_depth ORDER BY idx, kind").fetchall(),
@@ -321,8 +743,220 @@ def fyers_status(_=Depends(hp_admin)):
                                   "ORDER BY idx, expiry").fetchall(),
             "quality": c.execute("SELECT path, kind, idx, rows, days, missing_pct, dup_ts, bad_ohlc, nonpos, zero_vol_pct, first_ts, last_ts, checked_at "
                                  "FROM fyers_quality ORDER BY path LIMIT 2000").fetchall(),
-            "indices": {k: {"spot": v["spot"], "from": v["fno_from"]} for k, v in fy.INDICES.items()},
+            "indices": {k: {"spot": v["spot"], "from": v["fno_from"], "spot_from": v["spot_from"]} for k, v in fy.INDICES.items()},
+            "market": {**_lab.coverage(c), "blocks": _summaries60(), "defaults": {"opt_from": _lab.OPT_FROM, "strikes": _lab.WIDTH},
+                       "corp": (c.execute(fy.CORP_SCHEMA), c.execute("SELECT symbol, ex_date, ratio, source, on_ AS active, note FROM lens_corp_actions ORDER BY symbol, ex_date").fetchall())[1]},
         }
+
+
+class EstimateIn(Model):
+    sets: dict[str, dict[str, bool]] = Field(default_factory=dict)
+    starts: dict[str, dict[str, str]] | None = None
+    spot_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    opt_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    strikes: int = Field(20, ge=1, le=60)
+    near_only: bool = False
+    update: bool = False                                         # true: everything stored, brought up to `end`
+    pick: dict[str, list[str]] | None = None                    # with update: which scripts / groups / data (the "Up to date" tab)
+
+
+@app.post("/internal/admin/fyers/estimate")
+def fyers_estimate(body: EstimateIn, _=Depends(hp_admin)):
+    with pool.connection() as c:
+        p = _lab.update_params(c, body.end, body.pick) if body.update else body.model_dump(exclude={"update", "pick"})
+        return {**_lab.estimate(c, p), "plan": p}
+
+
+class PreviewIn(Model):
+    idx: str = Field("all", pattern=r"^(all|[A-Z0-9&\-_]{1,30})$")
+    dataset: str = Field("all", pattern="^(all|spot|fut|weekly|monthly)$")
+    scope: str = Field("all", pattern="^(all|before|after)$")
+    date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+@app.post("/internal/admin/fyers/preview")
+def fyers_preview(body: PreviewIn, _=Depends(hp_admin)):
+    if body.scope != "all" and not body.date:
+        raise HTTPException(422, "Give the date")
+    with pool.connection() as c:
+        return _lab.delete_preview(c, body.model_dump())
+
+
+# Dhan (owner 2026-12-09): the admin's second data source, beside Fyers — one account for Lens; secrets sealed, never sent back
+class DhanIn(Model):
+    client_id: str | None = Field(None, pattern=r"^[0-9]{4,20}$")
+    mode: str | None = Field(None, pattern="^(auto|manual|paused)$")
+    access_token: str | None = Field(None, max_length=4000)
+    api_key: str | None = Field(None, max_length=300)
+    api_secret: str | None = Field(None, max_length=300)
+    clear: list[str] = Field(default_factory=list, max_length=3)
+
+
+def _dhan_view(c):
+    """the Dhan tab: the account (never a secret), today's use against the limits, the price check per index, the gaps, the Dhan jobs"""
+    r = _dhan.row(c)
+    o = _dhan.out(r)
+    holes = r["holes"] or []
+    by = {}
+    for h in holes:
+        b = by.setdefault(h["idx"], {"days": set(), "holes": 0})
+        b["days"].add(h["day"])
+        b["holes"] += 1
+    u = c.execute("SELECT count(*) AS calls, count(*) FILTER (WHERE status NOT IN (200, 429)) AS failed, count(*) FILTER (WHERE status = 429 OR note LIKE '805%%') "
+                  "AS limited, COALESCE(round(avg(ms)), 0) AS avg_ms FROM dhan_calls WHERE at >= %s", (_dhan._midnight(),)).fetchone()
+    o["usage"] = {**u, "per_min": c.execute("SELECT to_char(date_trunc('minute', at) AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS t, count(*) AS n "
+                                             "FROM dhan_calls WHERE at > now() - interval '60 minutes' GROUP BY 1 ORDER BY 1").fetchall()}
+    o.update(used_today=_dhan.used_today(c), per_day=_dhan.PER_DAY, per_sec=_dhan.PER_SEC, overlap=r["overlap"] or {}, holes_at=r["holes_at"],
+             holes=holes[:400], holes_by={k: {"days": sorted(v["days"]), "holes": v["holes"], "calls": v["holes"] * (2 * _dhan.OFFSETS + 1) * 2}
+                                         for k, v in by.items()},
+             passed=sorted(_dhanfill.gate(c, list(by))),
+             jobs=c.execute("SELECT id, kind, status, message, progress, created_at, ended_at FROM fyers_jobs WHERE kind LIKE 'dhan_%%' "
+                            "ORDER BY id DESC LIMIT 6").fetchall())
+    return o
+
+
+@app.get("/internal/admin/dhan")
+def dhan_status(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        return _dhan_view(c)
+
+
+class DhanJobIn(Model):
+    indices: list[str] | None = Field(None, max_length=10)
+    force: bool = False                    # fill although the price check did not pass — the admin confirmed the warning (2026-12-10)
+
+
+@app.post("/internal/admin/dhan/job/{kind}")
+def dhan_job(kind: str, body: DhanJobIn, who=Depends(hp_admin)):
+    """scan = find the gaps · verify = compare Dhan with Fyers on a recent day · fill = load the gaps that passed (one data job at a time)"""
+    if kind not in ("scan", "verify", "fill"):
+        raise HTTPException(404, "Not found")
+    if body.indices and any(i not in _dhan.UNDERLYING for i in body.indices):
+        raise HTTPException(422, "Dhan's expired options cover only the indices")
+    with pool.connection() as c:
+        r = _dhan.row(c)
+        if kind != "scan" and (not r["client_id"] or "access_token" not in r["sealed"]):
+            raise HTTPException(422, "Save the Dhan client ID and access token first")
+        if kind == "fill":
+            holes = [h for h in (r["holes"] or []) if not body.indices or h["idx"] in body.indices]
+            if not holes:
+                raise HTTPException(422, "No gaps to fill — find the gaps first")
+            ov = r["overlap"] or {}
+            if not _dhanfill.gate(c, {h["idx"] for h in holes}) and not (body.force and all(ov.get(h["idx"]) for h in holes)):
+                raise HTTPException(422, "Compare the prices with Fyers first — then fill (with the warning) or after a passed check")
+        if c.execute("SELECT 1 FROM fyers_jobs WHERE kind IN ('bulk', 'update', 'delete', 'speed', 'nightly', 'dhan_scan', 'dhan_check', 'dhan_fill') "
+                     "AND status IN ('queued', 'running', 'waiting', 'paused')").fetchone():
+            raise HTTPException(409, "One data job at a time — let the running one finish, or cancel it first")
+        jid = c.execute("INSERT INTO fyers_jobs (kind, params, by_admin) VALUES (%s, %s, %s) RETURNING id",
+                        ({"scan": "dhan_scan", "verify": "dhan_check", "fill": "dhan_fill"}[kind], json.dumps(body.model_dump()), who)).fetchone()["id"]
+        return {"ok": True, "id": jid, **_dhan_view(c)}
+
+
+@app.post("/internal/admin/dhan/settings")
+def dhan_settings(body: DhanIn, who=Depends(hp_admin)):
+    if set(body.clear) - {"api_key", "api_secret"}:
+        raise HTTPException(422, "Only the API key and secret can be removed on their own")
+    vals = {k: (getattr(body, k) or "").strip() for k in _dhan.SECRETS}
+    with pool.connection() as c:
+        if body.mode and not any(vals.values()) and not body.client_id and not body.clear:     # only the sign-in switch
+            c.execute("UPDATE dhan_settings SET mode = %s, renew_note = '', renew_at = NULL, updated_by = %s, updated_at = now() WHERE id = 1",
+                      (body.mode, who))
+            return _dhan_view(c)
+        r = _dhan.row(c)
+        if not (body.client_id or r["client_id"]):
+            raise HTTPException(422, "Give the Dhan client ID")
+        if not (vals["access_token"] or "access_token" in r["sealed"]):
+            raise HTTPException(422, "Give the access token")
+        _dhan.save(c, body.client_id, vals, body.clear, who)
+        if body.mode:
+            c.execute("UPDATE dhan_settings SET mode = %s WHERE id = 1", (body.mode,))
+        return _dhan_view(c)
+
+
+@app.post("/internal/admin/dhan/check")
+def dhan_check(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        try:
+            _dhan.check(c)
+            return _dhan_view(c)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+
+@app.post("/internal/admin/dhan/remove")
+def dhan_remove(who=Depends(hp_admin)):
+    with pool.connection() as c:
+        _dhan.remove(c, who)
+        return _dhan_view(c)
+
+
+# Upstox (owner 2026-12-10): the admin's source for what Fyers does not have — one account; secret and token sealed, never sent back
+class UpstoxIn(Model):
+    mode: str | None = Field(None, pattern="^(auto|manual|paused)$")
+    api_key: str | None = Field(None, max_length=200)
+    api_secret: str | None = Field(None, max_length=300)
+    redirect_uri: str | None = Field(None, max_length=300, pattern=r"^https?://\S+$")
+
+
+class UpstoxCode(Model):
+    link: str = Field(..., max_length=4000)
+
+
+@app.get("/internal/admin/upstox")
+def upstox_status(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        return _upstox.out(_upstox.row(c))
+
+
+@app.post("/internal/admin/upstox/settings")
+def upstox_settings(body: UpstoxIn, who=Depends(hp_admin)):
+    with pool.connection() as c:
+        r = _upstox.row(c)
+        key, sec = (body.api_key or "").strip(), (body.api_secret or "").strip()
+        if body.mode and not key and not sec and not body.redirect_uri:              # only the sign-in switch
+            c.execute("UPDATE upstox_settings SET mode = %s, updated_by = %s, updated_at = now() WHERE id = 1", (body.mode, who))
+            return _upstox.out(_upstox.row(c))
+        if not (key or r["api_key"]):
+            raise HTTPException(422, "Give the API key")
+        if not (sec or "api_secret" in r["sealed"]):
+            raise HTTPException(422, "Give the API secret")
+        _upstox.save(c, key, sec, (body.redirect_uri or "").strip(), who)
+        return _upstox.out(_upstox.row(c))
+
+
+@app.post("/internal/admin/upstox/login")
+def upstox_login(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        try:
+            return _upstox.login_url(c)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+
+@app.post("/internal/admin/upstox/code")
+def upstox_code(body: UpstoxCode, _=Depends(hp_admin)):
+    with pool.connection() as c:
+        try:
+            return _upstox.finish_from_link(c, body.link)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+
+@app.post("/internal/admin/upstox/check")
+def upstox_check(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        try:
+            return _upstox.check(c)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+
+@app.post("/internal/admin/upstox/remove")
+def upstox_remove(who=Depends(hp_admin)):
+    with pool.connection() as c:
+        _upstox.remove(c, who)
+        return _upstox.out(_upstox.row(c))
 
 
 class FyersSettingsIn(Model):
@@ -330,6 +964,10 @@ class FyersSettingsIn(Model):
     secret: str | None = Field(None, max_length=120)
     redirect_uri: str | None = Field(None, max_length=200)
     plan: str | None = Field(None, pattern="^(standard|prime)$")
+    nightly_on: bool | None = None
+    mode: str | None = Field(None, pattern="^(auto|manual|paused)$")      # the daily sign-in: by Lens · by hand · paused (no subscription)
+    pin: str | None = Field(None, pattern=r"^\d{4,6}$")                     # the Fyers PIN for the automatic sign-in (sealed, never shown)
+    clear_pin: bool = False
 
 
 @app.post("/internal/admin/fyers/settings")
@@ -341,8 +979,16 @@ def fyers_settings(body: FyersSettingsIn, _=Depends(hp_admin)):
     for k, v in (("app_id", body.app_id), ("redirect_uri", body.redirect_uri), ("plan", body.plan)):
         if v is not None:
             sets.append(f"{k} = %s"); args.append(v)
+    if body.nightly_on is not None:
+        sets.append("nightly_on = %s"); args.append(body.nightly_on)
     if body.secret:
         sets.append("secret_enc = %s"); args.append(fy.seal(body.secret))
+    if body.mode is not None:
+        sets += ["mode = %s", "auto_note = ''", "auto_at = NULL"]; args.append(body.mode)
+    if body.pin:
+        sets += ["pin_enc = %s", "auto_note = ''", "auto_at = NULL"]; args.append(fy.seal(body.pin))
+    elif body.clear_pin:
+        sets.append("pin_enc = ''")
     if body.app_id is not None or body.secret:                      # another app: the old token no longer belongs to it
         sets += ["token_enc = ''", "token_at = NULL"]
     if sets:
@@ -399,29 +1045,70 @@ def fyers_consent(body: ConsentIn, who=Depends(hp_admin)):
 
 
 class JobIn(Model):
-    kind: str = Field(pattern="^(depth|coverage|quality|bulk|speed)$")
-    indices: list[str] = Field(default_factory=lambda: list(fy.INDICES), max_length=3)
-    strikes: int = Field(25, ge=1, le=60)
+    kind: str = Field(pattern="^(depth|coverage|quality|bulk|speed|update|delete|gap_scan|fut_fill)$")
+    force: bool = False                                          # fut_fill: also a stretch the check could not confirm (the admin saw the warning)
+    indices: list[str] = Field(default_factory=lambda: list(fy.BASE_INDICES), max_length=400)
+    strikes: int = Field(20, ge=1, le=60)
     full_chain: bool = False
     spot: bool = True
     futures: bool = True
     options: bool = True
     minutes: int = Field(10, ge=1, le=30)
     start: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")       # download from this date (default: the first day Fyers has)
+    sets: dict[str, dict[str, bool]] | None = None               # per index: spot / futures / weekly / monthly (the download table)
+    spot_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")   # the index (and futures) from — default: the first day Fyers has
+    opt_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")    # options from — default 1 Oct 2019
+    end: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")         # up to this day — default: the last complete day
+    starts: dict[str, dict[str, str]] | None = None             # per index {"spot" | "fut" | "weekly" | "monthly": date} (the console's "newer days")
+    near_only: bool = False                                      # each option contract only while it is the nearest (no next week / month)
+    # delete (the data console): which index ("all"), which data set ("all"), everything / before / after a date; "CLEAR" to clear everything
+    idx: str | None = Field(None, pattern=r"^(all|[A-Z0-9&\-_]{1,30})$")
+    pick: dict[str, list[str]] | None = None                    # "Up to date": {"symbols": [...]} or {"groups": [...]}, {"data": [...]}
+    dataset: str | None = Field(None, pattern="^(all|spot|fut|weekly|monthly)$")
+    scope: str | None = Field(None, pattern="^(all|before|after)$")
+    date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    confirm: str = Field("", max_length=10)
 
 
 @app.post("/internal/admin/fyers/jobs")
 def fyers_job(body: JobIn, who=Depends(hp_admin)):
     if not body.indices or any(i not in fy.INDICES for i in body.indices):
-        raise HTTPException(422, "Choose NIFTY, BANKNIFTY and / or SENSEX")
-    if body.start and body.start > datetime.now(fy.IST).date().isoformat():
+        raise HTTPException(422, "Choose scripts from the list")
+    if body.idx and body.idx != "all" and body.idx not in fy.INDICES:
+        raise HTTPException(422, "No such script")
+    if body.pick and (set(body.pick) - {"symbols", "groups", "data"} or any(x not in fy.INDICES for x in body.pick.get("symbols") or [])
+                      or set(body.pick.get("groups") or []) - {"index", "fno", "spot"} or set(body.pick.get("data") or []) - {"spot", "futures", "options"}):
+        raise HTTPException(422, "Wrong choice of scripts")
+    today = datetime.now(fy.IST).date().isoformat()
+    if any(v and v > today for v in (body.start, body.spot_from, body.opt_from)):
         raise HTTPException(422, "The start date is in the future")
+    if body.end and (body.end > today or any(v and v > body.end for v in (body.spot_from, body.opt_from))):
+        raise HTTPException(422, "The end date must be today or earlier, and after the start dates")
+    if body.sets is not None and (any(i not in fy.INDICES or set(v) - {"spot", "futures", "weekly", "monthly"} for i, v in body.sets.items())
+                                  or not any(any(v.values()) for v in body.sets.values())):
+        raise HTTPException(422, "Tick at least one thing to download")
+    if body.starts is not None and any(i not in fy.INDICES or set(v) - {"spot", "fut", "opt", "weekly", "monthly"} or any(not re.match(r"^\d{4}-\d{2}-\d{2}$", x) for x in v.values())
+                                       for i, v in body.starts.items()):
+        raise HTTPException(422, "Wrong start dates")
+    if body.kind == "delete":
+        if body.scope in ("before", "after") and not body.date:
+            raise HTTPException(422, "Give the date")
+        if (body.idx in (None, "all") and body.dataset in (None, "all") and (body.scope or "all") == "all") and body.confirm != "CLEAR":
+            raise HTTPException(422, "Type CLEAR to clear everything")
+    if body.kind == "depth" and "indices" not in body.model_fields_set:   # owner 2026-11-29: the depth of every script (stocks, futures, indices)
+        body.indices = list(fy.INDICES)
     with pool.connection() as c:
         s = fy.settings(c)
-        if body.kind in ("bulk", "speed") and not s["consent_on"]:
+        if body.kind == "fut_fill" and not (s.get("fut_holes") or []):
+            raise HTTPException(422, "No missing futures days — check the gaps first")
+        if body.kind in ("bulk", "speed", "update", "fut_fill") and not s["consent_on"]:
             raise HTTPException(409, "Record Fyers' written consent first (Compliance) — storing a copy of Fyers data needs it")
         if c.execute("SELECT 1 FROM fyers_jobs WHERE kind = %s AND status IN ('queued', 'running', 'waiting', 'paused')", (body.kind,)).fetchone():
             raise HTTPException(409, "This one is already queued or running — pause or cancel it first")
+        if body.kind in ("bulk", "update", "delete", "speed", "gap_scan", "fut_fill") and c.execute(
+                "SELECT 1 FROM fyers_jobs WHERE kind IN ('bulk', 'update', 'delete', 'speed', 'nightly', 'gap_scan', 'fut_fill', 'dhan_scan', 'dhan_check', "
+                "'dhan_fill') AND status IN ('queued', 'running', 'waiting', 'paused')").fetchone():
+            raise HTTPException(409, "One data job at a time — let the running one finish, or cancel it first")
         jid = c.execute("INSERT INTO fyers_jobs (kind, params, by_admin) VALUES (%s, %s, %s) RETURNING id",
                         (body.kind, json.dumps(body.model_dump(exclude={"kind"})), who)).fetchone()["id"]
     return {"ok": True, "id": jid}
@@ -444,7 +1131,7 @@ def fyers_job_action(jid: int, body: JobAction, _=Depends(hp_admin)):
             c.execute("UPDATE fyers_jobs SET status = 'queued', message = '', wait_until = NULL WHERE id = %s", (jid,))
         elif body.action == "cancel" and j["status"] not in ("done", "cancelled"):
             c.execute("UPDATE fyers_jobs SET status = 'cancelled', message = 'Cancelled', ended_at = now() WHERE id = %s", (jid,))
-        elif body.action == "retry_failed" and j["kind"] == "bulk":
+        elif body.action == "retry_failed" and j["kind"] in ("bulk", "update", "nightly"):
             c.execute("UPDATE fyers_manifest SET status = 'pending', attempts = 0 WHERE status = 'failed'")
             if j["status"] in ("done", "failed"):
                 c.execute("UPDATE fyers_jobs SET status = 'queued', message = '', ended_at = NULL WHERE id = %s", (jid,))
@@ -452,4 +1139,1083 @@ def fyers_job_action(jid: int, body: JobAction, _=Depends(hp_admin)):
             err = HTTPException(409, f"Not possible while it is {j['status']}")
     if err:
         raise err
+    return {"ok": True}
+
+
+# ── Backtest engine — in the Lens app for every approved Lens user (owner 2026-11-21: "all the backtest features in the Lens app, not
+# under the admin"; each person's runs and results are their own). Hyperplane's admin keeps only the control: building the data blocks.
+from . import blocks as _blocks, lab as _lab                                 # noqa: E402
+from .engine import indicators as _ind, market as _market, optimise as _opt, sim as _sim, strategy as _strat     # noqa: E402
+from .engine import runner as _runner                                          # noqa: E402 (which machine: LENS_HOST)
+from .engine import formulas as _fx                                            # noqa: E402 (the ready-made formulas, 2026-11-29)
+from . import session as _session                                              # noqa: E402 (each market's hours: NSE · MCX, round 58)
+
+RUN_COLS = "id, name, status, message, progress, created_at, started_at, ended_at, ms, quant_id"
+PER_USER_OPEN, ALL_OPEN = 3, 20
+
+
+def _blocks_view(c=None):
+    """what each index's backtest data holds — with its trading days (the builder's warm-up buffer) and whether newer downloads are still
+    being added (owner 2026-11-24: "keep the Lens app and the data always in sync")"""
+    sync = {}
+    if c is not None:
+        busy = c.execute("SELECT 1 FROM bt_runs WHERE kind = 'blocks' AND status IN ('queued', 'running')").fetchone()
+        for r in c.execute("SELECT idx, max(updated_at) AS t FROM fyers_manifest WHERE status = 'done' GROUP BY idx").fetchall():
+            sync[r["idx"]] = (r["t"], bool(busy))
+    out = {}
+    for k, v in _blocks.summaries().items():
+        built = datetime.strptime(v["built_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=fy.IST) if v.get("built_at") else None
+        newer, busy = sync.get(k, (None, False))
+        ses = _session.of(k)                                      # round 58: each instrument's market and hours (NSE · MCX)
+        out[k] = {"market": ses["kind"], "name": (fy.INDICES.get(k) or {}).get("name", k), "open": ses["open"], "close": ses["close"],
+                  "last_minute": ses["last"], "days": v["days"], "first": v["first"], "last": v["last"], "with_options": v["with_options"],
+                  "with_futures": v.get("with_futures", 0),
+                  "weekly": v.get("weekly", 0), "monthly": v.get("monthly", 0), "kinds": v.get("kinds"), "width": v.get("width", 25),
+                  "opt_first": v.get("opt_first"), "opt_last": v.get("opt_last"), "dates": _blocks.trading_days(k), "built_at": v.get("built_at"),
+                  "behind": bool(newer and built and newer > built), "refreshing": busy}
+    return out
+
+
+@app.get("/api/bt/info")
+def bt_info(u=Depends(current)):
+    with pool.connection() as c:
+        lots = c.execute("SELECT idx, lot FROM lot_sizes ORDER BY idx").fetchall()
+        lim = _limits(c)
+        view = _blocks_view(c)
+    return {"data": view, "lots": lots, "sample": _strat.SAMPLE, "timeframes": list(_ind.TIMEFRAMES),
+            "opt_limits": {"combos": lim["opt_max_combos"], "hours": lim["opt_max_hours"]},
+            # (owner 2026-12-06: not Quantman's — never offered in the builder: strategy.NO_QUANTMAN)
+            "catalogue": {k: {"params": v[0], "outputs": [o for o in v[1] if o not in _strat.NO_QUANTMAN], "choices": _ind.CHOICES.get(k, {}), "daily": k in _ind.DAILY}
+                          for k, v in _ind.CATALOGUE.items()},
+            # owner 2026-11-29: hundreds of ready-made formula indicators (engine/formulas.py) — the list only; POST /api/bt/formula builds one
+            "formulas": [{k: f[k] for k in ("key", "name", "group", "about", "unit", "vol")} for f in _fx.library()]}
+
+
+class FormulaIn(Model):
+    key: str = Field(max_length=60)
+    index: str = Field(max_length=30)
+    taken: list[str] = Field(default_factory=list, max_length=2000)
+
+
+@app.post("/api/bt/formula")
+def bt_formula(body: FormulaIn, u=Depends(current)):
+    """a ready-made formula as quant items for this script's market (its first minute: NSE 09:15 · MCX 09:00): its base indicators and the
+    Math item, ids not in `taken`"""
+    if body.index not in fy.INDICES:
+        raise HTTPException(422, "No such script")
+    f = _fx.by_key(_session.of(body.index)).get(body.key)
+    if not f:
+        raise HTTPException(404, "No such formula")
+    pre = re.sub(r"[^A-Za-z0-9]+", "_", f["key"]).strip("_")[:24]
+    items, math = _fx.build(f, f"fx_{pre}", body.taken, source="fut" if f["vol"] and _session.of(body.index) is _session.NSE
+                            and fy.INDICES[body.index].get("grp") == "index" else "spot")
+    return {"items": items + [math]}
+
+
+# ── quant templates (owner 2026-12-10): CE buy / PE buy / Range selling × High frequency / Intraday / Swing, Default or Trained agent;
+# "+ Add similar indicators" — worked out by the engine (bt_runs kind 'tpl', engine/tplmake.py on the Rust template maker) ──
+class TplIn(Model):
+    index: str = Field(pattern=r"^[A-Z0-9&\-_]{1,30}$")
+    kind: str = Field(pattern="^(ce_buy|pe_buy|range_sell)$")
+    style: str = Field(pattern="^(hf|intraday|swing)$")
+    source: str = Field("default", pattern="^(default|agent)$")
+
+
+class TplSuggestIn(Model):
+    strategy: dict
+    side: str = Field("entry", pattern="^(entry|exit)$")
+
+
+def _tpl_start(c, u, job, name):
+    _rate("tpl", u["id"], 60, 3600)
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+        raise HTTPException(429, f"You already have {PER_USER_OPEN} jobs waiting or running — let one finish first")
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+        raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+    return c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('tpl', %s, %s, %s) RETURNING id",
+                     (name, json.dumps(job), u["id"])).fetchone()["id"]
+
+
+@app.get("/api/tpl/options")
+def tpl_options(index: str = Query("NIFTY", pattern=r"^[A-Z0-9&\-_]{1,30}$"), u=Depends(current)):
+    from .engine import kb as _kb, tpl as _tp
+    grp = (fy.INDICES.get(index) or {}).get("grp") or "index"
+    with pool.connection() as c:
+        ev = {f"{k}|{st}": _kb.KB(c, k, st, grp).evidence for k in _tp.KINDS for st in _tp.STYLES}
+    return {"kinds": [{"key": k, "label": v, "about": _tp.KIND_ABOUT[k]} for k, v in _tp.KINDS.items()],
+            "styles": [{"key": k, "label": v["label"], "about": v["about"]} for k, v in _tp.STYLES.items()],
+            "sources": [{"key": k, "label": v} for k, v in _tp.SOURCES.items()], "evidence": ev}
+
+
+@app.post("/api/tpl/make")
+def tpl_make(body: TplIn, u=Depends(current)):
+    if body.index not in fy.INDICES:
+        raise HTTPException(422, "No such script")
+    with pool.connection() as c:
+        # "different from my quants": the days this person's own quants on this instrument traded (their latest finished runs)
+        days = c.execute("SELECT DISTINCT t ->> 'day' AS d FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id AND r.status = 'done', "
+                         "jsonb_array_elements(r.trades) t WHERE q.user_id = %s AND q.strategy ->> 'index' = %s", (u["id"], body.index)).fetchall()
+        job = {"mode": "make", **body.model_dump(), "avoid_days": sorted(r["d"] for r in days if r["d"])}
+        rid = _tpl_start(c, u, job, f"Template: {body.index} {body.kind} {body.style}")
+    return {"run_id": rid}
+
+
+@app.post("/api/tpl/suggest")
+def tpl_suggest(body: TplSuggestIn, u=Depends(current)):
+    s = body.strategy
+    if len(json.dumps(s)) > 200_000:
+        raise HTTPException(413, "The quant is too large")
+    if (s.get("index") or "") not in fy.INDICES or not s.get("cases"):
+        raise HTTPException(422, "Choose an instrument and add a case first")
+    try:
+        _strat.normalize(copy.deepcopy(s))
+    except _strat.Invalid as e:
+        raise HTTPException(422, str(e))
+    with pool.connection() as c:
+        rid = _tpl_start(c, u, {"mode": "suggest", "index": s["index"], "strategy": s, "side": body.side}, f"Suggestions: {s['index']} {body.side}")
+    return {"run_id": rid}
+
+
+@app.get("/api/tpl/{rid}")
+def tpl_get(rid: int, u=Depends(current)):
+    with pool.connection() as c:
+        r = c.execute(f"SELECT {RUN_COLS}, result FROM bt_runs WHERE id = %s AND kind = 'tpl' AND user_id = %s", (rid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
+
+
+@app.get("/api/bt/runs")
+def bt_runs(u=Depends(current)):
+    with pool.connection() as c:
+        return c.execute(f"SELECT {RUN_COLS}, result -> 'metrics' AS metrics, strategy ->> 'index' AS idx, strategy ->> 'from' AS d_from, "
+                         "strategy ->> 'to' AS d_to FROM bt_runs WHERE kind = 'backtest' AND user_id = %s ORDER BY id DESC LIMIT 100", (u["id"],)).fetchall()
+
+
+class BtRunIn(Model):
+    name: str = Field("", max_length=80)
+    strategy: dict
+
+
+@app.post("/api/bt/runs")
+def bt_new(body: BtRunIn, u=Depends(current)):
+    _rate("bt-run", str(u["id"]), 60, 3600)
+    if len(json.dumps(body.strategy)) > 200_000:
+        raise HTTPException(422, "The strategy is too large")
+    try:
+        s = _strat.normalize(body.strategy)
+    except _strat.Invalid as e:
+        raise HTTPException(422, str(e))
+    with pool.connection() as c:
+        mine = c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"]
+        if mine >= PER_USER_OPEN:
+            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+            raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('backtest', %s, %s, %s) RETURNING id",
+                        (body.name or s["name"], json.dumps(body.strategy), u["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+@app.get("/api/bt/runs/{rid}")
+def bt_run(rid: int, u=Depends(current)):
+    with pool.connection() as c:
+        r = c.execute(f"SELECT {RUN_COLS}, strategy, result, trades FROM bt_runs WHERE id = %s AND kind = 'backtest' AND user_id = %s",
+                      (rid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "No such backtest")
+    return r
+
+
+@app.get("/api/bt/runs/{rid}/trades/{no}")
+def bt_trade_path(rid: int, no: int, u=Depends(current)):
+    """one trade's profit minute by minute (the result page's trade chart), worked out again from the stored minutes"""
+    with pool.connection() as c:
+        r = c.execute("SELECT strategy ->> 'index' AS idx, trades -> %s::int AS t FROM bt_runs WHERE id = %s AND kind = 'backtest' AND user_id = %s",
+                      (no - 1, rid, u["id"])).fetchone()
+    if not r or not r["t"] or r["t"].get("no") != no:
+        raise HTTPException(404, "No such trade")
+    if "xm" not in r["t"]:
+        raise HTTPException(409, "This backtest is older than the trade charts — Copy and edit, then run it to see them")
+    try:
+        return _sim.trade_path(r["idx"], r["t"])
+    except _market.NoData as e:
+        raise HTTPException(409, str(e))
+
+
+class BtAction(Model):
+    action: str = Field(pattern="^(cancel|delete|resume|pause)$")
+
+
+# owner 2026-12-05 ("a pause button for all the optimizations, restart from the pause"): the methods whose engine saves its place when paused
+PAUSABLE = ("grid", "smart", "genmut", "smartauto")
+
+
+@app.post("/api/bt/runs/{rid}")
+def bt_action(rid: int, body: BtAction, u=Depends(current)):
+    with pool.connection() as c:
+        if body.action == "cancel":
+            n = c.execute("UPDATE bt_runs SET status = 'cancelled', message = 'Cancelled', ended_at = now() WHERE id = %s AND user_id = %s "
+                          "AND status IN ('queued', 'running', 'paused')", (rid, u["id"])).rowcount
+        elif body.action == "pause":                              # the engine sees it within ~2 s, saves its place and ends as 'paused'
+            n = c.execute("UPDATE bt_runs SET status = 'paused', message = 'Pausing…' WHERE id = %s AND user_id = %s AND kind = 'optimise' "
+                          "AND status IN ('queued', 'running') AND strategy ->> 'method' = ANY(%s)", (rid, u["id"], list(PAUSABLE))).rowcount
+        elif body.action == "resume":                             # owner 2026-11-26: an optimization stopped or failed carries on from where it was
+            if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+                raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests or optimizations waiting or running — let one finish first")
+            if not c.execute("SELECT 1 FROM bt_runs WHERE id = %s AND user_id = %s", (rid, u["id"])).fetchone():
+                raise HTTPException(404, "Not found")           # ownership first, before reading anything of the run (2026-12-10)
+            ck = c.execute("SELECT tested FROM opt_checkpoints WHERE run_id = %s", (rid,)).fetchone()
+            if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running') AND id <> %s",
+                         (u["id"], rid)).fetchone():
+                raise HTTPException(429, "One search at a time — let the running one finish, or pause it")
+            n = c.execute("UPDATE bt_runs SET status = 'queued', message = %s, started_at = NULL, ended_at = NULL WHERE id = %s AND user_id = %s "
+                          "AND kind = 'optimise' AND status IN ('failed', 'cancelled', 'paused')",
+                          (f"Resuming from {ck['tested']:,} settings tested" if ck else "Starting again", rid, u["id"])).rowcount
+        else:
+            n = c.execute("DELETE FROM bt_runs WHERE id = %s AND user_id = %s AND kind IN ('backtest', 'optimise') AND status NOT IN ('queued', 'running')",
+                          (rid, u["id"])).rowcount
+    if not n:
+        raise HTTPException(409, "Not possible now")
+    return {"ok": True}
+
+
+# ── the admin's control (Hyperplane ⚙ Admin → Lens admin → Fyers Data Lab → Backtest data): the data blocks and today's lot sizes ──
+@app.get("/internal/admin/bt/info")
+def bt_admin_info(_=Depends(hp_admin)):
+    with pool.connection() as c:
+        lots = c.execute("SELECT idx, lot, source, updated_at FROM lot_sizes ORDER BY idx").fetchall()
+        builds = c.execute("SELECT id, status, message, progress, result, by_admin, created_at, ended_at, ms FROM bt_runs WHERE kind = 'blocks' "
+                           "ORDER BY id DESC LIMIT 5").fetchall()
+        usage = c.execute("SELECT count(*) AS runs, count(DISTINCT user_id) AS people, count(*) FILTER (WHERE status IN ('queued', 'running')) AS open "
+                          "FROM bt_runs WHERE kind = 'backtest' AND created_at > now() - interval '7 days'").fetchone()
+        limits = _limits(c)
+        searches = c.execute("SELECT count(*) AS n, count(*) FILTER (WHERE status IN ('queued', 'running')) AS open FROM bt_runs WHERE kind = 'optimise' "
+                             "AND created_at > now() - interval '7 days'").fetchone()
+    return {"blocks": _blocks.summaries(), "lots": lots, "builds": builds, "usage": usage, "limits": limits, "searches": searches}
+
+
+class LimitsIn(Model):
+    opt_max_combos: int | None = Field(None, ge=100, le=_opt.GRID_MAX)
+    opt_max_hours: float | None = Field(None, ge=0.25, le=72)
+    dl_at_once: int | None = Field(None, ge=1, le=8)                      # Fyers pieces at once (shared limiter: never above 80 % of the plan)
+    engine_workers: int | None = Field(None, ge=1, le=16)                 # backtests at once
+    search_cores: int | None = Field(None, ge=1, le=32)                   # cores for one best-settings search
+    profile: str | None = Field(None, pattern="^(server|local|custom)$")   # the admin's Local / Server switch
+
+
+@app.post("/internal/admin/bt/limits")
+def bt_limits(body: LimitsIn, who=Depends(hp_admin)):
+    sets = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not sets:
+        raise HTTPException(422, "Nothing to change")
+    if _runner.host() != "server" and sets.get("profile") == "server":     # owner 2026-12-10: the laptop keeps Local (sized to itself)
+        raise HTTPException(422, "This is a laptop / PC — it keeps Local. The server sets its own Server settings when Lens runs there.")
+    if _runner.host() == "server":                            # owner 2026-11-26: production always runs the Server settings (the free server)
+        if sets.get("profile") == "local":
+            raise HTTPException(422, "This is the server — Local is for the laptop. The server keeps the Server settings.")
+        words = {"dl_at_once": "downloads at once", "engine_workers": "backtests at once", "search_cores": "cores a search",
+                 "opt_max_combos": "combinations", "opt_max_hours": "hours"}
+        with pool.connection() as c:                           # (the Server settings follow the engine's own share: runner.server_limits)
+            r = c.execute("SELECT machine FROM lens_limits WHERE id = 1").fetchone()
+        lim = _runner.server_limits((r and r["machine"]) or {})
+        over = [f"{sets[k]:g} {words[k]} (at most {v:g})" for k, v in lim.items() if k in sets and sets[k] > v]
+        if over:
+            raise HTTPException(422, f"This is the server — it keeps the Server settings: {', '.join(over)}")
+    with pool.connection() as c:
+        c.execute(f"UPDATE lens_limits SET {', '.join(f'{k} = %s' for k in sets)}, updated_by = %s, updated_at = now() WHERE id = 1", (*sets.values(), who))
+    return {"ok": True}
+
+
+class BlocksIn(Model):
+    indices: list[str] = Field(default_factory=lambda: list(fy.INDICES), max_length=3)
+    width: int = Field(25, ge=5, le=60)
+
+
+@app.post("/internal/admin/bt/blocks")
+def bt_blocks(body: BlocksIn, who=Depends(hp_admin)):
+    if not body.indices or any(i not in fy.INDICES for i in body.indices):
+        raise HTTPException(422, "Choose NIFTY, BANKNIFTY and / or SENSEX")
+    with pool.connection() as c:
+        if c.execute("SELECT 1 FROM bt_runs WHERE kind = 'blocks' AND status IN ('queued', 'running')").fetchone():
+            raise HTTPException(409, "A data build is already running")
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, by_admin) VALUES ('blocks', 'Build data blocks', %s, %s) RETURNING id",
+                        (body.model_dump_json(), who)).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+# ── Quants (saved backtest strategies) in folders, favourites, the dashboard, the account (owner 2026-11-21: "treat the app like Hyperplane —
+# side nav with Dashboard and Quants; folders one level; create quant on top; the builder; the result page"). One quant = one id = one
+# result (owner 2026-11-21): once it has run, its strategy never changes and it never runs again — "Copy and edit" makes a new quant. ──
+def _set_session(request, response, uid, ver):
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(COOKIE, _signer().dumps({"id": uid, "v": ver}), max_age=SESSION_SECONDS, httponly=True, samesite="strict", secure=secure, path="/")
+
+
+QUANT_COLS = ("q.id, q.name, q.folder_id, f.name AS folder, q.favourite, q.created_at, q.updated_at, q.strategy ->> 'index' AS idx, "
+              "q.strategy ->> 'from' AS d_from, q.strategy ->> 'to' AS d_to, r.id AS run_id, r.status, r.progress, r.message, r.ended_at, "
+              "r.result -> 'metrics' AS metrics, (SELECT count(*) FROM bt_runs o WHERE o.quant_id = q.id AND o.kind = 'optimise')::int AS optimizations, "
+              "(SELECT count(*) FROM bt_runs o WHERE o.quant_id = q.id AND o.kind = 'optimise' AND o.starred)::int AS optimizations_starred, "
+              # round 58: a commodity quant (its instrument an MCX commodity) — the Lens app's "Quant – Commodity" tab
+              "coalesce((SELECT ls.grp = 'commodity' FROM lens_scripts ls WHERE ls.symbol = q.strategy ->> 'index'), false) AS commodity")
+QUANT_FROM = "FROM lens_quants q LEFT JOIN lens_folders f ON f.id = q.folder_id LEFT JOIN bt_runs r ON r.id = q.last_run_id"
+
+
+def _quant(c, qid, uid):
+    q = c.execute("SELECT * FROM lens_quants WHERE id = %s AND user_id = %s", (qid, uid)).fetchone()
+    if not q:
+        raise HTTPException(404, "No such quant")
+    return q
+
+
+def _folder_ok(c, fid, uid):
+    if fid is not None and not c.execute("SELECT 1 FROM lens_folders WHERE id = %s AND user_id = %s", (fid, uid)).fetchone():
+        raise HTTPException(422, "No such folder")
+
+
+@app.get("/api/dash")
+def dash(u=Depends(current)):
+    with pool.connection() as c:
+        k = c.execute("SELECT (SELECT count(*) FROM lens_quants WHERE user_id = %(u)s) AS quants, (SELECT count(*) FROM lens_folders WHERE user_id = %(u)s) AS folders, "
+                      "count(*) AS runs, count(*) FILTER (WHERE created_at >= date_trunc('month', now())) AS runs_month, "
+                      "count(*) FILTER (WHERE status IN ('queued', 'running')) AS running, count(*) FILTER (WHERE status = 'done') AS done "
+                      "FROM bt_runs WHERE kind = 'backtest' AND user_id = %(u)s", {"u": u["id"]}).fetchone()
+        fav = c.execute(f"SELECT {QUANT_COLS} {QUANT_FROM} WHERE q.user_id = %s AND q.favourite ORDER BY q.updated_at DESC LIMIT 12", (u["id"],)).fetchall()
+        recent = c.execute("SELECT r.id, r.status, r.progress, r.created_at, r.ended_at, r.ms, r.result -> 'metrics' AS metrics, r.quant_id, q.name "
+                           "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.kind = 'backtest' AND r.user_id = %s "
+                           "ORDER BY r.id DESC LIMIT 8", (u["id"],)).fetchall()
+        best = c.execute(f"SELECT {QUANT_COLS} {QUANT_FROM} WHERE q.user_id = %s AND r.status = 'done' "
+                         "ORDER BY (r.result -> 'metrics' ->> 'profit')::float DESC LIMIT 1", (u["id"],)).fetchone()
+    return {"counts": k, "favourites": fav, "recent": recent, "best": best, "data": _blocks_view()}
+
+
+class FolderIn(Model):
+    name: str = Field(min_length=1, max_length=60)
+
+
+# ── Lens Live: broker accounts (owner 2026-12-09: "enter those details in Lens … not in the chat") — each person's own; secrets sealed and
+# never sent back (live/accounts.py) ──
+from .live import accounts as _acc                                             # noqa: E402
+
+
+class BrokerIn(Model):
+    broker: str = Field(..., max_length=20)
+    label: str = Field("", max_length=60)
+    values: dict[str, str | None] = Field(default_factory=dict)
+    clear: list[str] = Field(default_factory=list, max_length=10)
+
+
+class BrokerEdit(Model):
+    label: str | None = Field(None, max_length=60)
+    values: dict[str, str | None] = Field(default_factory=dict)
+    clear: list[str] = Field(default_factory=list, max_length=10)
+    delete: bool = False
+
+
+@app.get("/api/brokers")
+def brokers(u=Depends(current)):
+    with pool.connection() as c:
+        rows = c.execute("SELECT * FROM live_accounts WHERE user_id = %s ORDER BY id", (u["id"],)).fetchall()
+    return {"forms": _acc.forms(), "accounts": [_acc.out(r) for r in rows if r["broker"] in _acc.FORMS], "server_ip": os.environ.get("LENS_PUBLIC_IP") or None}
+
+
+@app.post("/api/brokers")
+def broker_new(body: BrokerIn, u=Depends(current)):
+    _rate("broker", str(u["id"]), 30, 3600)
+    try:
+        cid, public, sealed = _acc.check(body.broker, body.values)
+    except _acc.Bad as e:
+        raise HTTPException(422, str(e))
+    with pool.connection() as c:
+        if c.execute("SELECT count(*) AS n FROM live_accounts WHERE user_id = %s", (u["id"],)).fetchone()["n"] >= _acc.MAX_ACCOUNTS:
+            raise HTTPException(429, f"{_acc.MAX_ACCOUNTS} broker accounts at most")
+        r = c.execute("INSERT INTO live_accounts (user_id, broker, label, client_id, public, sealed) VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb) "
+                      "ON CONFLICT (user_id, broker, client_id) DO NOTHING RETURNING *",
+                      (u["id"], body.broker, body.label, cid, _acc.to_json(public), _acc.to_json(sealed))).fetchone()
+    if not r:
+        raise HTTPException(409, "This account is already saved — edit it instead")
+    return _acc.out(r)
+
+
+@app.post("/api/brokers/{aid}")
+def broker_edit(aid: int, body: BrokerEdit, u=Depends(current)):
+    _rate("broker", str(u["id"]), 30, 3600)
+    with pool.connection() as c:
+        old = c.execute("SELECT * FROM live_accounts WHERE id = %s AND user_id = %s", (aid, u["id"])).fetchone()
+        if not old:
+            raise HTTPException(404, "Not found")
+        if body.delete:
+            c.execute("DELETE FROM live_accounts WHERE id = %s AND user_id = %s", (aid, u["id"]))
+            return {"ok": True}
+        req = {f[0] for f in _acc.FORMS[old["broker"]]["fields"] if f[3]}
+        old = dict(old, sealed={k: v for k, v in old["sealed"].items() if k not in body.clear or k in req})   # an optional secret can be removed
+        try:
+            cid, public, sealed = _acc.check(old["broker"], body.values, old)
+        except _acc.Bad as e:
+            raise HTTPException(422, str(e))
+        if cid != old["client_id"] and c.execute("SELECT 1 FROM live_accounts WHERE user_id = %s AND broker = %s AND client_id = %s AND id <> %s",
+                                                 (u["id"], old["broker"], cid, aid)).fetchone():
+            raise HTTPException(409, "Another saved account has this ID")
+        r = c.execute("UPDATE live_accounts SET label = %s, client_id = %s, public = %s::jsonb, sealed = %s::jsonb, updated_at = now() "
+                      "WHERE id = %s AND user_id = %s RETURNING *",
+                      (old["label"] if body.label is None else body.label, cid, _acc.to_json(public), _acc.to_json(sealed), aid, u["id"])).fetchone()
+    return _acc.out(r)
+
+
+def _own_account(c, aid, u):
+    r = c.execute("SELECT * FROM live_accounts WHERE id = %s AND user_id = %s", (aid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    if r["broker"] not in ("shoonya", "flattrade"):
+        raise HTTPException(422, "This account does not place orders")
+    return r
+
+
+def _order_log(c, aid, kind, detail, tag=None, oid=None, dep=None):
+    c.execute("INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+              (aid, dep, kind, tag, oid, json.dumps(detail, default=str)))
+
+
+@app.post("/api/brokers/{aid}/connect")
+def broker_connect(aid: int, u=Depends(current)):
+    """sign in now (Shoonya: user id + password + the TOTP, no browser) and read the funds — nothing is ordered"""
+    _rate("broker_login", str(aid), 6, 3600)                     # (a broker locks an account after a few wrong sign-ins)
+    from .live.brokers.base import BrokerError
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        n = _acc.broker_of(row)
+        if row["broker"] == "flattrade":                          # its sign-in is Flattrade's own page: it comes back to the callback below
+            if "api_key" not in (row["sealed"] or {}):
+                raise HTTPException(422, "Save the API key first")
+            return {"url": n.auth_url()}
+        try:
+            who = n.login()
+            funds = n.funds()
+        except BrokerError as e:
+            n.token = None
+            _acc.keep_session(c, aid, n, note=f"Sign-in failed: {e}"[:300])
+            _order_log(c, aid, "connect", {"ok": False, "why": str(e)})
+            c.commit()
+            raise HTTPException(422, f"{row['broker'].title()} refused the sign-in: {e}")
+        _acc.keep_session(c, aid, n, who, note="")
+        _order_log(c, aid, "connect", {"ok": True, "name": who.get("name")})
+        r = c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone()
+    return {"account": _acc.out(r), "name": who.get("name"), "funds": funds}
+
+
+@app.get("/api/brokers/flattrade/callback")
+def flattrade_callback(code: str = Query("", max_length=200), client: str = Query("", max_length=40), u=Depends(current)):
+    """Flattrade's Redirect URL (owner 2026-12-11): https://<Lens>/api/brokers/flattrade/callback?code=…&client=… — the signed-in person's
+    Flattrade account with that client id gets the day's token; then back to the Brokers page"""
+    from fastapi.responses import RedirectResponse
+    from .live.brokers.base import BrokerError
+    if not code:
+        return RedirectResponse("/brokers?flattrade=no-code", 303)
+    with pool.connection() as c:
+        row = c.execute("SELECT * FROM live_accounts WHERE user_id = %s AND broker = 'flattrade' AND (upper(client_id) = upper(%s) OR %s = '') "
+                        "ORDER BY id LIMIT 1", (u["id"], client, client)).fetchone()
+        if not row:
+            return RedirectResponse("/brokers?flattrade=no-account", 303)
+        n = _acc.broker_of(row)
+        try:
+            who = n.exchange(code)
+        except BrokerError as e:
+            _acc.keep_session(c, row["id"], n, note=f"Sign-in failed: {e}"[:300])
+            _order_log(c, row["id"], "connect", {"ok": False, "why": str(e)})
+            return RedirectResponse("/brokers?flattrade=failed", 303)
+        _acc.keep_session(c, row["id"], n, who)
+        _order_log(c, row["id"], "connect", {"ok": True, "name": who.get("name")})
+    return RedirectResponse("/brokers?flattrade=ok", 303)
+
+
+@app.post("/api/brokers/{aid}/test-order")
+def broker_test_order(aid: int, u=Depends(current)):
+    """owner 2026-12-11 ("I want to test placing the order in Shoonya"): a REAL order that cannot fill — buy 1 lot of a cheap NIFTY option of the
+    nearest expiry at half its last price — read back from the order book, then cancelled at once. Every step is returned and logged."""
+    _rate("broker_test", str(aid), 10, 3600)
+    from .live.brokers.base import BrokerError, Contract, round_tick
+    import time as _t
+    steps = []
+
+    def step(ok, text):
+        steps.append({"ok": ok, "text": text})
+
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        n = _acc.broker_of(row)
+        col = "shoonya" if row["broker"] == "shoonya" else "flattrade"
+        try:
+            if not n.token:
+                who = n.login()
+                _acc.keep_session(c, aid, n, who)
+                step(True, f"Signed in as {who.get('name') or row['client_id']}")
+            else:
+                step(True, "Using today's session")
+            snap = _live("/snapshot?kind=OPT&q=NIFTY&limit=2000").get("rows") or []
+            day = datetime.now(fy.IST).date()
+            exp = min((r["label"].split(" ")[1:3] for r in snap if r["label"].startswith("NIFTY ")), default=None,
+                      key=lambda x: datetime.strptime(" ".join(x) + f" {day.year}", "%d %b %Y"))
+            cands = [r for r in snap if r["label"].startswith("NIFTY ") and exp and r["label"].split(" ")[1:3] == exp and r.get("merged")
+                     and 2.0 <= r["merged"]["ltp"] <= 30.0 and r["label"].endswith(" CE")]
+            if not cands:
+                raise HTTPException(422, "No cheap NIFTY option with a live price right now (the market must be open)")
+            pick = max(cands, key=lambda r: r["merged"]["ltp"])
+            _, dd, mon, strike, cp = pick["label"].split(" ")
+            inst = c.execute("SELECT * FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND underlying = 'NIFTY' AND kind = 'OPT' "
+                             "AND to_char(expiry, 'DD Mon') = %s AND abs(strike - %s) < 0.01 AND cp = %s", (f"{dd} {mon}", float(strike), cp)).fetchone()
+            if not inst or not inst.get(col) or not inst["ok"]:
+                raise HTTPException(422, f"{pick['label']} has no checked {row['broker'].title()} symbol in today's instrument map")
+            ltp = float(pick["merged"]["ltp"])
+            px = max(0.05, round_tick(ltp * 0.5, float(inst["tick"] or 0.05), up=False))
+            con = Contract(exch=inst["exch"], tsym=inst[col], lot=int(inst["lot"]), tick=float(inst["tick"] or 0.05))
+            tag = f"LENS-TEST-{int(_t.time())}"
+            step(True, f"Chosen: {pick['label']} ({inst[col]}), last price ₹{ltp:,.2f} — a buy limit at ₹{px:,.2f} for 1 lot ({con.lot}), which cannot fill")
+            oid = n.place(con, "B", con.lot, "LMT", px, product="I", tag=tag)
+            _order_log(c, aid, "test", {"step": "placed", "tsym": con.tsym, "price": px, "qty": con.lot}, tag, oid)
+            step(True, f"Order placed — {row['broker'].title()} order number {oid}")
+            _t.sleep(1.0)
+            st = next((o for o in n.orders() if o.oid == oid), None)
+            step(st is not None, f"In the order book: {st.status if st else 'not found'}" + (f" — {st.reason}" if st and st.reason else "")
+                 + (f" (filled {st.filled})" if st and st.filled else ""))
+            if st and st.status == "open":
+                n.cancel(oid)
+                _t.sleep(1.0)
+                st2 = next((o for o in n.orders() if o.oid == oid), None)
+                step(bool(st2 and st2.status == "cancelled"), f"Cancelled: {st2.status if st2 else 'not found'}")
+                _order_log(c, aid, "test", {"step": "cancelled", "status": st2.status if st2 else None}, tag, oid)
+            _acc.keep_session(c, aid, n)
+        except BrokerError as e:
+            step(False, f"{row['broker'].title()} said: {e}")
+            _order_log(c, aid, "test", {"step": "refused", "why": str(e)})
+            _acc.keep_session(c, aid, n, note=str(e)[:300])
+    return {"ok": all(s_["ok"] for s_ in steps), "steps": steps}
+
+
+@app.get("/api/brokers/{aid}/orders")
+def broker_orders(aid: int, u=Depends(current)):
+    with pool.connection() as c:
+        _own_account(c, aid, u)
+        rows = c.execute("SELECT id, dep_id, at, kind, tag, oid, detail FROM live_orders WHERE account_id = %s ORDER BY id DESC LIMIT 300", (aid,)).fetchall()
+    return {"orders": rows}
+
+
+@app.get("/api/folders")
+def folders(u=Depends(current)):
+    with pool.connection() as c:
+        return c.execute("SELECT f.id, f.name, (SELECT count(*) FROM lens_quants q WHERE q.folder_id = f.id) AS quants FROM lens_folders f "
+                         "WHERE f.user_id = %s ORDER BY f.name", (u["id"],)).fetchall()
+
+
+@app.post("/api/folders")
+def folder_new(body: FolderIn, u=Depends(current)):
+    _rate("folder", str(u["id"]), 60, 3600)
+    with pool.connection() as c:
+        if c.execute("SELECT count(*) AS n FROM lens_folders WHERE user_id = %s", (u["id"],)).fetchone()["n"] >= 100:
+            raise HTTPException(429, "100 folders at most")
+        r = c.execute("INSERT INTO lens_folders (user_id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING id", (u["id"], body.name)).fetchone()
+    if not r:
+        raise HTTPException(409, "You already have a folder with that name")
+    return {"ok": True, "id": r["id"]}
+
+
+class FolderEdit(Model):
+    name: str | None = Field(None, min_length=1, max_length=60)
+    delete: bool = False
+
+
+@app.post("/api/folders/{fid}")
+def folder_edit(fid: int, body: FolderEdit, u=Depends(current)):
+    with pool.connection() as c:
+        _folder_ok(c, fid, u["id"])
+        if body.delete:                                           # its quants stay, outside any folder
+            c.execute("DELETE FROM lens_folders WHERE id = %s AND user_id = %s", (fid, u["id"]))
+        elif body.name:
+            try:
+                c.execute("UPDATE lens_folders SET name = %s WHERE id = %s AND user_id = %s", (body.name, fid, u["id"]))
+            except Exception:                                     # noqa: BLE001 — the unique name
+                raise HTTPException(409, "You already have a folder with that name")
+    return {"ok": True}
+
+
+@app.get("/api/quants")
+def quants(u=Depends(current)):
+    with pool.connection() as c:
+        return c.execute(f"SELECT {QUANT_COLS} {QUANT_FROM} WHERE q.user_id = %s ORDER BY q.updated_at DESC", (u["id"],)).fetchall()
+
+
+class QuantIn(Model):
+    name: str = Field(min_length=1, max_length=80)
+    folder_id: int | None = None
+    strategy: dict
+    run: bool = False
+    fit_dates: bool = False                                      # a sweep's winner: its start moved to the earliest day its warm-up allows
+
+
+EXP_WORDS = {"current_week": "current-week options", "next_week": "next-week options", "current_month": "current-month options", "next_month": "next-month options"}
+
+
+def date_window(s):
+    """the dates a quant may use (owner 2026-11-24: "never a date range outside the data I have, and always keep a buffer for the
+    indicators"): the index's stored days, narrowed to where every option choice it makes is stored, starting only after the indicators'
+    warm-up days. → (earliest start, last day, the reason in words) or None when the index has no data"""
+    d = _blocks.summaries().get(s["index"])
+    if not d:
+        return None
+    lo, hi, why = d["first"], d["last"], [f"{s['index']} data from {d['first']}"]
+    kinds = {x["option"]["expiry"] for x in s["indicators"] if x.get("source") == "opt"}
+    for c in s["cases"]:
+        for g in c["legs"]:
+            if g["segment"] == "option":
+                kinds.add(g["expiry"])
+    for k in sorted(kinds):
+        r = (d.get("kinds") or {}).get(k) or {}
+        if not r.get("first"):
+            raise HTTPException(422, f"No {EXP_WORDS.get(k, k)} are stored for {s['index']} — choose another expiry")
+        if r["first"] > lo:
+            lo, why = r["first"], [f"{EXP_WORDS.get(k, k)} from {r['first']}"]
+        hi = min(hi, r["last"])
+    days, warm = _blocks.trading_days(s["index"]), s["warmup"]["days"]
+    i = next((j for j, x in enumerate(days) if x >= lo), len(days))
+    start = days[min(i + warm, len(days) - 1)] if days else lo
+    if warm:
+        why.append(f"{warm} trading days for the indicators' warm-up ({s['warmup']['by']})")
+    return start, hi, " + ".join(why)
+
+
+def _check_strategy(s):
+    if len(json.dumps(s)) > 200_000:
+        raise HTTPException(422, "The quant is too large")
+    try:
+        n = _strat.normalize(s)
+    except _strat.Invalid as e:
+        raise HTTPException(422, str(e))
+    # round 58 (owner 2026-11-28: "a commodity quant picks only commodities for the other script"): every script a quant reads or trades is
+    # of its own market — a commodity with commodities, an index or a stock with NSE / BSE scripts (their days and hours differ)
+    mine = _session.of(n["index"])["kind"]
+    # a "close" action names its leg by number (leg: n) — only an "open" action carries a leg of its own
+    legs = [g for c in n["cases"] for g in c["legs"]] + [x.get("leg") for c in n["cases"] for a in c.get("adjustments") or []
+                                                          for x in a.get("actions") or [] if isinstance(x, dict)]
+    others = {x.get("script") for x in n.get("indicators") or [] if isinstance(x, dict)} | {g.get("script") for g in legs if isinstance(g, dict)}
+    wrong = sorted(o for o in others if o and o != n["index"] and _session.of(o)["kind"] != mine)
+    if wrong:
+        raise HTTPException(422, f"{n['index']} is {'a commodity' if mine == 'mcx' else 'an NSE / BSE script'}: it can read and trade only "
+                                 f"{'other commodities' if mine == 'mcx' else 'NSE / BSE scripts'} — not {', '.join(wrong)}")
+    w = date_window(n)
+    if w is None:
+        raise HTTPException(422, f"There is no backtest data for {n['index']} yet")
+    start, last, why = w
+    if n["from"] < start or n["to"] > last:
+        raise HTTPException(422, f"Choose dates from {start} to {last} — {why}")
+    return n
+
+
+def _start_run(c, u, q):
+    """a new run of a quant (its strategy as it is now)"""
+    s = _check_strategy(q["strategy"])
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+        raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+        raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('backtest', %s, %s, %s, %s) RETURNING id",
+                    (q["name"], json.dumps(q["strategy"]), u["id"], q["id"])).fetchone()["id"]
+    c.execute("UPDATE lens_quants SET last_run_id = %s WHERE id = %s", (rid, q["id"]))
+    return rid, s
+
+
+@app.post("/api/quants")
+def quant_new(body: QuantIn, u=Depends(current)):
+    _rate("quant", str(u["id"]), 120, 3600)
+    moved = None
+    if body.fit_dates:                                         # (a longer indicator setting needs more history than the quant swept)
+        try:
+            w = date_window(_strat.normalize(body.strategy))
+        except _strat.Invalid as e:
+            raise HTTPException(422, str(e))
+        if w and str(body.strategy.get("from", "")) < w[0]:
+            moved = {"from": body.strategy.get("from"), "to": w[0], "why": w[2]}
+            body.strategy = {**body.strategy, "from": w[0]}
+        if w and str(body.strategy.get("to", "")) > w[1]:
+            body.strategy = {**body.strategy, "to": w[1]}
+    _check_strategy(body.strategy)
+    with pool.connection() as c:
+        _folder_ok(c, body.folder_id, u["id"])
+        if c.execute("SELECT count(*) AS n FROM lens_quants WHERE user_id = %s", (u["id"],)).fetchone()["n"] >= 500:
+            raise HTTPException(429, "500 quants at most — delete some first")
+        q = c.execute("INSERT INTO lens_quants (user_id, folder_id, name, strategy) VALUES (%s, %s, %s, %s) RETURNING *",
+                      (u["id"], body.folder_id, body.name, json.dumps(body.strategy))).fetchone()
+        rid = _start_run(c, u, q)[0] if body.run else None
+    return {"ok": True, "id": q["id"], "run_id": rid, "moved": moved}
+
+
+@app.get("/api/quants/{qid}")
+def quant_get(qid: int, u=Depends(current)):
+    with pool.connection() as c:
+        q = c.execute(f"SELECT {QUANT_COLS}, q.strategy, (SELECT name FROM lens_folders f WHERE f.id = q.folder_id) AS folder_name {QUANT_FROM} "
+                      "WHERE q.id = %s AND q.user_id = %s", (qid, u["id"])).fetchone()
+    if not q:
+        raise HTTPException(404, "No such quant")
+    return q
+
+
+class QuantEdit(Model):
+    name: str | None = Field(None, min_length=1, max_length=80)
+    folder_id: int | None = None
+    move: bool = False                                            # true: set folder_id (None = no folder)
+    strategy: dict | None = None
+    favourite: bool | None = None
+    run: bool = False
+
+
+@app.post("/api/quants/{qid}")
+def quant_edit(qid: int, body: QuantEdit, u=Depends(current)):
+    _rate("quant", str(u["id"]), 300, 3600)
+    if body.strategy is not None:
+        _check_strategy(body.strategy)
+    with pool.connection() as c:
+        q = _quant(c, qid, u["id"])
+        failed = q["last_run_id"] and (c.execute("SELECT status FROM bt_runs WHERE id = %s", (q["last_run_id"],)).fetchone() or {}).get("status") == "failed"
+        if (body.strategy is not None or (body.run and not failed)) and q["last_run_id"]:   # a failed run left no result: it may run again, unchanged
+            raise HTTPException(409, "This quant has run — its result stays as it is. Use Copy and edit to change it.")
+        if body.move:
+            _folder_ok(c, body.folder_id, u["id"])
+            c.execute("UPDATE lens_quants SET folder_id = %s WHERE id = %s", (body.folder_id, qid))
+        if body.name:
+            c.execute("UPDATE lens_quants SET name = %s, updated_at = now() WHERE id = %s", (body.name, qid))
+        if body.strategy is not None:
+            c.execute("UPDATE lens_quants SET strategy = %s, updated_at = now() WHERE id = %s", (json.dumps(body.strategy), qid))
+        if body.favourite is not None:
+            c.execute("UPDATE lens_quants SET favourite = %s WHERE id = %s", (body.favourite, qid))
+        rid = _start_run(c, u, _quant(c, qid, u["id"]))[0] if body.run else None
+    return {"ok": True, "run_id": rid}
+
+
+@app.post("/api/quants/{qid}/delete")
+def quant_delete(qid: int, u=Depends(current)):
+    with pool.connection() as c:
+        _quant(c, qid, u["id"])
+        if c.execute("SELECT 1 FROM bt_runs WHERE quant_id = %s AND status IN ('queued', 'running')", (qid,)).fetchone():
+            raise HTTPException(409, "It is running — cancel the run first")
+        c.execute("DELETE FROM lens_quants WHERE id = %s AND user_id = %s", (qid, u["id"]))
+    return {"ok": True}
+
+
+# ── the portfolio manager (owner 2026-12-02: "I lost ~₹60 L in a month … I need proper portfolio management: select the quants, give
+# the capital, the system identifies the right sizes … save the portfolio … scalability up to ₹100 Cr … I need to sleep in peace"):
+# saved portfolios and their analyses (engine/pm.py, bt_runs kind 'portfolio') ──
+class PmQuant(Model):
+    id: int
+    size: int = Field(1, ge=0, le=1_000_000)                     # the owner's own size: a whole multiple of the quant as built
+
+
+class PmSettings(Model):
+    capital: float = Field(gt=0, le=1e13)
+    limit: float = Field(gt=0, le=1e13)                          # the loss the owner can live with (₹)
+    months: int = Field(2, ge=1, le=3)
+    sure: int = 100                                              # 1-in-20 / 100 / 1000
+    fill_pct: float = Field(10, ge=1, le=50)                     # the most of a minute's traded quantity we may take
+    window: int = Field(3, ge=1, le=10)                          # an order spread over this many minutes
+
+
+class PmIn(Model):
+    name: str = Field(min_length=1, max_length=80)
+    quants: list[PmQuant] = Field(min_length=2, max_length=60)
+    settings: PmSettings
+
+
+PM_COLS = ("p.id, p.name, p.quants, p.settings, p.last_run_id, p.created_at, p.updated_at, r.status AS run_status, r.message AS run_message, "
+           "r.progress AS run_progress, r.ended_at AS run_ended, r.result ->> 'verdict' AS verdict, (r.result ->> 'budget_used_pct')::float AS budget_used")
+
+
+def _pm_check(c, body, uid):
+    if body.settings.sure not in (20, 100, 1000):
+        raise HTTPException(422, "How sure: 1-in-20, 1-in-100 or 1-in-1000")
+    if body.settings.limit > body.settings.capital:
+        raise HTTPException(422, "The loss you can live with can't be more than the capital")
+    ids = [q.id for q in body.quants]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "A quant is in the list twice")
+    have = {r["id"] for r in c.execute("SELECT id FROM lens_quants WHERE user_id = %s AND id = ANY(%s)", (uid, ids)).fetchall()}
+    if have != set(ids):
+        raise HTTPException(404, "One of these quants is not yours or no longer exists")
+
+
+def _pm(c, pid, uid):
+    r = c.execute(f"SELECT {PM_COLS} FROM lens_portfolios p LEFT JOIN bt_runs r ON r.id = p.last_run_id WHERE p.id = %s AND p.user_id = %s",
+                  (pid, uid)).fetchone()
+    if not r:
+        raise HTTPException(404, "No such portfolio")
+    return r
+
+
+@app.get("/api/portfolios")
+def pm_list(u=Depends(current)):
+    with pool.connection() as c:
+        return c.execute(f"SELECT {PM_COLS} FROM lens_portfolios p LEFT JOIN bt_runs r ON r.id = p.last_run_id WHERE p.user_id = %s "
+                         "ORDER BY p.updated_at DESC", (u["id"],)).fetchall()
+
+
+@app.post("/api/portfolios")
+def pm_create(body: PmIn, u=Depends(current)):
+    with pool.connection() as c:
+        _pm_check(c, body, u["id"])
+        if c.execute("SELECT count(*) AS n FROM lens_portfolios WHERE user_id = %s", (u["id"],)).fetchone()["n"] >= 100:
+            raise HTTPException(429, "You have 100 portfolios — delete one first")
+        pid = c.execute("INSERT INTO lens_portfolios (user_id, name, quants, settings) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (u["id"], body.name, json.dumps([q.model_dump() for q in body.quants]), body.settings.model_dump_json())).fetchone()["id"]
+    return {"ok": True, "id": pid}
+
+
+@app.get("/api/portfolios/{pid}")
+def pm_get(pid: int, u=Depends(current)):
+    with pool.connection() as c:
+        p = _pm(c, pid, u["id"])
+        ids = [q["id"] for q in p["quants"]]
+        p["quant_rows"] = c.execute("SELECT q.id, q.name, q.strategy ->> 'index' AS idx, q.last_run_id, r.status AS run_status FROM lens_quants q "
+                                    "LEFT JOIN bt_runs r ON r.id = q.last_run_id WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()
+        if p["last_run_id"]:
+            p["run"] = c.execute(f"SELECT {RUN_COLS}, result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone()
+    return p
+
+
+@app.post("/api/portfolios/{pid}")
+def pm_update(pid: int, body: PmIn, u=Depends(current)):
+    with pool.connection() as c:
+        _pm(c, pid, u["id"])
+        _pm_check(c, body, u["id"])
+        c.execute("UPDATE lens_portfolios SET name = %s, quants = %s, settings = %s, updated_at = now() WHERE id = %s AND user_id = %s",
+                  (body.name, json.dumps([q.model_dump() for q in body.quants]), body.settings.model_dump_json(), pid, u["id"]))
+    return {"ok": True, "id": pid}
+
+
+@app.post("/api/portfolios/{pid}/delete")
+def pm_delete(pid: int, u=Depends(current)):
+    with pool.connection() as c:
+        _pm(c, pid, u["id"])
+        if c.execute("SELECT 1 FROM bt_runs WHERE kind = 'portfolio' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
+                     "AND status IN ('queued', 'running')", (u["id"], pid)).fetchone():
+            raise HTTPException(409, "It is being analysed — wait for it to finish")
+        c.execute("DELETE FROM bt_runs WHERE kind = 'portfolio' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (u["id"], pid))
+        c.execute("DELETE FROM lens_portfolios WHERE id = %s AND user_id = %s", (pid, u["id"]))
+    return {"ok": True}
+
+
+@app.post("/api/portfolios/{pid}/analyse")
+def pm_analyse(pid: int, u=Depends(current)):
+    with pool.connection() as c:
+        p = _pm(c, pid, u["id"])
+        if p["run_status"] in ("queued", "running"):
+            return {"ok": True, "id": p["last_run_id"]}
+        ids = [q["id"] for q in p["quants"]]
+        rows = {r["id"]: r for r in c.execute("SELECT q.id, q.name, q.last_run_id, r.status FROM lens_quants q LEFT JOIN bt_runs r ON r.id = q.last_run_id "
+                                               "WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()}
+        missing = ["Q" + str(i) for i in ids if i not in rows]
+        if missing:
+            raise HTTPException(404, "These quants no longer exist: " + ", ".join(missing) + " — take them out of the portfolio")
+        not_run = [f"Q{i} {rows[i]['name']}" for i in ids if rows[i]["status"] != "done"]
+        if not_run:
+            raise HTTPException(409, "Run these quants' backtests first: " + ", ".join(not_run[:4]))
+        size = {q["id"]: q.get("size", 1) for q in p["quants"]}
+        others = c.execute("SELECT q.id, q.name, q.last_run_id AS run_id FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id "
+                           "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 200",
+                           (u["id"], ids)).fetchall()
+        job = {"portfolio_id": pid, **p["settings"],
+               "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": size[i]} for i in ids],
+               "others": [dict(o) for o in others]}
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+            raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('portfolio', %s, %s, %s) RETURNING id",
+                        (p["name"], json.dumps(job), u["id"])).fetchone()["id"]
+        c.execute("UPDATE lens_portfolios SET last_run_id = %s, updated_at = now() WHERE id = %s", (rid, pid))
+    return {"ok": True, "id": rid}
+
+
+# ── the optimiser (owner 2026-11-21: "probability testing … brute force … to get the best one"): search a quant's settings. The quant
+# itself never changes; a winner becomes a new quant through the normal Run (engine/optimise.py has the method) ──
+class KnobIn(Model):
+    path: list[str | int] = Field(min_length=3, max_length=9)
+    values: list[float | str] = Field(min_length=1, max_length=10_000)          # numbers — or CPR level names (a level knob, owner 2026-11-28)
+    also: list[list[str | int]] = Field([], max_length=3)               # numbers that take the same value (a straddle's other leg)
+    label: str = Field("", max_length=80)
+    scope: str = Field("both", pattern="^(both|entry|exit)$")          # an indicator in both the entry and the exit: vary it for one only
+
+
+class SmartAllow(Model):                                              # the smart optimizer's steps (engine/auto.py)
+    remove: bool = True                                                  # conditions that give little value may go
+    add: bool = True                                                     # one filter from the short list, only when needed
+    target: bool = True                                                  # a target on the legs, only when needed
+    # the genetic mutation (owner 2026-12-05: "add indicators and add indicators with Math as check boxes — it forcefully mutates with the Math"):
+    # ind = it may add indicators to the Entry and the Exit (always — it builds the quant from them); math = the ready-made formulas and the
+    # formulas it builds from the indicators' values too (off: plain indicators only). Stop loss and trailing are tried either way.
+    ind: bool = True
+    math: bool = True
+    math_side: str = Field("both", pattern="^(entry|exit|both)$")    # (owner 2026-12-05: Math in the Entry, the Exit or both)
+    # owner 2026-12-05 ("only for Entry, or Exit, or both — default both; Exit = only the SL, TSL, target and the exit conditions"): what the
+    # genetic mutation / optimization may change
+    focus: str = Field("both", pattern="^(entry|exit|both)$")
+
+
+class OptIn(Model):
+    knobs: list[KnobIn] = Field([], max_length=8)
+    method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers
+    allow: SmartAllow = SmartAllow()
+    target: str = Field("smooth", pattern="^(smooth|sharpe|profit|kelly|ratio|win_pct)$")
+    goals: list[str] | None = Field(None, max_length=8)                   # several goals in priority order (then the target is their score)
+    slippage_pct: float | None = Field(None, ge=0, le=5)                  # the search's slippage on every entry and exit
+    budget: int = Field(300, ge=20, le=_opt.SMART_MAX)
+    oos_pct: int = Field(30, ge=10, le=50)
+    min_trades: int = Field(20, ge=1, le=1000)
+    only_better: bool = True                                             # only settings better than the current quant in every way (the default, owner 2026-11-27)
+    recent_pct: int = Field(20, ge=5, le=50)                             # the recent part for the fade tag: the last N % of the days
+    no_fade: bool = True                                                 # "Still strong lately": only settings without a recent fade (owner 2026-11-27)
+    aim: str = Field("better", pattern="^(better|fade)$")               # the smart optimizer: better in every way · remove the fade (owner 2026-11-27)
+
+
+@app.post("/api/quants/{qid}/optimise")
+def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
+    _rate("optimise", str(u["id"]), 30, 3600)
+    with pool.connection() as c:
+        q = _quant(c, qid, u["id"])
+        _check_strategy(q["strategy"])
+        if body.method in ("smartauto", "genmut"):
+            return _smart_start(c, q, body, u)
+        if not body.knobs:
+            raise HTTPException(422, "Tick at least one number to optimize")
+        try:
+            strat, raw = _opt.split_scope(q["strategy"], [k.model_dump() for k in body.knobs])
+            knobs = _opt.check_knobs(strat, raw)
+        except _strat.Invalid as e:
+            raise HTTPException(422, str(e))
+        total = 1
+        for k in knobs:
+            total *= len(k["values"])
+        if total < 2:
+            raise HTTPException(422, "Give at least one number two or more values to try")
+        if body.goals is not None and (not body.goals or any(g not in _opt.GOALS for g in body.goals) or len(set(body.goals)) != len(body.goals)):
+            raise HTTPException(422, f"Goals are one or more of {', '.join(_opt.GOALS)}, each once")
+        lim = _limits(c)
+        method = body.method if body.method != "auto" else ("grid" if total <= lim["opt_max_combos"] else "smart")
+        if method == "grid" and total > lim["opt_max_combos"]:
+            raise HTTPException(422, f"{total:,} combinations — the admin allows at most {lim['opt_max_combos']:,} in one search. Use the smart search, "
+                                     "fewer values, or ask the admin to raise it (Lens admin → Backtest data → Search limits)")
+        if method == "smart" and body.budget > lim["opt_max_combos"]:
+            raise HTTPException(422, f"The admin allows at most {lim['opt_max_combos']:,} tests in one search")
+        if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running')", (u["id"],)).fetchone():
+            raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+        base = strat if body.slippage_pct is None else {**strat, "options": {**(strat.get("options") or {}), "slippage_pct": body.slippage_pct}}
+        job = {"base": base, "knobs": knobs, "method": method, "target": "score" if body.goals else body.target, "goals": body.goals or [],
+               "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
+               "no_fade": body.no_fade, "budget": total if method == "grid" else min(body.budget, total), "seconds": int(lim["opt_max_hours"] * 3600),
+               "request": body.model_dump()}                     # the setup as asked: "Edit and run again" opens it filled in (owner 2026-11-27)
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
+                        (f"Search: {q['name']}"[:80], json.dumps(job), u["id"], qid)).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+def _smart_start(c, q, body, u):
+    """the smart optimizer (owner 2026-11-27): it chooses the numbers itself — the budget is the settings it may test in all"""
+    lim = _limits(c)
+    if not 10_000 <= body.budget <= lim["opt_max_combos"]:
+        raise HTTPException(422, f"The {'genetic mutation' if body.method == 'genmut' else 'genetic optimization'} tests between 10,000 and "
+                                 f"{lim['opt_max_combos']:,} settings (the admin's limit)")
+    if body.goals is not None and (not body.goals or any(g not in _opt.GOALS for g in body.goals) or len(set(body.goals)) != len(body.goals)):
+        raise HTTPException(422, f"Goals are one or more of {', '.join(_opt.GOALS)}, each once")
+    if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running')", (u["id"],)).fetchone():
+        raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+        raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+    strat = q["strategy"]
+    base = strat if body.slippage_pct is None else {**strat, "options": {**(strat.get("options") or {}), "slippage_pct": body.slippage_pct}}
+    gm = body.method == "genmut"                                    # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
+    if gm and not body.allow.ind:
+        raise HTTPException(422, "Tick “Add indicators” — the genetic mutation builds the quant by adding indicators. To tune only your own "
+                                 "numbers, use the genetic optimization")
+    job = {"base": base, "knobs": [], "method": "genmut" if gm else "smartauto", "target": "score", "goals": body.goals or ["smooth", "drawdown", "profit"],
+           "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
+           "no_fade": body.no_fade, "budget": body.budget, "allow": body.allow.model_dump(), "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
+           "aim": body.aim}
+    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
+                    (f"{'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+def _limits(c):
+    return c.execute("SELECT opt_max_combos, opt_max_hours, dl_at_once, engine_workers, search_cores, machine, profile, updated_by, updated_at FROM lens_limits "
+                     "WHERE id = 1").fetchone() or {"opt_max_combos": 200000, "opt_max_hours": 12}
+
+
+@app.get("/api/quants/{qid}/optimise")
+def quant_optimise_list(qid: int, u=Depends(current)):
+    with pool.connection() as c:
+        _quant(c, qid, u["id"])
+        return c.execute("SELECT id, status, progress, message, created_at, ended_at, ms, starred, strategy -> 'target' AS target, strategy -> 'method' AS method, "
+                         "(SELECT jsonb_agg(k -> 'label') FROM jsonb_array_elements(strategy -> 'knobs') k) AS knobs, strategy -> 'goals' AS goals, "
+                         "result -> 'summary' AS summary "
+                         "FROM bt_runs WHERE quant_id = %s AND user_id = %s AND kind = 'optimise' ORDER BY id DESC LIMIT 200", (qid, u["id"])).fetchall()
+
+
+@app.get("/api/opt/{rid}")
+def optimise_get(rid: int, u=Depends(current)):
+    with pool.connection() as c:
+        r = c.execute("SELECT id, status, progress, message, created_at, started_at, ended_at, ms, quant_id, starred, strategy, result, "
+                      "(SELECT tested FROM opt_checkpoints k WHERE k.run_id = bt_runs.id) AS resume_from FROM bt_runs "
+                      "WHERE id = %s AND kind = 'optimise' AND user_id = %s", (rid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "No such search")
+    return r
+
+
+class OptEdit(Model):
+    starred: bool
+
+
+@app.post("/api/opt/{rid}")
+def optimise_star(rid: int, body: OptEdit, u=Depends(current)):
+    """keep an optimizer run as a favourite (owner 2026-11-25: "I can favourite / bookmark a run")"""
+    _rate("quant", str(u["id"]), 300, 3600)
+    with pool.connection() as c:
+        r = c.execute("UPDATE bt_runs SET starred = %s WHERE id = %s AND kind = 'optimise' AND user_id = %s RETURNING id", (body.starred, rid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "No such search")
+    return {"ok": True, "starred": body.starred}
+
+
+# ── account (as in Hyperplane: details + password) ──
+class ProfileIn(Model):
+    name: str = Field(max_length=60)
+    phone: str = Field("", max_length=24)
+
+
+@app.post("/api/account/profile")
+def account_profile(body: ProfileIn, u=Depends(current)):
+    if not NAME_RE.match(body.name):
+        raise _field("name", "Please enter your full name (letters only).")
+    if body.phone and not PHONE_RE.match(body.phone):
+        raise _field("phone", "Please enter a valid mobile number.")
+    with pool.connection() as c:
+        c.execute("UPDATE lens_users SET name = %s, phone = %s WHERE id = %s", (re.sub(r"\s+", " ", body.name), body.phone, u["id"]))
+    return {"ok": True}
+
+
+class PasswordIn(Model):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
+
+
+@app.post("/api/account/password")
+def account_password(body: PasswordIn, request: Request, response: Response, u=Depends(current)):
+    _rate("password", str(u["id"]), 10, 900)
+    with pool.connection() as c:
+        r = c.execute("SELECT pw_hash, email FROM lens_users WHERE id = %s", (u["id"],)).fetchone()
+        if not verify_password(body.current, r["pw_hash"]):
+            raise _field("current", "Your current password is not correct.")
+        pw = body.new
+        if len(pw) < 8 or not re.search(r"[A-Za-z]", pw) or not re.search(r"\d", pw) or r["email"].split("@")[0] in pw.lower():
+            raise _field("new", "Use 8+ characters with letters and numbers, not your email.")
+        ver = c.execute("UPDATE lens_users SET pw_hash = %s, session_ver = session_ver + 1 WHERE id = %s RETURNING session_ver",
+                        (hash_password(pw), u["id"])).fetchone()["session_ver"]
+    _set_session(request, response, u["id"], ver)          # this device stays signed in; every other device is signed out
     return {"ok": True}

@@ -7,7 +7,7 @@
 import React, { useEffect, useState } from "react";
 import { exportRows } from "./access.jsx";
 import { fmtDay } from "./access/shared.jsx";
-import { FyersLab } from "./fyerslab.jsx";
+import { FyersLab, DhanAdmin, UpstoxAdmin, LiveFeeds } from "./fyerslab.jsx";
 
 const CSS = `
 .ln-adm{padding:14px 18px 40px;display:flex;flex-direction:column;gap:12px}
@@ -68,7 +68,7 @@ function People({ api, notify, onShowLogins, onChanged }) {
         shown.map(u => [u.name, u.email, u.phone, LABEL[u.status], fmtDay(u.created_at), u.approved_at ? fmtDay(u.approved_at) : "", u.approved_by || "", fmtDT(u.last_login_at), u.login_count]))}>⬇ Excel</button>
     </div>
     <div className="ln-tw"><table className="ln-t" id="ln-people">
-      <thead><tr><th>Person</th><th>Mobile</th><th>Status</th><th>Asked on</th><th>Approved</th><th>Last sign-in</th><th className="num">Sign-ins</th><th/></tr></thead>
+      <thead><tr><th>Person</th><th>Mobile</th><th>Status</th><th>Asked on</th><th>Approved</th><th>Last sign-in</th><th className="num">Sign-ins</th><th title="Lens Live: live market values, paper and live trading">Live</th><th/></tr></thead>
       <tbody>{shown.map(u => (
         <tr key={u.id} data-status={u.status}>
           <td><b>{u.name}</b><small>{u.email}</small></td>
@@ -78,12 +78,15 @@ function People({ api, notify, onShowLogins, onChanged }) {
           <td>{u.approved_at ? <>{fmtDay(u.approved_at)}<small>by {u.approved_by}</small></> : "—"}</td>
           <td>{fmtDT(u.last_login_at)}</td>
           <td className="num">{u.login_count ? <button type="button" className="ln-link" onClick={() => onShowLogins(u)}>{u.login_count}</button> : 0}</td>
+          <td><label className="ln-live" title="Lens Live for this person"><input type="checkbox" data-live={u.id} checked={!!u.live_on} disabled={busy === u.id || u.status !== "approved"}
+            onChange={async e => { setBusy(u.id); try { await api(`/api/admin/lens/users/${u.id}`, { method: "POST", json: { live_on: e.target.checked } });
+              notify(`${u.name}: Lens Live ${e.target.checked ? "on" : "off"}`); await load(); } catch (x) { notify(x.message, "err"); } setBusy(0); }}/> {u.live_on ? "On" : "Off"}</label></td>
           <td><div className="ln-act">
             {u.status !== "approved" && <button type="button" className="ln-btn go" disabled={busy === u.id} onClick={() => change(u, "approved")}>Approve</button>}
             {u.status !== "blocked" && <button type="button" className="ln-btn" disabled={busy === u.id} onClick={() => change(u, "blocked")}>Block</button>}
           </div></td>
         </tr>))}
-        {!shown.length && <tr><td colSpan={8} className="ln-empty">{rows.length ? "No one in this list." : "No one has asked for Lens access yet."}</td></tr>}
+        {!shown.length && <tr><td colSpan={9} className="ln-empty">{rows.length ? "No one in this list." : "No one has asked for Lens access yet."}</td></tr>}
       </tbody></table></div>
   </>);
 }
@@ -142,13 +145,17 @@ export function LensAdmin({ api, notify }) {
   useEffect(() => { loadSum(); }, []);
   const fs = fst && fst.settings, stored = fst ? fst.manifest.reduce((a, r) => a + (["done", "no_data"].includes(r.status) ? +r.bytes : 0), 0) : 0;
   const run = fst && fst.jobs.find(j => ["queued", "running"].includes(j.status) && ["bulk", "update", "nightly", "delete"].includes(j.kind));
-  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers & limits"], ["people", "People"], ["logins", "Sign-ins"]];
+  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers & limits"], ["dhan", "Dhan"], ["upstox", "Upstox"], ["livefeeds", "Live feeds"], ["people", "People"], ["logins", "Sign-ins"]];
   return (
     <div className="ln-adm" id="adm-lens">
       <style>{CSS}</style>
       {/* one row (owner 2026-11-24): the title, the tabs, and the status in the corner — no intro, no tiles */}
       <div className="ln-top">
         <h2 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><LensMark size={24}/>Lens admin</h2>
+        <button type="button" className="px-btn" id="ln-open" title="Lens has no sign-in page: this opens it signed in, for you only"
+          onClick={async () => { const w = window.open("", "_blank");
+            try { const r = await api("/api/admin/lens/open"); if (w) w.location.href = r.url; else window.location.href = r.url; }
+            catch (e) { if (w) w.close(); notify && notify(e.message); } }}>Open Lens ↗</button>
         {!down && <div className="ln-chips" role="tablist">{tabs.map(([k, l]) =>
           <button key={k} type="button" role="tab" aria-selected={tab === k} id={`ln-tab-${k}`} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}
             {k === "people" && sum && sum.pending > 0 && <em className="ln-badge" title="waiting for approval">{sum.pending}</em>}</button>)}</div>}
@@ -158,7 +165,10 @@ export function LensAdmin({ api, notify }) {
           <span>{(stored / 1e9).toFixed(2)} GB</span>{run && <span className="run">{run.kind === "nightly" ? "evening update" : "loading"} …</span>}</button>}
       </div>
       {down ? <div className="ln-down" id="ln-down">{down}</div> : <>
+        {tab === "livefeeds" && <LiveFeeds api={api} notify={notify}/>}
         {tab === "people" && <People api={api} notify={notify} onChanged={loadSum} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
+        {tab === "dhan" && <DhanAdmin api={api} notify={notify}/>}
+        {tab === "upstox" && <UpstoxAdmin api={api} notify={notify}/>}
         {tab === "logins" && <SignIns api={api} notify={notify} who={who} onClear={() => setWho(null)}/>}
         <FyersLab api={api} notify={notify} view={["data", "update", "blocks", "fyers"].includes(tab) ? tab : "none"} onStatus={setFst}/>
       </>}

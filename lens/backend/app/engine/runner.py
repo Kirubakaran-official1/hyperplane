@@ -1,0 +1,724 @@
+"""The backtest engine service (container lens-engine): runs backtests and data-block builds from the bt_runs queue, several at once —
+one worker process per CPU core (ENGINE_WORKERS). The workers read the same day blocks, so the operating system's file cache serves
+them all from one copy in memory. Each worker opens its own database connection.
+
+Today's lot sizes come from Fyers' public symbol lists (NSE_FO / BSE_FO, no sign-in) once a day (owner 2026-11-21: "today's lot size
+always"); until the first refresh the known sizes of 20 Nov 2026 are used.
+"""
+import functools
+import json
+import math
+import os
+import time
+import traceback
+import urllib.request
+import multiprocessing as mp
+from datetime import date, datetime
+
+import psycopg
+from psycopg.rows import dict_row
+
+from .. import fyers as fy
+
+SCHEMA = """
+-- an optimization's tested settings while it runs (round 50): Resume after a stop or a failure, and an engine restart, carry on from them
+CREATE TABLE IF NOT EXISTS opt_checkpoints (
+    run_id      BIGINT PRIMARY KEY REFERENCES bt_runs (id) ON DELETE CASCADE,
+    data        BYTEA NOT NULL,
+    tested      INT NOT NULL,
+    elapsed     REAL NOT NULL DEFAULT 0,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS bt_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    kind        TEXT NOT NULL DEFAULT 'backtest',          -- backtest · blocks
+    name        TEXT NOT NULL DEFAULT '',
+    strategy    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status      TEXT NOT NULL DEFAULT 'queued',            -- queued · running · done · failed · cancelled
+    message     TEXT NOT NULL DEFAULT '',
+    progress    REAL NOT NULL DEFAULT 0,
+    result      JSONB,
+    trades      JSONB,
+    by_admin    TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at  TIMESTAMPTZ,
+    ended_at    TIMESTAMPTZ,
+    ms          INT
+);
+CREATE INDEX IF NOT EXISTS bt_runs_open ON bt_runs (id) WHERE status IN ('queued', 'running');
+-- every backtest belongs to the Lens user who ran it (owner 2026-11-21: backtests live in the Lens app); data builds have none
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES lens_users(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS bt_runs_user ON bt_runs (user_id, id DESC);
+-- the quant a run belongs to (a quant keeps every run; deleting the quant deletes them)
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS quant_id BIGINT REFERENCES lens_quants(id) ON DELETE CASCADE;
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT false;     -- an optimizer run kept as a favourite (owner 2026-11-25)
+-- kind 'optimise' (the optimiser, owner 2026-11-21): strategy = the search (the quant's strategy + the knobs), result = its report
+-- the admin's limits for a search (owner 2026-11-24: "lakhs of setups — show how long it takes — give the control to the admin app")
+CREATE TABLE IF NOT EXISTS lens_limits (
+    id              SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    opt_max_combos  INT NOT NULL DEFAULT 200000,
+    opt_max_hours   REAL NOT NULL DEFAULT 12,
+    updated_by      TEXT NOT NULL DEFAULT '',
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO lens_limits (id) VALUES (1) ON CONFLICT DO NOTHING;
+-- machine & speed (owner 2026-11-24: "the admin console manages the cores — the server as now, the laptop 12 cores"): downloads at once,
+-- backtests at once (engine workers), cores for one search; `machine` = what the engine's container may use (it reports it)
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS dl_at_once INT NOT NULL DEFAULT 1;
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS engine_workers INT NOT NULL DEFAULT 2;
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS search_cores INT NOT NULL DEFAULT 1;
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS machine JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- the admin's one-click choice (owner 2026-11-24: "a toggle — local vs server: the server is free and small, the laptop is for research")
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'server';
+CREATE TABLE IF NOT EXISTS lot_sizes (
+    idx         TEXT PRIMARY KEY,
+    lot         INT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO lot_sizes (idx, lot, source) VALUES ('NIFTY', 65, 'Fyers symbol list, 20 Nov 2026'), ('BANKNIFTY', 30, 'Fyers symbol list, 20 Nov 2026'),
+    ('SENSEX', 20, 'Fyers symbol list, 20 Nov 2026') ON CONFLICT DO NOTHING;
+"""
+WORKERS = max(1, int(os.environ.get("ENGINE_WORKERS", os.cpu_count() or 1)))       # until the admin sets "backtests at once"
+POOL_MAX = 16                           # the most backtests at once the admin can choose
+OPT_SECONDS = int(os.environ.get("OPT_SECONDS", "1800"))     # a search stops after this long and reports what it tested
+# memory, measured 2026-11-25 on six years of BANKNIFTY / NIFTY options: a backtest peaks at 0.4 GB; a search at ~0.5 GB + the option
+# chains it keeps (1.4 – 1.7 GB) + ~0.25 GB a core (12 cores: 3.9 – 5.4 GB) — planned with room to spare
+BT_GB, SEARCH_GB, CORE_GB = 0.5, 0.5, 0.3
+SYMBOL_LISTS = {"NSE": f"{fy.SYMBOLS}/NSE_FO.csv", "BSE": f"{fy.SYMBOLS}/BSE_FO.csv"}
+
+
+def connect():
+    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, autocommit=True)
+
+
+def refresh_lots(c):
+    """today's lot size of each index = the lot size of its futures in Fyers' public symbol list (column 4; column 14 = underlying)"""
+    found = {}
+    for ex, url in SYMBOL_LISTS.items():
+        req = urllib.request.Request(url, headers={"User-Agent": fy.UA})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            for line in r.read().decode("utf-8", "replace").splitlines():
+                p = line.split(",")
+                if len(p) > 14 and p[13] in fy.INDICES and p[9].endswith("FUT") and p[3].isdigit():
+                    found.setdefault(p[13], int(p[3]))
+    mcx = {}
+    if any(v.get("grp") == "commodity" for v in fy.INDICES.values()):       # a commodity: the rupees a point of a lot (qtyMultiplier)
+        try:
+            for und_, b in fy.mcx_list().items():
+                if und_ in fy.INDICES and b["fut"]:
+                    mcx[und_] = int(round(sorted(b["fut"])[0][2]))
+        except (OSError, ValueError):
+            pass
+    for idx, lot in found.items():
+        c.execute("INSERT INTO lot_sizes (idx, lot, source, updated_at) VALUES (%s, %s, %s, now()) ON CONFLICT (idx) DO UPDATE SET "
+                  "lot = EXCLUDED.lot, source = EXCLUDED.source, updated_at = now()", (idx, lot, f"Fyers symbol list, {date.today():%d %b %Y}"))
+    for idx, lot in mcx.items():
+        c.execute("INSERT INTO lot_sizes (idx, lot, source, updated_at) VALUES (%s, %s, %s, now()) ON CONFLICT (idx) DO UPDATE SET "
+                  "lot = EXCLUDED.lot, source = EXCLUDED.source, updated_at = now()", (idx, lot, f"Fyers MCX list (rupees a point), {date.today():%d %b %Y}"))
+    return {**found, **mcx}
+
+
+
+
+# ── one job, in a worker process ──
+def execute(run_id, kind=""):
+    """one job in its own process (round 55: one process a job — in the old shared pool one killed job broke the pool and took every other
+    job with it, O622 2026-11-28). A plain backtest offers itself first to the kernel when the memory runs out (it is quick to run again);
+    a search keeps the container's default, its helper cores offer themselves before everything (auto._helper_init)"""
+    if kind != "optimise":
+        oom_adj(700)
+    try:
+        return _execute(run_id)
+    finally:
+        give_back()
+
+
+def oom_adj(v):
+    """this process's place in the kernel's out-of-memory order (higher = killed first; raising needs no rights)"""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write(str(v))
+    except OSError:
+        pass
+
+
+KILLED_MSG = "Started again — the engine ran short of memory while other jobs ran beside it"
+FAILED_MSG = ("Stopped: the engine ran out of memory twice while other jobs ran beside it. Please run it again when fewer backtests "
+              "or optimizations are running.")
+
+
+def reap(c, running, tries):
+    """jobs whose process ended: a job the kernel killed (out of memory) still says 'running' — it is started again once, then stopped
+    with a plain message, never left 'running' for ever"""
+    for rid, p in list(running.items()):
+        if p.is_alive():
+            continue
+        p.join()
+        running.pop(rid)
+        if p.exitcode == 0:
+            continue
+        print(f"job {rid} ended abruptly (exit {p.exitcode})", flush=True)
+        tries[rid] = tries.get(rid, 0) + 1
+        if tries[rid] <= 1:
+            c.execute("UPDATE bt_runs SET status = 'queued', progress = 0, started_at = NULL, message = %s WHERE id = %s AND status = 'running'",
+                      (KILLED_MSG, rid))
+        else:
+            c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s AND status = 'running'",
+                      (FAILED_MSG, rid))
+
+
+def give_back():
+    import ctypes
+    import gc
+    from .indicators import clear_reuse
+    clear_reuse()                                                  # the candles / parts kept for indicator variants (round 55)
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):                              # not glibc: nothing to do
+        pass
+
+
+def _execute(run_id):
+    from .. import blocks
+    from .market import HISTORY, Market, NoData
+    from .metrics import summarize
+    from .sim import Cancelled, Paused, Run
+    from .strategy import Invalid, normalize
+    t0 = time.monotonic()
+    with connect() as c:
+        fy.load_scripts(c)                                        # the script list (indices + stocks) this job may use
+        r = c.execute("SELECT * FROM bt_runs WHERE id = %s", (run_id,)).fetchone()
+        try:
+            if r["kind"] == "blocks":
+                p = r["strategy"]
+                out = {}
+                c.execute(fy.CORP_SCHEMA)
+                for idx in p.get("indices") or list(fy.INDICES):
+                    c.execute("UPDATE bt_runs SET message = %s WHERE id = %s", (f"Building {idx}…", run_id))
+                    acts = c.execute("SELECT ex_date, ratio, on_ FROM lens_corp_actions WHERE symbol = %s", (idx,)).fetchall()
+                    try:
+                        out[idx] = blocks.build(idx, int(p.get("width", 25)), log=lambda m: print(m, flush=True),
+                                                actions=[{"ex_date": a["ex_date"], "ratio": a["ratio"], "on": a["on_"]} for a in acts])
+                        for d_, r in out[idx].get("detected") or []:           # found in the prices: kept, and shown to the admin
+                            c.execute("INSERT INTO lens_corp_actions (symbol, ex_date, ratio, source) VALUES (%s, %s, %s, 'detected') ON CONFLICT DO NOTHING",
+                                      (idx, d_, r))
+                    except ValueError as e:
+                        out[idx] = {"error": str(e)}
+                c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = 'Finished', ended_at = now(), ms = %s WHERE id = %s",
+                          (json.dumps(out), int((time.monotonic() - t0) * 1000), run_id))
+                return
+            if r["kind"] == "tpl":                                 # the template maker / the suggestions (owner 2026-12-10)
+                tpl_job(c, r, t0)
+                return
+            if r["kind"] == "optimise":
+                optimise_job(c, r, t0)
+                return
+            if r["kind"] == "portfolio":                           # the portfolio manager (engine/pm.py, owner 2026-12-02)
+                from . import pm
+
+                def pm_progress(f, msg):
+                    st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
+                    return st["status"] != "cancelled"
+                try:
+                    res = pm.run(c, r["strategy"], pm_progress, user_id=r["user_id"])
+                except ValueError as e:
+                    c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
+                    return
+                ms = int((time.monotonic() - t0) * 1000)
+                c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s "
+                          "WHERE id = %s AND status = 'running'", (json.dumps(res), f"{len(res['quants'])} quants analysed in {ms / 1000:.0f} s", ms, run_id))
+                return
+            s = normalize(r["strategy"])
+            lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+            mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=s["warmup"]["days"], history=HISTORY)
+            mk.lots = lot_sizes(c)                                # a leg on a pair quant's other script trades that script's lot
+            run = Run(s, mk, lot)
+
+            def progress(f):
+                st = c.execute("UPDATE bt_runs SET progress = %s WHERE id = %s RETURNING status", (round(f, 3), run_id)).fetchone()
+                return st["status"] != "cancelled"
+
+            trades = run.run(progress)
+            counted = [t for t in trades if not t["illiquid"]]         # illiquid trades are left out unless the person ticks them in
+            res = summarize(counted, mk.days[mk.first:])
+            res.update(lot=lot, skipped=run.skipped, illiquid=len(trades) - len(counted), slippage_pct=s["options"]["slippage_pct"],
+                       run_days=[d.isoformat() for d in mk.days[mk.first:]],
+                       warmup={**s["warmup"], "first_day": mk.days[mk.first].isoformat(), "late": mk.days[mk.first] != mk.wanted})
+            ms = int((time.monotonic() - t0) * 1000)
+            res["seconds"] = round(ms / 1000, 2)
+            c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, trades = %s, message = %s, ended_at = now(), ms = %s "
+                      "WHERE id = %s AND status = 'running'",
+                      (json.dumps(res), json.dumps(trades), f"{len(trades)} trades in {ms / 1000:.1f} s", ms, run_id))
+            kb_learn(c, "backtest", r["strategy"], res.get("metrics") or {}, note=f"run {run_id}")
+        except Cancelled:
+            c.execute("UPDATE bt_runs SET message = 'Cancelled', ended_at = now() WHERE id = %s", (run_id,))
+        except Paused:                                            # owner 2026-12-05: saved — Resume carries on from it
+            ck = c.execute("SELECT tested FROM opt_checkpoints WHERE run_id = %s", (run_id,)).fetchone()
+            c.execute("UPDATE bt_runs SET message = %s, ended_at = now() WHERE id = %s AND status = 'paused'",
+                      (f"Paused · {inr(ck['tested'])} settings tested — Resume carries on from here" if ck else "Paused", run_id))
+        except (Invalid, NoData) as e:
+            c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
+        except Exception as e:                                    # noqa: BLE001
+            traceback.print_exc()
+            c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (f"{e.__class__.__name__}: {e}"[:400], run_id))
+
+
+GM_MARK = b"GMJ1"                                                 # opt_checkpoints.data of a paused genetic mutation (pause, 2026-12-05)
+SM_MARK = b"SMJ1"                                                 # … of a paused genetic optimization
+
+
+def _grp(idx):
+    return (fy.INDICES.get(idx) or {}).get("grp") or "index"
+
+
+def kb_learn(c, source, s, metrics, note=""):
+    """the template agent's knowledge base learns from a finished quant (never fails the run)"""
+    try:
+        from . import kb
+        kb.learn_quant(c, s, metrics, _grp(s.get("index")), source=source, note=note)
+    except Exception:                                             # noqa: BLE001
+        traceback.print_exc()
+
+
+def kb_opt(c, job, rep, source, run_id):
+    """… and from an optimization: what its pick added / removed / re-levelled, and whether it beat the quant (its unseen days too)"""
+    try:
+        from . import kb, optimise
+        sm = rep.get("summary") or {}
+        pick = sm.get("robust") or sm.get("best")
+        cur = rep.get("current")
+        if not pick or not cur or pick.get("combo") is None:
+            return
+        base2, knobs = ((rep["auto"]["base"], rep["auto"]["knobs"]) if rep.get("auto") else (job["base"], job.get("knobs") or []))
+        after = optimise.apply(base2, knobs, pick["combo"]) if knobs else base2
+        po, co = float((pick.get("oos") or {}).get("profit") or 0.0), float((cur.get("oos") or {}).get("profit") or 0.0)
+        scale = max(abs(co), float((cur.get("all") or {}).get("max_dd") or 0.0), 1.0)
+        imp = 0.6 * math.tanh((po - co) / scale) + (0.4 if pick.get("beats") else 0.0)
+        kb.learn_diff(c, job["base"], after, max(-1.0, min(1.0, imp)), _grp(job["base"].get("index")), source=source, note=f"run {run_id}")
+    except Exception:                                             # noqa: BLE001
+        traceback.print_exc()
+
+
+def tpl_job(c, r, t0):
+    """the template maker (mode make) and "+ Add similar indicators" (mode suggest) — engine/tplmake.py; a made template's unseen months
+    teach the knowledge base"""
+    from .. import blocks
+    from . import kb, tplmake
+    p, run_id = r["strategy"], r["id"]
+
+    def log(m):
+        c.execute("UPDATE bt_runs SET message = %s WHERE id = %s", (m[:200], run_id))
+    try:
+        idx = p["index"]
+        grp = _grp(idx)
+        days = blocks.trading_days(idx)
+        if not days:
+            raise ValueError(f"No backtest data for {idx}")
+        if p.get("mode") == "suggest":
+            kind, style = tplmake.kind_style(p["strategy"])
+            K = kb.KB(c, kind, style, grp) if kind != "other" else None
+            res = tplmake.suggest(idx, p["strategy"], p.get("side", "entry"), days_avail=days, grp=grp, kb=K, threads=_tpl_threads(), log=log)
+        else:
+            lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
+            K = kb.KB(c, p["kind"], p["style"], grp) if p.get("source") == "agent" else None
+            res = tplmake.make(idx, p["kind"], p["style"], days_avail=days, lot=lot, grp=grp, source=p.get("source", "default"), kb=K,
+                               avoid_days=p.get("avoid_days"), threads=_tpl_threads(), log=log)
+            if K is not None:
+                res["profile"]["evidence"] = K.evidence
+            for o in res["templates"]:                            # each template judged on its UNSEEN months teaches the agent
+                un = o["backtest"]["unseen"]
+                if un["trades"] >= 3:
+                    kb.learn_quant(c, o["strategy"], un, grp, source="template", weight=kb.W_TEMPLATE, note=f"run {run_id}")
+        ms = int((time.monotonic() - t0) * 1000)
+        n = len(res.get("templates") or res.get("blocks") or [])
+        c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s",
+                  (json.dumps(res, default=str), f"{n} {'templates' if p.get('mode') != 'suggest' else 'suggestions'} in {ms / 1000:.1f} s", ms, run_id))
+    except ValueError as e:
+        c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
+
+
+def _tpl_threads():
+    try:
+        return max(1, min(8, int(machine().get("safe", {}).get("search_cores") or 1)))
+    except Exception:                                             # noqa: BLE001
+        return 2
+
+
+def optimise_job(c, r, t0):
+    from .market import HISTORY, Market
+    from . import optimise
+    from .sim import Paused
+    from .strategy import normalize
+    job, run_id = r["strategy"], r["id"]
+    try:                                                          # the genetic mutation tries the template agent's best-known genes first
+        from . import kb, tplmake
+        kd, st = tplmake.kind_style(job["base"])
+        kb.CURRENT = kb.KB(c, kd, st, _grp(job["base"].get("index"))) if kd != "other" else None
+    except Exception:                                             # noqa: BLE001 — only a prior
+        traceback.print_exc()
+    s = normalize(job["base"])
+    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+    gm = job.get("method") == "genmut"                             # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
+    smart = job.get("method") == "smartauto" or gm                 # the genetic optimization (engine/auto.py, round 55) — the same plumbing
+    if smart:
+        from . import auto, genmut
+    warm = (genmut.warm_need(job["base"]) if gm else auto.warm_need(job["base"])) if smart else optimise.max_warm(job["base"], job["knobs"])
+    mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=warm, history=HISTORY)
+    mk.lots = lot_sizes(c)
+    last, began, prefix = [0.0], time.monotonic(), [""]
+    job["_run_id"] = run_id                                       # (names a grid's results file in the work folder: pause / resume)
+
+    def told(st):
+        """the run's status → what the engine does: stopped (False) · paused (owner 2026-12-05: "pause", it saves and ends) · go on (True)"""
+        s_ = st["status"] if st else "cancelled"
+        return False if s_ == "cancelled" else "pause" if s_ == "paused" else True
+
+    def say(text, done=0, planned=0):                              # the smart optimizer's step, shown before the settings tested
+        t = text.rstrip(" ·")
+        prefix[0] = t + " · "
+        if planned:                                                # with the count so far (never 100 % while it is still working)
+            planned = max(planned, done)                           # quick tests come on top of the budget's grids
+            st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                           (round(min(0.99, done / planned), 4), f"{t} · {done:,} of {planned:,} settings tested", run_id)).fetchone()
+        else:
+            st = c.execute("UPDATE bt_runs SET message = %s WHERE id = %s RETURNING status", (t, run_id)).fetchone()
+        return told(st)
+
+    def progress(done, planned):
+        if smart and planned:                                      # the smart optimizer: out of its budget, no time guess (it may stop early)
+            planned = max(planned, done)
+            if time.monotonic() - last[0] < 2:
+                return True
+            last[0] = time.monotonic()
+            st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                           (round(min(0.99, done / planned), 4), f"{prefix[0]}{done:,} of {planned:,} settings tested", run_id)).fetchone()
+            return told(st)
+        if not planned:                                            # every setting tested (optimise.run): the report is being prepared
+            st = c.execute("UPDATE bt_runs SET progress = 1, message = %s WHERE id = %s RETURNING status",
+                           (f"{prefix[0]}{done:,} settings tested — preparing the report", run_id)).fetchone()
+            return told(st)
+        if time.monotonic() - last[0] < 2 and done < planned:
+            return True
+        last[0] = time.monotonic()
+        per = (time.monotonic() - began) / max(1, done)
+        left = int(per * max(0, planned - done) / 60)
+        eta = f" · about {left // 60} h {left % 60} min left" if left >= 60 else f" · about {max(1, left)} min left"
+        st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                       (round(min(1.0, done / max(1, planned)), 4), f"{prefix[0]}{done:,} of {planned:,} settings tested{eta}", run_id)).fetchone()
+        return told(st)
+
+    # carry on from the settings it tested before it stopped, failed or the engine restarted (owner 2026-11-26: "give the restart button to
+    # start from where it stopped")
+    ck = c.execute("SELECT data, tested, elapsed FROM opt_checkpoints WHERE run_id = %s", (run_id,)).fetchone()
+    resume, sweep_resume, spent, gm_resume = None, None, 0.0, False
+    if ck and bytes(ck["data"][:4]) == GM_MARK:                    # a paused genetic mutation: its journal is in the work folder
+        gm_resume = gm and os.path.exists(genmut.journal_path(run_id))
+        spent = float(ck["elapsed"])
+    elif ck and bytes(ck["data"][:4]) == SM_MARK:                  # a paused genetic optimization: its journal is in the work folder
+        if smart and not gm and os.path.exists(auto.journal_path(run_id)):
+            job["_sm_resume"] = True
+            gm_resume = True                                       # (counted as carried on)
+        spent = float(ck["elapsed"])
+    elif ck:
+        try:
+            resume, sweep_resume = optimise.unpack_ck(ck["data"])     # (a grid on the sweep: its states + results file — pause, 2026-12-05)
+            spent = float(ck["elapsed"])
+        except (ValueError, KeyError, OSError) as e:
+            print(f"run {run_id}: the saved progress could not be read ({e}) — starting again", flush=True)
+    carried = ck["tested"] if ck and (resume or sweep_resume is not None or gm_resume) else 0
+    if gm_resume:
+        job["_gm_resume"] = True
+
+    def save(done, secs, tested=None):
+        """the progress kept: a dict of settings → rows (packed here), or bytes already packed (the sweep's states, with their count)"""
+        data = done if isinstance(done, (bytes, bytearray)) else optimise.pack_done(done)
+        c.execute("INSERT INTO opt_checkpoints (run_id, data, tested, elapsed) VALUES (%s, %s, %s, %s) ON CONFLICT (run_id) DO UPDATE SET "
+                  "data = EXCLUDED.data, tested = EXCLUDED.tested, elapsed = EXCLUDED.elapsed, updated_at = now()",
+                  (run_id, data, tested if tested is not None else len(done), secs))
+    cores = speed(c)[1]                                            # cores for this search (the admin's setting, within the safe limit)
+    keep = int(machine()["safe"]["keep_gb"] * 1e9)                 # the option chains it holds in memory
+    c.execute("UPDATE bt_runs SET message = 'Loading the option data once — then every setting reads it from memory' WHERE id = %s", (run_id,))
+    if smart:
+        try:
+            res = (genmut if gm else auto).run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
+        except Paused as e:                                       # paused: its journal is in the work folder
+            if gm and os.path.exists(genmut.journal_path(run_id)):
+                save(GM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
+            elif not gm and os.path.exists(auto.journal_path(run_id)):
+                save(SM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
+            raise
+        resume = None
+    else:
+        res = optimise.run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, resume=resume, save=save, spent=spent,
+                           sweep_resume=sweep_resume)
+    res["summary"]["cores"] = cores
+    sm = res["summary"]
+    ms = int((time.monotonic() - t0) * 1000)
+    secs = round(ms / 1000)
+    took = f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
+    c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
+              (json.dumps(res), f"{inr(sm.get('tested_all') or sm['tested'])} settings tested in {took}" + (" by the genetic mutation" if gm else " by the genetic optimization" if smart else "")
+               + (f" (carried on from {inr(carried)})" if carried else ""), ms, run_id))
+    c.execute("DELETE FROM opt_checkpoints WHERE run_id = %s", (run_id,))
+    kb_opt(c, job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
+
+
+def inr(n):
+    """a whole number in Indian grouping: 100352 → 1,00,352"""
+    s = str(int(n))
+    head, tail = s[:-3], s[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join([g for g in [head, *groups] if g] + [tail])
+
+
+def lot_sizes(c):
+    """today's lot size of every script"""
+    return {r["idx"]: r["lot"] for r in c.execute("SELECT idx, lot FROM lot_sizes").fetchall()}
+
+
+@functools.cache
+def machine():
+    """what this container may use: CPU cores (its docker limit, else the computer's) and memory — and the most it can safely run"""
+    cores, mem = float(os.cpu_count() or 1), None
+    try:
+        q, per = open("/sys/fs/cgroup/cpu.max").read().split()
+        if q != "max":
+            cores = min(cores, int(q) / int(per))
+    except (OSError, ValueError):
+        pass
+    try:
+        v = open("/sys/fs/cgroup/memory.max").read().strip()
+        mem = None if v == "max" else int(v)
+    except (OSError, ValueError):
+        pass
+    if mem is None:
+        try:
+            mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (OSError, ValueError):
+            pass
+    h, why = host_info()
+    m = {"cores": round(cores, 1), "computer_cores": os.cpu_count(), "mem_gb": round(mem / 1e9, 1) if mem else None, "host": h, "host_why": why,
+         **cpu_name()}
+    return {**m, "safe": safe(m)}
+
+
+# ARM parts (Oracle's Ampere servers and others) by /proc/cpuinfo's "CPU part"
+_ARM_PARTS = {"0xd0c": "Neoverse N1 (Ampere Altra)", "0xd40": "Neoverse V1", "0xd49": "Neoverse N2", "0xd4f": "Neoverse V2", "0xac3": "AmpereOne",
+              "0xd08": "Cortex-A72", "0xd0b": "Cortex-A76", "0xd41": "Cortex-A78"}
+
+
+def cpu_name():
+    """which processor this is (owner 2026-11-28: "in the admin identify the cores"): its name and kind (x86 / ARM)"""
+    import platform
+    arch, name = platform.machine(), None
+    try:
+        info = open("/proc/cpuinfo").read()
+        for line in info.splitlines():
+            k, _, v = line.partition(":")
+            k, v = k.strip(), v.strip()
+            if k in ("model name", "Model") and v:
+                name = v
+                break
+            if k == "CPU part" and v:
+                name = _ARM_PARTS.get(v.lower(), f"ARM (part {v})")
+                break
+    except OSError:
+        pass
+    return {"cpu": name or arch, "arch": {"x86_64": "x86", "aarch64": "ARM", "arm64": "ARM"}.get(arch, arch)}
+
+
+def host_info():
+    """which machine this is — found by itself (owner 2026-11-29: "Lens must understand the CPU, cores and RAM, adapt itself and change the
+    type to server or local in the admin"): Docker Desktop (the owner's Windows laptop: a WSL2 / LinuxKit kernel) = local; any other Linux
+    (the Oracle server) = the server. LENS_HOST = local / server forces it (tests); auto (the default) detects. A laptop's lens/.env copied to
+    the server can no longer make the free server run the laptop's settings."""
+    want = os.environ.get("LENS_HOST", "auto").strip().lower()
+    try:
+        kernel = open("/proc/version").read().lower()
+    except OSError:
+        kernel = ""
+    desktop = "microsoft" in kernel or "wsl" in kernel or "linuxkit" in kernel
+    if want in ("local", "server") and os.environ.get("LENS_HOST_FORCE") == "1":
+        return want, f"set by LENS_HOST={want}"
+    if desktop:
+        return "local", "Docker Desktop on this computer (a laptop / PC)"
+    return "server", "a Linux server"
+
+
+def host():
+    return host_info()[0]
+
+
+# the Server preset (Hyperplane admin → Lens admin → Machine & speed): on the server it is also the ceiling. Round 57 (owner 2026-11-28:
+# "today the free server works on one core … if I increase the server limit, it should scale"): its cores and backtests follow what the
+# engine's Docker share can safely take (ENGINE_CPUS / ENGINE_MEM in lens/.env — one core on the free server), and its combinations grow
+# with those cores (the Rust sweep tests ~1,500 – 2,000 settings a second on one server core: 2 lakh ≈ 2 – 3 minutes)
+SERVER = {"dl_at_once": 1, "engine_workers": 2, "search_cores": 1, "opt_max_combos": 20000, "opt_max_hours": 4.0}
+SERVER_COMBOS_PER_CORE = 2_00_000
+
+
+def server_limits(m):
+    """the Server settings of this engine (m = machine(), or the one the engine stored): the most it may run on the server"""
+    s = (m or {}).get("safe") or {}
+    cores = max(1, int(s.get("search_cores") or 1))
+    return {"dl_at_once": 1, "engine_workers": max(1, min(SERVER["engine_workers"], int(s.get("workers") or 1))), "search_cores": cores,
+            "opt_max_combos": min(10_000_000, SERVER_COMBOS_PER_CORE * cores), "opt_max_hours": SERVER["opt_max_hours"]}
+
+
+LOCAL = {"dl_at_once": 8, "opt_max_combos": 10_000_000, "opt_max_hours": 12.0}
+
+
+def local_limits(m):
+    """the Local settings of this engine: the laptop at full power — every number what this machine can safely take (Hyperplane fyerslab.jsx
+    PROFILES.local does the same)"""
+    s = (m or {}).get("safe") or {}
+    return {"dl_at_once": LOCAL["dl_at_once"], "engine_workers": max(1, int(s.get("workers") or 1)), "search_cores": max(1, int(s.get("search_cores") or 1)),
+            "opt_max_combos": LOCAL["opt_max_combos"], "opt_max_hours": LOCAL["opt_max_hours"]}
+
+
+def auto_preset(c, m):
+    """at engine start: the preset of the machine found (round 59). The server: the Server settings (a Local choice, or any number above them,
+    is put back). The laptop: a saved Server / Local profile follows this machine's Local numbers (more cores or memory given to Docker →
+    used). A Custom choice is kept (the engine still runs at most the safe numbers; on the server at most the Server ones)."""
+    r = c.execute("SELECT profile, dl_at_once, engine_workers, search_cores, opt_max_combos, opt_max_hours FROM lens_limits WHERE id = 1").fetchone()
+    if not r:
+        return None
+    if m["host"] == "server":
+        want, prof = server_limits(m), "server"
+        if r["profile"] != "local" and all(r[k] <= v for k, v in want.items()) and (r["profile"] == "custom" or all(r[k] == v for k, v in want.items())):
+            return None
+    else:
+        if r["profile"] == "custom":
+            return None
+        want, prof = local_limits(m), "local"
+        if r["profile"] == "local" and all(r[k] == v for k, v in want.items()):
+            return None
+    c.execute(f"UPDATE lens_limits SET {', '.join(f'{k} = %s' for k in want)}, profile = %s, updated_by = %s, updated_at = now() WHERE id = 1",
+              (*want.values(), prof, f"Lens engine — found {m['host_why']}: {m['cores']:g} cores · {m['mem_gb']} GB"))
+    return prof
+
+
+def server_preset(c, m):
+    """(kept for older callers) the server's part of auto_preset"""
+    return m["host"] == "server" and auto_preset(c, m) == "server"
+
+
+def safe(m):
+    """the most backtests at once and cores for a search this container can take without running out (owner 2026-11-25: "on the laptop
+    the full power; on the server — Oracle's free 2 OCPU — never hit its peak"). Three quarters of its memory are planned: one search
+    (a quarter of the memory for its option chains, its cores within the CPU limit) and the other backtests beside it"""
+    mem = m["mem_gb"] or 1.5
+    use, keep = 0.75 * mem, 0.25 * mem
+    cores = max(1, min(int(m["cores"]), int((use - keep - SEARCH_GB - BT_GB) / CORE_GB)))
+    search = keep + SEARCH_GB + cores * CORE_GB
+    return {"workers": max(1, min(POOL_MAX, int((use - search) / BT_GB) + 1)), "search_cores": cores, "keep_gb": round(keep, 2)}
+
+
+def speed(c):
+    """(backtests at once, cores for a search): the admin's numbers, never above what this machine can safely take"""
+    s = machine()["safe"]
+    r = c.execute("SELECT engine_workers, search_cores FROM lens_limits WHERE id = 1").fetchone()
+    w, sc = (r["engine_workers"], r["search_cores"]) if r else (WORKERS, 1)
+    return max(1, min(w, s["workers"])), max(1, min(sc, s["search_cores"]))
+
+
+def mirrors():
+    """the engine's fast copies of the index blocks (blocks.mirror): checked every 10 minutes. Safe beside a data build — a copy taken while
+    its index is being rebuilt is older than the new build, so it is never read (fast_root) and the next turn copies the new one"""
+    from .. import blocks
+    while True:
+        try:
+            for idx in (blocks.FAST_IDX if blocks.FAST else ()):
+                blocks.mirror(idx, log=lambda m: print(m, flush=True))
+            n = blocks.prune_old()                                # round 59: old copies past KEEP_OLD, on every machine (the server's disk)
+            if n:
+                print(f"blocks: {n} old copies removed", flush=True)
+        except Exception:                                         # noqa: BLE001 — the blocks themselves are always there
+            traceback.print_exc()
+        time.sleep(600)
+
+
+def research_paused(now=None):
+    """owner 2026-12-11 ("my server must not be affected by the research … what if my live quant runs while a genetic optimization runs"):
+    on the server, optimizations (grid, smart, genetic) start only outside the NSE session (09:00 – 15:35 IST, Mon – Fri); a plain backtest
+    still runs, at the lowest CPU priority (compose). LENS_RESEARCH_WINDOW=off lifts it; on the laptop it never applies."""
+    if os.environ.get("LENS_RESEARCH_WINDOW", "auto") == "off":
+        return False
+    try:
+        if host() != "server" and os.environ.get("LENS_RESEARCH_WINDOW") != "on":
+            return False
+    except Exception:                                            # noqa: BLE001
+        return False
+    n = now or datetime.now(fy.IST)
+    return n.weekday() < 5 and 9 * 60 <= n.hour * 60 + n.minute < 15 * 60 + 35
+
+
+def main():
+    import threading
+    threading.Thread(target=mirrors, daemon=True, name="fast-blocks").start()
+    with connect() as c:
+        c.execute(SCHEMA)
+        c.execute("UPDATE bt_runs SET status = 'queued', progress = 0 WHERE status = 'running'")
+        m = machine()
+        c.execute("UPDATE lens_limits SET machine = %s WHERE id = 1", (json.dumps(m),))
+        prof = auto_preset(c, m)
+        if prof:
+            print(f"Machine found: {m['host_why']} ({m['cores']:g} cores, {m['mem_gb']} GB) — the {prof.title()} settings are on", flush=True)
+    print(f"Lens engine ready — machine {m}", flush=True)
+    lots_day = None
+    running, tries = {}, {}
+    fork = mp.get_context("fork")
+    cleaned = 0.0
+    while True:
+        try:
+            with connect() as c:
+                if time.monotonic() - cleaned > 600:              # the work folder: results files of runs that can no longer carry on
+                    cleaned = time.monotonic()
+                    from . import sweep as SW
+                    keep = {r["id"] for r in c.execute("SELECT id FROM bt_runs WHERE kind = 'optimise' AND (status IN ('queued', 'running', 'paused') "
+                                                       "OR (status IN ('cancelled', 'failed') AND created_at > now() - interval '3 days'))").fetchall()}
+                    n = SW.clean_work(keep)
+                    if n:
+                        print(f"work folder: {n} old results files removed", flush=True)
+                if lots_day != date.today() and datetime.now(fy.IST).hour >= 8:
+                    try:
+                        fy.load_scripts(c)
+                        print(f"lot sizes: {len(refresh_lots(c))} scripts", flush=True)
+                    except Exception as e:                    # noqa: BLE001 — keep the known sizes
+                        print(f"lot sizes not refreshed: {e}", flush=True)
+                    lots_day = date.today()
+                reap(c, running, tries)
+                workers, _ = speed(c)                          # backtests at once (the admin's setting, read every turn)
+                free = workers - len(running)
+                # one search at a time: it takes the search cores and its share of the memory; the others wait (with two workers
+                # or more, one always stays free for ordinary backtests)
+                opt_at_once = 1
+                if research_paused():                          # the server in market hours: optimizations wait until the close
+                    opt_at_once = 0
+                    c.execute("UPDATE bt_runs SET message = %s WHERE status = 'queued' AND kind = 'optimise' AND message = ''",
+                              ("Starts after the market closes (15:35) — in market hours the server keeps its cores for live trading",))
+                if free > 0:
+                    # the oldest waiting jobs; an optimiser search only while fewer than opt_at_once are running
+                    opt_free = opt_at_once - c.execute("SELECT count(*) AS n FROM bt_runs WHERE kind = 'optimise' AND status = 'running'").fetchone()["n"]
+                    for r in c.execute("UPDATE bt_runs SET status = 'running', started_at = now(), message = '' WHERE id IN "
+                                       "(SELECT id FROM bt_runs WHERE status = 'queued' AND (kind <> 'optimise' OR %s > 0) ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED) "
+                                       "RETURNING id, kind", (opt_free, free)).fetchall():
+                        if r["kind"] == "optimise" and opt_free <= 0:          # a second search in the same batch waits for the next turn
+                            c.execute("UPDATE bt_runs SET status = 'queued', started_at = NULL WHERE id = %s", (r["id"],))
+                            continue
+                        opt_free -= r["kind"] == "optimise"
+                        p = fork.Process(target=execute, args=(r["id"], r["kind"]), name=f"job-{r['id']}")
+                        p.start()
+                        running[r["id"]] = p
+        except Exception:                                     # noqa: BLE001
+            traceback.print_exc()
+        time.sleep(1 if running else 2)
+
+
+if __name__ == "__main__":
+    main()

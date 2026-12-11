@@ -1,0 +1,105 @@
+"""Lens Live service (container lens-live, 2026-12-10, Phase 1 of the Lens Live plan): both vendors' live feeds → the hub's minute bars
+(Rust) → the snapshot and health served on :8010 inside the docker network (lens-api passes them on). Restarts itself each morning at 08:55 IST
+(docker brings it back with today's instruments)."""
+import asyncio
+import os
+import time
+from datetime import datetime
+
+import uvicorn
+from fastapi import FastAPI
+
+from .. import fyers as fy
+from ..db import init_db, pool
+from . import paper, universe
+from .feeds import dhan_feed, fyers_feed
+from .hub import SCHEMA, Hub
+
+PORT = int(os.environ.get("LIVE_PORT", "8010"))
+api = FastAPI()
+HUB = {}
+
+
+@api.get("/health")
+def health():
+    h = HUB.get("hub")
+    if not h:
+        return {"ready": False}
+    kinds = {}
+    for x in h.inst:
+        kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
+    return {"ready": True, "day": HUB["day"], "instruments": len(h.inst), "kinds": kinds, "feeds": h.health or h.stats(), "primary": h.primary,
+            "watched": len(h.bars.watch_state())}
+
+
+@api.get("/snapshot")
+def snapshot(kind: str | None = None, q: str | None = None, limit: int = 600):
+    h = HUB.get("hub")
+    return {"ready": bool(h), "rows": h.snapshot(kind, q, min(max(limit, 1), 6000)) if h else []}
+
+
+async def loops(hub, stop):
+    async def flush():
+        while not stop.is_set():
+            hub.flush()
+            await asyncio.sleep(0.1)
+
+    async def minutes():
+        n = 0
+        while not stop.is_set():
+            await asyncio.sleep(60.3 - (time.time() % 60))
+            hub.flush()
+            hub.minute(time.time())
+            n += 1
+            await asyncio.to_thread(hub.write, HUB["day"])       # every minute: a restart reloads the day from these files
+
+    async def stats():
+        while not stop.is_set():
+            await asyncio.sleep(60)
+            hub.stats()
+            try:
+                with pool.connection() as c:
+                    hub.store_stats(c, HUB["day"])
+                    r = c.execute("SELECT live_primary FROM lens_limits WHERE id = 1").fetchone()
+                    if r and r["live_primary"] in ("fyers", "dhan") and r["live_primary"] != hub.primary:
+                        hub.set_primary(r["live_primary"])
+                        print(f"primary feed: {hub.primary}", flush=True)
+            except Exception as e:                               # noqa: BLE001
+                print(f"stats: {e}", flush=True)
+
+    async def morning():
+        while not stop.is_set():
+            n = datetime.now(fy.IST)
+            cut = n.replace(hour=8, minute=55, second=0, microsecond=0)
+            if n >= cut and HUB["started"] < cut:                    # started before this morning's 08:55 → restart with today's list
+                hub.flush()
+                await asyncio.to_thread(hub.write, HUB["day"])
+                print("08:55 — restarting for today's instruments", flush=True)
+                os._exit(0)
+            await asyncio.sleep(20)
+
+    await asyncio.gather(flush(), minutes(), stats(), morning())
+
+
+async def main():
+    init_db()
+    with pool.connection() as c:
+        c.execute(SCHEMA)
+        c.commit()
+        fy.load_scripts(c)
+        inst = await asyncio.to_thread(universe.build, c)
+        prim = c.execute("SELECT live_primary FROM lens_limits WHERE id = 1").fetchone()
+    hub = Hub(inst)
+    if prim and prim["live_primary"] in ("fyers", "dhan"):
+        hub.set_primary(prim["live_primary"])
+    day = datetime.now(fy.IST).date().isoformat()
+    got = await asyncio.to_thread(hub.reload, day)               # a restart in the day: today's bars so far come back
+    HUB.update(hub=hub, day=day, started=datetime.now(fy.IST))
+    print(f"Lens Live ready — {len(inst)} instruments, primary feed {hub.primary}, {got} bars of today reloaded", flush=True)
+    stop = asyncio.Event()
+    server = uvicorn.Server(uvicorn.Config(api, host="0.0.0.0", port=PORT, log_level="warning"))
+    await asyncio.gather(server.serve(), dhan_feed.run(hub, stop), fyers_feed.run(hub, stop), loops(hub, stop), paper.run(hub, stop, pool))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

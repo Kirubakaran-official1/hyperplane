@@ -1683,7 +1683,8 @@ def _lens(path, method="GET", body=None, who=""):
 
 
 class LensStatusIn(BaseModel):
-    status: str = Field(pattern="^(approved|blocked|pending)$")
+    status: str | None = Field(None, pattern="^(approved|blocked|pending)$")
+    live_on: bool | None = None                                     # Lens Live for this person (2026-12-10)
 
 
 @app.get("/api/admin/lens/summary")
@@ -1698,7 +1699,34 @@ def lens_users(user=Depends(admin_user)):
 
 @app.post("/api/admin/lens/users/{uid}")
 def lens_user_status(uid: int, body: LensStatusIn, user=Depends(admin_user)):
-    return _lens(f"/internal/admin/users/{uid}", "POST", {"status": body.status}, who=user["name"])
+    if body.status is None and body.live_on is None:
+        raise HTTPException(422, "Nothing to change")
+    return _lens(f"/internal/admin/users/{uid}", "POST", {k: v for k, v in (("status", body.status), ("live_on", body.live_on)) if v is not None},
+                 who=user["name"])
+
+
+@app.get("/api/admin/lens/open")
+def lens_open(user=Depends(admin_user)):
+    """a one-time link into Lens for this Hyperplane admin (Lens has no sign-in page on the server)"""
+    t = _lens("/internal/admin/sso", "POST", {}, who=user["name"])["token"]
+    base = (os.environ.get("LENS_PUBLIC_URL") or os.environ.get("LENS_DOMAIN") or "").rstrip("/")
+    if base and not base.startswith("http"):
+        base = "https://" + base
+    return {"url": f"{base}/api/sso?t={t}"}
+
+
+@app.get("/api/admin/lens/live/health")
+def lens_live_health(user=Depends(admin_user)):
+    return _lens("/internal/admin/live/health")
+
+
+class LensPrimaryIn(BaseModel):
+    primary: str = Field(pattern="^(fyers|dhan)$")
+
+
+@app.post("/api/admin/lens/live/primary")
+def lens_live_primary(body: LensPrimaryIn, user=Depends(admin_user)):
+    return _lens("/internal/admin/live/primary", "POST", {"primary": body.primary}, who=user["name"])
 
 
 @app.get("/api/admin/lens/logins")
@@ -1708,7 +1736,7 @@ def lens_logins(result: str = Query("all", pattern="^(all|ok|failed)$"), user_id
 
 
 # Fyers Data Lab (Lens, Phase 3): connection, limits, probes, bulk download, data checks — all run by Lens's own worker
-LENS_FYERS_POST = {"settings", "connect", "code", "disconnect", "consent", "jobs"}
+LENS_FYERS_POST = {"settings", "connect", "code", "disconnect", "consent", "jobs", "estimate", "preview"}
 
 
 @app.get("/api/admin/lens/fyers/status")
@@ -1726,6 +1754,76 @@ def lens_fyers_post(action: str, body: dict = Body(default={}), user=Depends(adm
 @app.post("/api/admin/lens/fyers/jobs/{jid}")
 def lens_fyers_job(jid: int, body: dict = Body(default={}), user=Depends(admin_user)):
     return _lens(f"/internal/admin/fyers/jobs/{jid}", "POST", body, who=user["name"])
+
+
+# Dhan (Lens, 2026-12-09): the admin's second data source beside Fyers — save / check / remove; the token never comes back
+LENS_DHAN_POST = {"settings", "check", "remove"}
+LENS_UPSTOX_POST = {"settings", "login", "code", "check", "remove"}
+
+
+@app.get("/api/admin/lens/dhan")
+def lens_dhan_status(user=Depends(admin_user)):
+    return _lens("/internal/admin/dhan")
+
+
+@app.post("/api/admin/lens/dhan/{action}")
+def lens_dhan_post(action: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if action in ("scan", "verify", "fill"):                         # Dhan data jobs (2026-12-10)
+        return _lens(f"/internal/admin/dhan/job/{action}", "POST", body, who=user["name"])
+    if action not in LENS_DHAN_POST:
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/dhan/{action}", "POST", body, who=user["name"])
+
+
+@app.get("/api/admin/lens/upstox")
+def lens_upstox_status(user=Depends(admin_user)):
+    return _lens("/internal/admin/upstox")
+
+
+@app.post("/api/admin/lens/upstox/{action}")
+def lens_upstox_post(action: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if action not in LENS_UPSTOX_POST:
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/upstox/{action}", "POST", body, who=user["name"])
+
+
+# the script list (Lens): indices + F&O stocks — refresh from Fyers' public lists, a stock's options on / off, a spot-only stock added
+@app.post("/api/admin/lens/scripts")
+def lens_script_add(body: dict = Body(default={}), user=Depends(admin_user)):
+    return _lens("/internal/admin/scripts", "POST", body, who=user["name"])
+
+
+@app.post("/api/admin/lens/corp")
+def lens_corp(body: dict = Body(default={}), user=Depends(admin_user)):
+    return _lens("/internal/admin/corp", "POST", body, who=user["name"])
+
+
+@app.post("/api/admin/lens/scripts/refresh")
+def lens_scripts_refresh(user=Depends(admin_user)):
+    return _lens("/internal/admin/scripts/refresh", "POST", {}, who=user["name"])
+
+
+@app.post("/api/admin/lens/scripts/{symbol}")
+def lens_script_post(symbol: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    import urllib.parse
+    if not re.match(r"^[A-Z0-9&\-_]{1,30}$", symbol):
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/scripts/{urllib.parse.quote(symbol, safe='')}", "POST", body, who=user["name"])
+
+
+# Backtest engine (Lens): the admin's control only — the data blocks and today's lot sizes (backtests and results live in the Lens app)
+@app.get("/api/admin/lens/bt/{path:path}")
+def lens_bt_get(path: str, user=Depends(admin_user)):
+    if path != "info":                                   # the admin sees the data and the lot sizes; backtests live in the Lens app
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/bt/{path}")
+
+
+@app.post("/api/admin/lens/bt/{path:path}")
+def lens_bt_post(path: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if path not in ("blocks", "limits"):                  # build the backtest data · the search limits
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/bt/{path}", "POST", body, who=user["name"])
 
 
 @app.exception_handler(RuntimeError)

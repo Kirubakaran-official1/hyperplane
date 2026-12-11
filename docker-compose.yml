@@ -45,6 +45,7 @@ services:
       OLD_DOMAIN: ${OLD_DOMAIN:-http://old-address.localhost}
       # Hyperplane LENS's address (a separate app, folder ~/lens); unset = an unused local placeholder
       LENS_DOMAIN: ${LENS_DOMAIN:-http://lens.localhost}
+      LENS_PUBLIC_URL: ${LENS_PUBLIC_URL:-}                     # where "Open Lens" goes (default: https://LENS_DOMAIN); the laptop: http://127.0.0.1:8081
     # qf-edge: the shared network to Lens's own web server (lens-web) — made once by deploy.sh
     networks: [default, qf-edge]
     volumes:

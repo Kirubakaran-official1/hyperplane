@@ -10,6 +10,7 @@ rnd() { (tr -dc A-Za-z0-9 < /dev/urandom | head -c "$1") 2>/dev/null || true; }
 touch .env; chmod 600 .env
 grep -q '^LENS_SECRET=' .env || echo "LENS_SECRET=$(rnd 64)" >> .env
 grep -q '^LENS_DB_PASSWORD=' .env || echo "LENS_DB_PASSWORD=$(rnd 32)" >> .env
+grep -q '^LENS_SSO_ONLY=' .env || echo "LENS_SSO_ONLY=1" >> .env          # the server: no Lens sign-in page — entry only from Hyperplane admin
 KEY="$(sed -n 's/^LENS_ADMIN_KEY=//p' ../.env 2>/dev/null | head -1)"
 [ -n "$KEY" ] || KEY="$(sed -n 's/^LENS_ADMIN_KEY=//p' .env | head -1)"
 [ -n "$KEY" ] || KEY="$(rnd 48)"

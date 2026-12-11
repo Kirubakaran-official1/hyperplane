@@ -1,36 +1,29 @@
-// Hyperplane LENS web app: sign-in / request access, then the Lens home. (Admin is in Hyperplane's admin dashboard: Admin → Lens admin.)
+// Hyperplane LENS web app: sign-in / request access, then the app (app.jsx: side nav — Dashboard, Quants — builder, results). Admin: Hyperplane ⚙ Admin → Lens admin.
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { COPIED_CSS } from "./copied.css.js";
 import { LENS_CSS } from "./lens.css.js";
-import { api, Brand } from "./ui.jsx";
+import { api } from "./ui.jsx";
 import { AuthScreen } from "./auth.jsx";
+import { App } from "./app.jsx";
+import { APP_CSS } from "./app.css.js";
 
 const style = document.createElement("style");
-style.textContent = COPIED_CSS + LENS_CSS;
+style.textContent = COPIED_CSS + LENS_CSS + APP_CSS;
 document.head.appendChild(style);
-document.documentElement.dataset.theme = "light";                 // as Hyperplane opens
+try { document.documentElement.dataset.theme = localStorage.getItem("lens-theme") === "dark" ? "dark" : "light"; } catch { document.documentElement.dataset.theme = "light"; }
 
-function Home({ me, onOut }) {
-  return (
-    <div className="la">
-      <header className="la-top"><Brand/><span className="muted la-me">{me.name}</span>
-        <button type="button" className="ghost" onClick={onOut} id="home-out">Sign out</button></header>
-      <section className="card la-body" id="lens-home">
-        <h1 style={{ margin: 0, font: "600 22px/30px var(--sans)" }}>Welcome, {me.name.split(" ")[0]}</h1>
-        <p className="muted">Lens is being built. Back-testing will open here first; we'll let you know when it's ready.</p>
-      </section>
-    </div>);
-}
-
-function App() {
-  const [me, setMe] = useState(undefined), [notice, setNotice] = useState("");
+function Root() {
+  const [me, setMe] = useState(undefined), [notice, setNotice] = useState(""), [sso, setSso] = useState(null);
   const load = () => api("/api/me").then(setMe).catch(() => setMe(null));
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); api("/api/public-config").then(c => setSso(!!c.sso_only)).catch(() => setSso(false)); }, []);
   const out = async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); setMe(null); };
-  if (me === undefined) return <div className="loading muted">Loading…</div>;
+  if (me === undefined || (me === null && sso === null)) return <div className="loading muted">Loading…</div>;
+  // the server (owner 2026-12-11): no sign-in page — Lens opens only from Hyperplane admin
+  if (!me && sso) return <div className="sso-only" id="sso-only"><div className="card c-pad"><h3>Lens</h3>
+    <p className="muted">Lens opens from Hyperplane: ⚙ Admin → Lens admin → <b>Open Lens</b>.</p></div></div>;
   if (!me) return <AuthScreen onIn={load} notice={notice}/>;
-  return <Home me={me} onOut={out}/>;
+  return <App me={me} onOut={out} reload={load}/>;
 }
 
-createRoot(document.getElementById("root")).render(<App/>);
+createRoot(document.getElementById("root")).render(<Root/>);

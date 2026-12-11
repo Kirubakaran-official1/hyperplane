@@ -6,17 +6,28 @@
 A restart puts a running job back in the queue. Every day after 18:45 IST the index minutes of the day are added (nightly), once the
 bulk download has run and the consent is recorded.
 """
+import json
+import re
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
+from . import dhan as dh
+from . import dhanfill
+from . import futfill
 from . import fyers as fy
 from . import lab
 from .db import init_db, pool
 
-KINDS = {"depth": lab.probe_depth, "coverage": lab.probe_coverage, "speed": lab.probe_speed, "nightly": lab.nightly,
-         "bulk": lambda c, f, j: (lab.plan_bulk(c, f, j), lab.run_bulk(c, f, j)), "quality": lambda c, f, j: lab.quality(c, j)}
-STORES_DATA = ("bulk", "speed", "nightly")
+KINDS = {"depth": lab.probe_depth, "coverage": lab.probe_coverage, "speed": lab.probe_speed, "nightly": lab.nightly, "update": lab.update,
+         "day_fill": lab.day_fill,
+         "bulk": lambda c, f, j: (lab.plan_bulk(c, f, j), lab.run_bulk(c, f, j)), "quality": lambda c, f, j: lab.quality(c, j), "delete": lab.delete_data,
+         # Dhan (2026-12-10): its own engine — never needs Fyers to be connected
+         "dhan_scan": lambda c, f, j: dhanfill.scan(c, j["params"].get("indices")), "dhan_check": dhanfill.verify, "dhan_fill": dhanfill.fill,
+         # the gaps of both — index options (Dhan fills) and futures (Fyers' continuous series fills) — and the futures fill
+         "gap_scan": lambda c, f, j: (dhanfill.scan(c), futfill.scan(c)), "fut_fill": futfill.fill}
+STORES_DATA = ("bulk", "speed", "nightly", "update", "fut_fill", "day_fill")
+NO_FYERS = ("quality", "delete", "dhan_scan", "dhan_check", "dhan_fill", "gap_scan")   # jobs that never call Fyers
 
 
 def finish(c, jid, status, message="", wait=None):
@@ -44,15 +55,22 @@ def run_one(c):
         if job["kind"] in STORES_DATA and not s["consent_on"]:
             raise ValueError("Record Fyers' written consent first (Compliance) — storing a copy of Fyers data needs it")
         f = fy.Fyers(c, job["id"])
-        if job["kind"] != "quality" and not f.connected:
+        if job["kind"] not in NO_FYERS and not f.connected:
             raise fy.NotConnected("Fyers is not connected")
         KINDS[job["kind"]](c, f, job)
         finish(c, job["id"], "done", "Finished")
+
     except fy.QuotaWait as e:
         why = str(e) if "limit was hit" in str(e) else "Today's Fyers allowance is used up"
         finish(c, job["id"], "waiting", f"{why} — this continues after midnight", tomorrow())
     except fy.NotConnected as e:
         finish(c, job["id"], "waiting", f"{e} — continues once Fyers is connected again", datetime.now(fy.IST) + timedelta(minutes=2))
+    except dh.Wait as e:
+        finish(c, job["id"], "waiting", f"{e} — this continues by itself", e.until)
+    except dh.Offline as e:
+        finish(c, job["id"], "waiting", f"{e} — tried again in 2 minutes", datetime.now(fy.IST) + timedelta(minutes=2))
+    except dh.Stop as e:
+        finish(c, job["id"], "failed", str(e))
     except lab.Stop as e:
         c.rollback()
         c.execute("UPDATE fyers_jobs SET message = %s WHERE id = %s", ("Paused — resume to continue where it stopped" if str(e) == "paused" else "Cancelled",
@@ -61,6 +79,8 @@ def run_one(c):
     except Exception as e:                                       # noqa: BLE001
         traceback.print_exc()
         finish(c, job["id"], "failed", str(e)[:400] or e.__class__.__name__)
+    if job["kind"] in ("bulk", "nightly", "update", "delete", "dhan_fill", "fut_fill", "day_fill"):     # however it ended (done, waiting, paused, failed): what it stored is used
+        lab.blocks_sync(c, after=job["kind"])
     return True
 
 
@@ -69,13 +89,82 @@ def nightly_due(c):
     if n.hour < 18 or (n.hour == 18 and n.minute < 45) or n.weekday() >= 5:
         return
     s = fy.settings(c)
-    if not s["consent_on"] or not fy.token_valid(s):
+    if not s["consent_on"] or not fy.token_valid(s) or not s.get("nightly_on", True):
         return
     if c.execute("SELECT 1 FROM fyers_jobs WHERE kind = 'nightly' AND created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE "
                  "'Asia/Kolkata'").fetchone() or not c.execute("SELECT 1 FROM fyers_manifest WHERE kind = 'spot' AND status = 'done' LIMIT 1").fetchone():
         return
     c.execute("INSERT INTO fyers_jobs (kind, by_admin) VALUES ('nightly', 'schedule')")
     c.commit()
+
+
+_MAP_FAIL = [0.0]
+
+
+def live_days_due(c):
+    """Lens Live (2026-12-11): a running deployment's script missing a trading day before today in the stored data (the service was off, the
+    evening update did not run …) → a day_fill job for just those days and scripts, at once — never more than one data job at a time, never
+    the same days twice within 20 minutes; needs Fyers signed in and the consent recorded"""
+    from .blocks import trading_days
+    rows = c.execute("SELECT strategy FROM live_deployments WHERE status IN ('running', 'paused', 'stopping')").fetchall()
+    if not rows:
+        return
+    want = set()
+    for r in rows:
+        st = r["strategy"] or {}
+        want.add(st.get("index"))
+        txt = json.dumps(st)
+        want |= {m for m in re.findall(r'"script": "([A-Z0-9&-]+)"', txt)}
+    want = sorted(x for x in want if x in fy.INDICES)
+    today = datetime.now(fy.IST).date()
+    miss = {}
+    for idx in want:
+        ds = trading_days(idx)
+        last = max((d if isinstance(d, date) else date.fromisoformat(str(d)[:10]) for d in ds), default=None)
+        if last is None:
+            continue
+        for r in c.execute("SELECT d FROM fyers_spot_daily WHERE idx = %s AND d > %s AND d < %s", (idx, last, today)).fetchall():
+            miss.setdefault(idx, []).append(r["d"])
+    if not miss:
+        return
+    s = fy.settings(c)
+    if not s["consent_on"] or not fy.token_valid(s):
+        return
+    if c.execute("SELECT 1 FROM fyers_jobs WHERE status IN ('queued', 'running') OR (kind = 'day_fill' AND created_at > now() - interval '20 minutes')").fetchone():
+        return
+    days = sorted({d for v in miss.values() for d in v})
+    c.execute("INSERT INTO fyers_jobs (kind, params, by_admin) VALUES ('day_fill', %s::jsonb, 'Lens Live (a missing day)')",
+              (json.dumps({"from": days[0].isoformat(), "to": days[-1].isoformat(), "pick": {"symbols": sorted(miss), "data": ["spot", "futures", "options"]}}),))
+    c.commit()
+    print(f"Lens Live: loading {', '.join(d.isoformat() for d in days)} for {', '.join(sorted(miss))}", flush=True)
+
+
+def live_map_due(c):
+    """Lens Live: today's instrument map from 08:30 IST (a failed download is tried again 10 minutes later)"""
+    from .live import instruments
+    if time.time() - _MAP_FAIL[0] < 120:                         # (was 10 minutes: a failed 08:30 download kept the day's map until 09:20)
+        return
+    try:
+        got = instruments.due(c)
+        if got:
+            print(f"Live instrument map: {got}", flush=True)
+    except Exception as e:                                       # noqa: BLE001 — never stops the data jobs
+        c.rollback()
+        _MAP_FAIL[0] = time.time()
+        print(f"Live instrument map failed: {e}", flush=True)
+
+
+def logins_due(c):
+    """the daily sign-ins by themselves (2026-12-10): Fyers' refresh token + PIN after 06:30, Dhan's RenewToken before its token ends —
+    each only in Automatic mode; a failure never stops the data jobs"""
+    for f in (fy.auto_refresh, dh.auto_renew):
+        try:
+            got = f(c)
+            if got is not None:
+                print(f"{f.__module__.split('.')[-1]} sign-in: {'renewed' if got else 'failed'}", flush=True)
+        except Exception as e:                                   # noqa: BLE001
+            c.rollback()
+            print(f"Automatic sign-in error ({f.__name__}): {e}", flush=True)
 
 
 def main():
@@ -87,7 +176,16 @@ def main():
     while True:
         try:
             with pool.connection() as c:
+                fy.load_scripts(c)
                 nightly_due(c)
+                live_map_due(c)
+                logins_due(c)
+                try:
+                    live_days_due(c)
+                except Exception as e:                           # noqa: BLE001 — never stops the data jobs
+                    c.rollback()
+                    print(f"Lens Live missing-day check: {e}", flush=True)
+                lab.blocks_sync(c)
                 busy = run_one(c)
         except Exception:                                        # noqa: BLE001
             traceback.print_exc()

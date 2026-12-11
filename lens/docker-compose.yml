@@ -1,6 +1,7 @@
 # Hyperplane LENS — its own stack next to Hyperplane on the same server:   docker compose up -d --build
 #   lens-web     Caddy: the Lens pages + /api → lens-api. Reached through Hyperplane's Caddy (front door, HTTPS) on the network qf-edge
 #   lens-api     FastAPI: sign-up with approval, sign-in; admin data for Hyperplane's admin dashboard (Admin → Lens admin)
+#   lens-engine  the backtest engine: data blocks + backtests, several at once
 #   lens-worker  Fyers Data Lab jobs (probes, bulk download → Parquet in ./data/market), one at a time
 #   lens-db      PostgreSQL 16 — Lens's own database (never Hyperplane's); market candles are never stored in it
 #   lens-backup  nightly database dump into ./backups
@@ -36,9 +37,16 @@ services:
       # the shared key Hyperplane's admin server uses for Admin → Lens admin (the same value is in Hyperplane's .env)
       LENS_ADMIN_KEY: ${LENS_ADMIN_KEY}
       FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
+      BLOCKS_DIR: ${LENS_BLOCKS_DIR:-/data/blocks}
+      LENS_HOST: ${LENS_HOST:-auto}                           # which machine: found by itself (Docker Desktop = local, Linux = server); LENS_HOST_FORCE=1 forces it
+      LENS_HOST_FORCE: ${LENS_HOST_FORCE:-0}
+      LENS_SSO_ONLY: ${LENS_SSO_ONLY:-0}                       # 1 on the server: no sign-in / sign-up page — entry only from Hyperplane admin
+      LENS_SSO_USERS: ${LENS_SSO_USERS:-}                       # "hyperplane-admin-name:lens-email,…" — who may enter
       TZ: Asia/Kolkata
     # qf-edge: Hyperplane's admin server reaches lens-api:8000/internal/… here (private network only)
     networks: [default, qf-edge]
+    volumes:
+      - ./data/blocks:/data/blocks:ro                     # the data-block summaries for the Backtest screen
     depends_on:
       lens-db:
         condition: service_healthy
@@ -64,8 +72,87 @@ services:
         condition: service_healthy
       lens-api:
         condition: service_started
-    mem_limit: 768m
-    cpus: 1.0
+    # the machine's share for downloads: small on the server; lens/.env can raise it (a laptop: WORKER_CPUS=2, WORKER_MEM=2g)
+    mem_limit: ${WORKER_MEM:-768m}
+    cpus: ${WORKER_CPUS:-1.0}
+    cpu_shares: 256                                             # Hyperplane first when the CPU is busy (Docker's default is 1024)
+    oom_score_adj: 500                                          # and when memory runs short, Lens stops before Hyperplane does
+
+  # Lens Live (2026-12-10): both vendors' live feeds → minute bars (Rust) → snapshot / health on :8010 inside the network only
+  lens-live:
+    image: lens-api
+    restart: unless-stopped
+    logging: *logs
+    command: ["python", "-m", "app.live.service"]
+    environment:
+      LENS_TELEGRAM_TOKEN: ${LENS_TELEGRAM_TOKEN:-}               # Lens's own alerts (optional): a Telegram bot token and chat id
+      LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
+      DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
+      LENS_SECRET: ${LENS_SECRET}
+      LIVE_DIR: /data/live
+      FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
+      TZ: Asia/Kolkata
+      MARKET_DIR: ${LENS_MARKET_DIR:-/data/market}
+      BLOCKS_DIR: ${LENS_BLOCKS_DIR:-/data/blocks}             # Paper reads the stored history (read-only)
+      FAST_BLOCKS_DIR: ${LENS_FAST_BLOCKS:-}
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - ./data/live:/data/live
+      - ./data/market:/data/market:ro
+      - ./data/blocks:/data/blocks:ro
+      - lens_fast:/data/fast:ro
+    depends_on:
+      lens-db:
+        condition: service_healthy
+    mem_limit: ${LIVE_MEM:-1536m}
+    cpus: ${LIVE_CPUS:-1.0}
+    cpu_shares: 4096                                            # live trading first, before Hyperplane (1024) and research (64)
+    oom_score_adj: -800                                         # and the last thing stopped when memory runs short
+
+  # the backtest engine: runs backtests and data-block builds, several at once (one worker per core, ENGINE_WORKERS)
+  lens-engine:
+    image: lens-api
+    restart: unless-stopped
+    logging: *logs
+    command: ["python", "-m", "app.engine.runner"]
+    environment:
+      DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
+      MARKET_DIR: ${LENS_MARKET_DIR:-/data/market}            # the tests point these at a separate folder
+      BLOCKS_DIR: ${LENS_BLOCKS_DIR:-/data/blocks}
+      ENGINE_WORKERS: ${ENGINE_WORKERS:-2}
+      # the machine is found by itself (round 59): the server keeps the Server settings, the laptop the Local ones
+      LENS_HOST: ${LENS_HOST:-auto}
+      LENS_HOST_FORCE: ${LENS_HOST_FORCE:-0}
+      TZ: Asia/Kolkata
+      # one maths thread per worker: a search forks one worker per core, and each would otherwise start its own pool of maths threads
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      # the laptop (lens/.env LENS_FAST_BLOCKS=/data/fast): a copy of the index blocks on the Linux disk, 7× faster to load than the Windows
+      # drive; the server's disk is already fast — left empty there
+      FAST_BLOCKS_DIR: ${LENS_FAST_BLOCKS:-}
+      # owner 2026-12-05 ("a pause button for all the optimizations, restart from the pause"): the grid's results file lives here, so a paused
+      # or stopped optimization carries on from it after Resume or an engine restart (was /tmp: lost on a restart)
+      LENS_WORK_DIR: /data/work
+    volumes:
+      - ./data/market:/data/market:ro
+      - ./data/blocks:/data/blocks
+      - lens_fast:/data/fast
+      - lens_work:/data/work
+    depends_on:
+      lens-db:
+        condition: service_healthy
+      lens-api:
+        condition: service_started
+    # the machine's share for backtests and searches. The server (Oracle's free Ampere, 2 OCPU · 12 GB, shared with Hyperplane and its
+    # cron jobs): one OCPU and 3 GB at most, so Hyperplane always keeps the other OCPU. lens/.env raises it on a bigger computer (the
+    # owner's laptop: ENGINE_CPUS=16, ENGINE_MEM=12g). The engine itself never plans past what fits in this share (runner.safe); how
+    # many backtests at once and cores for a search: Hyperplane admin → Lens admin → Machine & speed.
+    mem_limit: ${ENGINE_MEM:-3g}
+    cpus: ${ENGINE_CPUS:-1.0}
+    cpu_shares: 64                                              # research last: live trading (4096) and Hyperplane (1024) first
+    oom_score_adj: 900                                          # and the first thing stopped when memory runs short
 
   lens-db:
     image: postgres:16-alpine
@@ -104,6 +191,10 @@ services:
       lens-db:
         condition: service_healthy
     mem_limit: 128m
+
+volumes:
+  lens_fast: {}            # the engine's fast copy of the index blocks (laptop only; see FAST_BLOCKS_DIR)
+  lens_work: {}            # a paused / stopped optimization's results file (LENS_WORK_DIR): Resume carries on from it, a restart keeps it
 
 networks:
   qf-edge:
