@@ -7,6 +7,7 @@ A restart puts a running job back in the queue. Every day after 18:45 IST the in
 bulk download has run and the consent is recorded.
 """
 import json
+import os
 import re
 import time
 import traceback
@@ -167,6 +168,39 @@ def logins_due(c):
             print(f"Automatic sign-in error ({f.__name__}): {e}", flush=True)
 
 
+# 2026-12-12 (owner: "avoid the junk data occupying my storage … the most optimized way"): once a night, rows that only ever grow and are
+# never read past a few days go, and the space comes back to the disk. Measured on the laptop: the Fyers call log 111 MB (every request since
+# November), the instrument map 168 MB (7 days kept, 2 needed), the optimizer's checkpoints 105 MB of dead space (0 rows).
+CALLS_KEEP_DAYS = int(os.environ.get("LENS_CALLS_KEEP_DAYS", "30"))      # the usage page and the load estimate read the last days only
+_HOUSE = {"day": None}
+
+
+def housekeeping_due(c, now=None):
+    """03:10 IST, once a day, only while no data job and no backtest / optimization runs"""
+    n = now or datetime.now(fy.IST)
+    if _HOUSE["day"] == n.date() or not (3 * 60 + 10 <= n.hour * 60 + n.minute < 5 * 60):
+        return None
+    if c.execute("SELECT 1 FROM fyers_jobs WHERE status = 'running' UNION ALL SELECT 1 FROM bt_runs WHERE status = 'running' LIMIT 1").fetchone():
+        return None
+    _HOUSE["day"] = n.date()
+    return housekeeping(c)
+
+
+def housekeeping(c):
+    out = {}
+    out["calls"] = c.execute("DELETE FROM fyers_calls WHERE at < now() - make_interval(days => %s)", (CALLS_KEEP_DAYS,)).rowcount
+    c.commit()
+    c.autocommit = True                                          # VACUUM runs outside a transaction
+    try:
+        for t in ("fyers_calls", "opt_checkpoints", "live_instruments", "bt_runs", "fyers_manifest"):
+            # FULL gives the freed space back to the disk (a short lock — only at night, with nothing running); the others: plain
+            c.execute(f"VACUUM (FULL, ANALYZE) {t}" if t in ("fyers_calls", "opt_checkpoints", "live_instruments") else f"VACUUM (ANALYZE) {t}")
+    finally:
+        c.autocommit = False
+    print(f"housekeeping: {out['calls']} old Fyers call rows removed, tables vacuumed", flush=True)
+    return out
+
+
 def main():
     init_db()
     with pool.connection() as c:
@@ -186,6 +220,11 @@ def main():
                     c.rollback()
                     print(f"Lens Live missing-day check: {e}", flush=True)
                 lab.blocks_sync(c)
+                try:
+                    housekeeping_due(c)
+                except Exception as e:                           # noqa: BLE001 — never stops the data jobs
+                    c.rollback()
+                    print(f"housekeeping: {e}", flush=True)
                 busy = run_one(c)
         except Exception:                                        # noqa: BLE001
             traceback.print_exc()

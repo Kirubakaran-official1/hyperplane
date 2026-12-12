@@ -29,7 +29,7 @@ DHAN_SEG = {"NFO": ("NSE", "D"), "BFO": ("BSE", "D"), "MCX": ("MCX", "M")}
 INSTR = ("OPTIDX", "FUTIDX", "OPTSTK", "FUTSTK", "FUTCOM", "OPTFUT")
 LOCAL = os.environ.get("LIVE_MASTER_DIR")                          # tests: read the files from a folder instead of the internet
 BUILD_AT = (8, 30)                                                 # IST, trading days
-KEEP_DAYS = 7
+KEEP_DAYS = 3                                     # (2026-12-12: 7 → 3 — today's map is read; 2 earlier days as a margin)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_instruments (

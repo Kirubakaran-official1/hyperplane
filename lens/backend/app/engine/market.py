@@ -15,7 +15,7 @@ from datetime import date
 
 import numpy as np
 
-from ..blocks import BLOCKS, N, day_path, fast_root, unpack, version_dir
+from ..blocks import BLOCKS, N, day_path, fast_root, read_year, unpack, version_dir
 
 HISTORY = 40
 
@@ -79,10 +79,19 @@ class Market:
 
     def _load(self, idx, d_from, d_to, warm, history):
         base = self.base()
-        all_days = []
-        for y in sorted(os.listdir(base)):
-            if y.isdigit():
-                all_days += [date.fromisoformat(x) for x in sorted(os.listdir(os.path.join(base, y)))]
+        all_days = None
+        try:                                                      # the build's own list of days (format 2 keeps a day folder only for options)
+            with open(os.path.join(base, "summary.json")) as fh:
+                ds = json.load(fh).get("dates")
+            if ds:
+                all_days = [date.fromisoformat(x) for x in ds]
+        except (OSError, ValueError):
+            pass
+        if all_days is None:                                      # older builds: their day folders
+            all_days = []
+            for y in sorted(os.listdir(base)):
+                if y.isdigit():
+                    all_days += [date.fromisoformat(x) for x in sorted(os.listdir(os.path.join(base, y)))]
         run = [i for i, d in enumerate(all_days) if d_from <= d <= d_to]
         if not run:
             raise NoData(f"No {idx} data between {d_from} and {d_to}")
@@ -102,8 +111,7 @@ class Market:
             bp = os.path.join(base, "_year", f"{y}.npz")
             if not os.path.exists(bp):
                 continue
-            with np.load(bp) as z:                                  # closed at once (Windows cannot swap a folder a reader holds open)
-                ds, S, F = z["days"], z["spot"], z["fut"]
+            ds, S, F = read_year(bp)                                # format 2 packed, or 1 plain (blocks.read_year closes it at once)
             with open(bp[:-4] + ".json") as fh:
                 metas = json.load(fh)
             for j, ds_ in enumerate(ds):
@@ -213,12 +221,24 @@ def instrument_minutes(idx, day, ref, root=None):
     """the minutes (375 × open, high, low, close) of one traded instrument on one day — ref = a trade leg's ["fut", k] or
     ["opt", expiry, strike, "CE" | "PE"] (the per-trade chart of the result page)"""
     p = day_path(root or BLOCKS, idx, day)
+    yb = os.path.join(root or BLOCKS, idx, "_year", f"{day.year}")
+
+    def year_meta():                                              # format 2: the day's futures and meta live in its yearly file only
+        ds, _, F = read_year(yb + ".npz")
+        j = [str(x) for x in ds].index(day.isoformat())
+        with open(yb + ".json") as fh:
+            return F[j], json.load(fh)[j]
     try:
         if ref[0] == "fut":
-            return np.load(os.path.join(p, "fut.npy"))[int(ref[1]), :, :4]
+            if os.path.exists(os.path.join(p, "fut.npy")):
+                return np.load(os.path.join(p, "fut.npy"))[int(ref[1]), :, :4]
+            return year_meta()[0][int(ref[1]), :, :4]
         _, exp, strike, cp = ref
-        with open(os.path.join(p, "meta.json")) as fh:
-            info = json.load(fh)["opt"][exp]
+        if os.path.exists(os.path.join(p, "meta.json")):
+            with open(os.path.join(p, "meta.json")) as fh:
+                info = json.load(fh)["opt"][exp]
+        else:
+            info = year_meta()[1]["opt"][exp]
         with open(os.path.join(p, f"opt_{exp}.zst"), "rb") as fh:
             arr = unpack(fh.read(), tuple(info["shape"]))
     except (OSError, KeyError, IndexError, ValueError):

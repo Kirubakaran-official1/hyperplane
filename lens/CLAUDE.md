@@ -2636,3 +2636,43 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
 - **Live page slicers** (`deploy.jsx` `LIVE_SLICERS`): Market (NSE / MCX), Broker (Paper / Shoonya / Flattrade), Client, Mode (Live / Shadow /
   Paper), Status, Instrument, Quant — the tiles and the table follow them. `/api/live/deployments` rows now carry idx, market, broker, client,
   acc_label, shadow, kind; the "Trades on" column names the broker and client (+ market · instrument). Test `slicer_ui.py` (13 + console).
+- **The server's disk filled (11 Dec night): every stock's day files built twice, each old copy kept 3 h** → ~60 GB of day files + the 9 GB
+  pack + Docker build cache = 96 GB; both Postgres went unhealthy (Hyperplane's dashboard lost its tabs, Lens 500s, the live page idle).
+  Fixed in Lens: `blocks.build(keep_old=)` — the runner keeps the replaced copy only while a non-blocks run is running, else it is deleted at
+  once (`keepold_unit.py`); a script another build finished after this job was queued is skipped (unless `force`); before each script the
+  build needs `max(LENS_MIN_FREE_GB 6 GB, 2 × its size)` free, else the job stops in words. Day files written by the engine belong to root —
+  deleting them by hand needs `sudo`.
+
+## Storage, lossless (2026-12-12, owner: "very limited space … 100 quants live on the free server … reduce the unwanted storage on local
+## too … no sacrifice on quality, not even 0.001 %")
+- **Day files format 2** (`blocks.FORMAT`): the day folders no longer repeat the price line, futures and meta (`spot.npy` / `fut.npy` /
+  `meta.json` — the yearly file `_year/{Y}.npz` + `.json` held them already; a stock was 128 MB, 74 MB of it those copies in ~6,600 tiny
+  files); the yearly arrays are packed like the option chains (`write_year` / `read_year`: byte shuffle + zstd, bit-exact, 2.3 – 5.5×
+  smaller, ~0.1 s a year to read). A day folder exists only for option chains. `Market._load` takes its days from `summary.json` "dates"
+  (format 1: the folders); `instrument_minutes` reads the yearly file when the day copies are gone. Format 1 stays readable everywhere.
+- **`blocks.compact(idx, root)`** — a format-1 build → format 2 in place, without the market files: every yearly file checked against every
+  day's own files bit for bit (price line, the two nearest futures — the only ones the engine ever reads —, the meta), written packed, read
+  back and checked again, swapped in; only then the day copies deleted; any difference → that script is left as it is, with the reason.
+  `docker compose exec lens-engine python -m app.blocks compact [SCRIPT …]` (both the blocks and, on the laptop, the fast copy). The third and
+  later futures of a day (never read by the engine) are not kept — they stay in the market files.
+- **Stream folders** `data/live/YYYY-MM-DD` (~70 MB a day, never cleaned): `service.prune_live_days` at every start (the service restarts
+  each morning at 08:55) keeps the last `LENS_LIVE_KEEP_DAYS` = 5.
+- **Docker**: `lens/deploy/deploy.sh` and Hyperplane's `deploy/deploy.sh` prune old images and cap the build cache (`--keep-storage 3gb`)
+  after every update, and print the free disk.
+- 100 live quants add no storage: they share the day files and today's stream (measured earlier: 100 deployments 0.17 s a minute, memory flat).
+- **Nightly housekeeping** (`worker.housekeeping_due`, 03:10 – 05:00 IST, once a day, only when no data job / backtest runs): the Fyers call
+  log keeps `LENS_CALLS_KEEP_DAYS` = 30 days (every reader looks back ≤ 30 days); `VACUUM FULL` on fyers_calls / opt_checkpoints /
+  live_instruments gives freed space back to the disk, plain VACUUM on bt_runs / fyers_manifest; the instrument map keeps 3 days (was 7).
+  Measured before: call log 111 MB growing ~110 MB a month for ever, instrument map 168 MB, checkpoints 105 MB mostly dead space. Tested on a
+  scratch copy of the tables (rows in the last 30 days untouched).
+- Verified for format 2: `format2_unit.py` + `format2_diff.py` (compact GAIL / CRUDEOIL / NIFTY bit for bit, 2,013 + 3,254 option chains;
+  Q335 4,828 / Q337 3,009 / Q333 55 trades identical in every field), engine_unit 73 (its "year bundles = day files" check replaced by "format
+  2: no per-day copies"), swap 4, pos 14, fill 8, adj 13, re 11.
+- **Incremental day files** (`blocks.build(…, incremental=True)` — the engine's build job uses it unless `force` / LENS_INCREMENTAL=0): the
+  price line, futures, splits and monthly / weekly labels worked out in full (cheap); an option expiry whose market file is older than the
+  last build's start (`summary.built_ts`) and none of whose days' prices changed (bit-compare with the previous yearly file) keeps its chain
+  files (`_reuse`: hard link, else copy) and metas (the label from this build); everything else is built. A changed split / bonus set, another
+  width / step, no `built_ts` (format 1, or compacted) → a full build. `incr_unit.py`: an older state (3 days cut + one older day of an expiry
+  missing — a late archive) built in full, the update applied (only the files that changed), incremental vs a full rebuild → every file
+  byte for byte, summary equal; CRUDEOIL 5 of 197 files changed: 94 expiries kept, 2 built, 36.5 s → 5.0 s.
+- **Low-disk alert** (`live/service.py` stats, every 30 min): Telegram under `LENS_DISK_ALERT_GB` = 15 GB free (once in 6 h).

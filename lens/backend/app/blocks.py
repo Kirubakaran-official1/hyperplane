@@ -149,6 +149,27 @@ def unpack(blob, shape):
     return np.ascontiguousarray(np.frombuffer(raw, np.uint8).reshape(4, -1).T).view(np.float32).reshape(shape)
 
 
+# Format 2 (2026-12-12, owner: "very limited space … the best optimized … no sacrifice on quality, not even 0.001 %"): the day folders no
+# longer repeat the price line / futures / meta (the yearly file held them already — a stock was 128 MB, 74 MB of it those copies in ~6,600
+# tiny files), and the yearly arrays are packed like the option chains (byte shuffle + zstd: bit-exact, 2.3 – 5.5× smaller, ~0.1 s to read a
+# year). A day folder now exists only for its option chains. Format 1 builds stay readable everywhere; `compact` turns one into format 2.
+FORMAT = 2
+
+
+def write_year(path, days, spot, fut):
+    np.savez(path, days=np.array(days), spot_z=np.frombuffer(pack(spot), np.uint8), fut_z=np.frombuffer(pack(fut), np.uint8),
+             spot_shape=np.array(spot.shape, np.int64), fut_shape=np.array(fut.shape, np.int64))
+
+
+def read_year(path):
+    """(days, spot (n, N, 5), fut (n, 2, N, 6)) of one yearly file — format 2 (packed) or 1 (plain)"""
+    with np.load(path) as z:                                      # closed at once (Windows cannot swap a folder a reader holds open)
+        if "spot_z" in z.files:
+            return (z["days"], unpack(z["spot_z"].tobytes(), tuple(int(x) for x in z["spot_shape"])),
+                    unpack(z["fut_z"].tobytes(), tuple(int(x) for x in z["fut_shape"])))
+        return z["days"], z["spot"], z["fut"]
+
+
 def _slots(ts, open_s=OPEN_S):
     """epoch seconds → (IST day number, minute of the session 0 … 374) — open_s: the market's opening second (MCX: 09:00)"""
     local = ts.astype(np.int64) + IST_S
@@ -239,12 +260,49 @@ def _swap(src, dst, log=print, wait=3600):
             time.sleep(15)
 
 
-def build(idx, width=25, log=print, root=None, actions=None):
+def _prev_build(root, idx, width, step):
+    """the current format-2 build of a script, for an incremental build: its build start time, each day's price line and meta (None: rebuild
+    in full — no build, an older format, another strike band / step)"""
+    base = os.path.join(root, idx)
+    try:
+        with open(os.path.join(base, "summary.json")) as fh:
+            s = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if s.get("format", 1) < FORMAT or not s.get("built_ts") or s.get("width") != width or s.get("step") != step:
+        return None
+    spot, meta = {}, {}
+    yd = os.path.join(base, "_year")
+    for f in sorted(x for x in os.listdir(yd) if x.endswith(".npz")) if os.path.isdir(yd) else []:
+        ds, S, _ = read_year(os.path.join(yd, f))
+        with open(os.path.join(yd, f[:-4] + ".json")) as fh:
+            ms = json.load(fh)
+        for j, d in enumerate(ds):
+            spot[str(d)], meta[str(d)] = S[j], ms[j]
+    return {"ts": float(s["built_ts"]), "base": base, "spot": spot, "meta": meta, "actions": s.get("corp_actions") or []}
+
+
+def _reuse(src, dst):
+    """a chain file of the previous build into the new one: a hard link (no copy, no space), else a copy"""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def build(idx, width=25, log=print, root=None, actions=None, keep_old=True, incremental=False):
     """rebuild every day block of one index from the downloaded files; returns a summary. actions = the admin's corporate actions of a
-    stock ([{"ex_date", "ratio", "on"}]); detected ones not in it are applied too and reported (summary["detected"])"""
+    stock ([{"ex_date", "ratio", "on"}]); detected ones not in it are applied too and reported (summary["detected"]).
+    incremental (2026-12-12, the server's one core rebuilt every script in full each evening): the price line, futures, splits and the
+    monthly / weekly labels are worked out in full (cheap); an option expiry whose market file has not changed since the last build and none
+    of whose days' prices changed keeps that build's chain files as they are (linked, not copied) — the exact files a full build writes
+    (incr_unit.py checks it bit for bit). A changed split / bonus, another band or an older format → a full build."""
     t0 = time.monotonic()
+    t_start = time.time()
     root = root or BLOCKS
     step = fy.INDICES[idx]["step"]
+    prev = _prev_build(root, idx, width, step) if incremental else None
+    n_reused = n_redone = 0
     ses = session.of(idx)                                       # the market's day (round 58: a commodity 09:00 – 23:54, 895 minutes)
     N, open_s, mcx = ses["n"], ses["open_min"] * 60, ses is session.MCX
     src = os.path.join(MARKET, "futures" if mcx else "spot", idx)
@@ -350,6 +408,14 @@ def build(idx, width=25, log=print, root=None, actions=None):
                         g[:, 4:] /= factor[k]
                 lo, hi = np.nanmin(spot[..., 2], axis=1), np.nanmax(spot[..., 1], axis=1)
                 log(f"{idx}: adjusted for {len(applied)} split / bonus ex-date(s): " + ", ".join(f"{d} ×{r:g}" for d, r in applied))
+        if prev is not None and [[d.isoformat(), r] for d, r in applied] != prev["actions"]:
+            prev = None                                           # the splits / bonuses changed: every earlier day moves — a full build
+        redo = set()                                              # days whose chains must be worked out again (new, or their prices changed)
+        if prev is not None:
+            for i, d in enumerate(days):
+                ps = prev["spot"].get(d.isoformat())
+                if ps is None or ps.shape != spot[i].shape or not np.array_equal(ps.view(np.uint32), spot[i].view(np.uint32)):
+                    redo.add(i)
         # ── options: one packed file per expiry; monthly = a futures expiry (or, for a month without futures data, its last expiry) ──
         odir = os.path.join(MARKET, "options", idx)
         exps = sorted(date.fromisoformat(f[:10]) for f in os.listdir(odir) if f.endswith(".parquet")) if os.path.isdir(odir) else []
@@ -366,6 +432,20 @@ def build(idx, width=25, log=print, root=None, actions=None):
             if not first[0]:
                 continue
             d_first, _ = _slots(np.array([first[0]]), open_s); d_last, _ = _slots(np.array([first[1]]), open_s)
+            if prev is not None and os.stat(path).st_mtime < prev["ts"] \
+                    and not any(int(d_first[0]) <= int(days_n[i]) <= int(d_last[0]) for i in redo):
+                ek = e.isoformat()                                # unchanged since the last build: its chain files as they are
+                for i in range(int(np.searchsorted(days_n, int(d_first[0]))), int(np.searchsorted(days_n, int(d_last[0]), "right"))):
+                    pe = (prev["meta"].get(days[i].isoformat()) or {}).get("opt", {}).get(ek)
+                    if pe is None:
+                        continue
+                    dp = os.path.join(tmp, str(days[i].year), days[i].isoformat())
+                    os.makedirs(dp, exist_ok=True)
+                    _reuse(os.path.join(prev["base"], str(days[i].year), days[i].isoformat(), f"opt_{ek}.zst"), os.path.join(dp, f"opt_{ek}.zst"))
+                    meta[i]["opt"][ek] = {"strikes": pe["strikes"], "monthly": monthly, "shape": pe["shape"]}
+                n_reused += 1
+                continue
+            n_redone += 1
             chunk = int(d_first[0])
             while chunk <= int(d_last[0]):                                         # 10 days at a time: little memory
                 c_end = chunk + 10
@@ -402,15 +482,9 @@ def build(idx, width=25, log=print, root=None, actions=None):
                 log(f"{idx}: options {n_e + 1}/{len(exps)} expiries")
         # ── write the days ──
         size = 0
-        for i, d in enumerate(days):
-            dp = os.path.join(tmp, str(d.year), d.isoformat())
-            os.makedirs(dp, exist_ok=True)
-            np.save(os.path.join(dp, "spot.npy"), spot[i])
+        for i, d in enumerate(days):                              # format 2: the day's futures list goes into the yearly metas only
             fl = sorted((x for x in futs[i] if x[0] >= d), key=lambda x: x[0])
             meta[i]["fut"] = [x[0].isoformat() for x in fl]
-            np.save(os.path.join(dp, "fut.npy"), np.stack([x[1] for x in fl]) if fl else np.zeros((0, N, 6), np.float32))
-            with open(os.path.join(dp, "meta.json"), "w") as fh:
-                json.dump(meta[i], fh, separators=(",", ":"))
         yd = os.path.join(tmp, "_year")
         os.makedirs(yd, exist_ok=True)
         for y in sorted({d.year for d in days}):
@@ -420,7 +494,7 @@ def build(idx, width=25, log=print, root=None, actions=None):
                 fl = sorted((x for x in futs[i] if x[0] >= days[i]), key=lambda x: x[0])
                 for k in range(min(2, len(fl))):
                     fut2[j, k] = fl[k][1]
-            np.savez(os.path.join(yd, f"{y}.npz"), days=np.array([days[i].isoformat() for i in ix]), spot=spot[ix], fut=fut2)
+            write_year(os.path.join(yd, f"{y}.npz"), [days[i].isoformat() for i in ix], spot[ix], fut2)
             with open(os.path.join(yd, f"{y}.json"), "w") as fh:
                 json.dump([meta[i] for i in ix], fh, separators=(",", ":"))
         for r, _, files in os.walk(tmp):
@@ -438,7 +512,8 @@ def build(idx, width=25, log=print, root=None, actions=None):
                    "with_options": sum(1 for m in meta if m["opt"]), "with_futures": sum(1 for m in meta if m["fut"]),
                    "weekly": n_weekly, "monthly": len(exps) - n_weekly, "kinds": kinds,
                    "opt_first": opt_days[0] if opt_days else None, "opt_last": opt_days[-1] if opt_days else None,
-                   "built_at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.monotonic() - t0, 1),
+                   "built_at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.monotonic() - t0, 1), "format": FORMAT,
+                   "built_ts": t_start, "step": step, "incremental": bool(prev is not None), "expiries_reused": n_reused, "expiries_built": n_redone,
                    "corp_actions": [[d.isoformat(), r] for d, r in applied], "detected": [[d.isoformat(), r] for d, r in detected]}
         with open(os.path.join(tmp, "summary.json"), "w") as fh:
             json.dump(summary, fh)
@@ -456,11 +531,15 @@ def build(idx, width=25, log=print, root=None, actions=None):
         _swap(final, prev, log)
         os.utime(prev)                                            # kept from now: KEEP_OLD counts from the swap
     _swap(tmp, final, log)
+    if prev and not keep_old:                                     # 2026-12-11 (the server's disk filled: every stock built twice, each old copy
+        shutil.rmtree(prev, ignore_errors=True)                   # kept 3 h): no backtest is running → nothing can read it → gone at once
+        prev = None
     for n in os.listdir(root):                                    # replaced copies no backtest can still be reading
         p = os.path.join(root, n)
         if (n.startswith(f"{idx}.v") or n == f"{idx}.old") and p != prev and time.time() - os.path.getmtime(p) > KEEP_OLD:
             shutil.rmtree(p, ignore_errors=True)
-    log(f"{idx}: blocks ready — {summary['days']} days, {summary['bytes'] / 1e6:.1f} MB, {summary['seconds']} s")
+    log(f"{idx}: blocks ready — {summary['days']} days, {summary['bytes'] / 1e6:.1f} MB, {summary['seconds']} s"
+        + (f" (incremental: {n_reused} expiries kept, {n_redone} built)" if summary.get("incremental") else ""))
     return summary
 
 
@@ -508,3 +587,94 @@ def summaries(root=None):
         if h:
             out[idx] = dict(h[0])
     return out
+
+
+def compact(idx, root=None, log=print):
+    """a format-1 build → format 2 in place, without reading the market files again: each yearly file is checked against every day's own
+    files (price line, the two nearest futures — the only ones the engine reads —, the meta) bit for bit, written packed, read back and
+    checked again, swapped in; only then are the day copies deleted. Any difference → nothing changes for that script (it says why)."""
+    base = os.path.join(root or BLOCKS, idx)
+    sp = os.path.join(base, "summary.json")
+    if os.path.isdir(base + ".building"):
+        return "being built now — skipped"
+    try:
+        with open(sp) as fh:
+            summ = json.load(fh)
+    except (OSError, ValueError):
+        return "no summary — skipped"
+    if summ.get("format", 1) >= FORMAT:
+        return "already compact"
+    yd = os.path.join(base, "_year")
+    ys = sorted(f for f in os.listdir(yd) if f.endswith(".npz")) if os.path.isdir(yd) else []
+    if not ys:
+        return "no yearly files — rebuild it instead"
+    same = lambda a, b: a.shape == b.shape and np.array_equal(a.view(np.uint32), b.view(np.uint32))
+    seen, new = set(), {}
+    for f in ys:
+        days, S, F = read_year(os.path.join(yd, f))
+        with open(os.path.join(yd, f[:-4] + ".json")) as fh:
+            metas = json.load(fh)
+        for j, ds in enumerate(days):
+            p = os.path.join(base, str(ds)[:4], str(ds))
+            try:
+                if not same(np.load(os.path.join(p, "spot.npy")), S[j]):
+                    return f"{ds}: the price line differs from the yearly file — left as it is"
+                fd = np.load(os.path.join(p, "fut.npy"))
+                for k in range(2):
+                    if k < len(fd) and not same(fd[k], F[j, k]) or k >= len(fd) and not np.isnan(F[j, k]).all():
+                        return f"{ds}: futures {k + 1} differ from the yearly file — left as it is"
+                with open(os.path.join(p, "meta.json")) as fh:
+                    if json.load(fh) != metas[j]:
+                        return f"{ds}: the meta differs from the yearly file — left as it is"
+            except OSError as e:
+                return f"{ds}: {e.__class__.__name__} reading the day files — left as it is"
+            seen.add(str(ds))
+        tmpf = os.path.join(yd, f + ".new.npz")
+        write_year(tmpf, [str(x) for x in days], S, F)
+        d2, S2, F2 = read_year(tmpf)
+        if list(map(str, d2)) != list(map(str, days)) or not same(S2, S) or not same(F2, F):
+            os.remove(tmpf)
+            return f"{f}: the packed copy did not read back the same — left as it is"
+        new[f] = tmpf
+    if set(summ.get("dates") or seen) != seen:
+        for t in new.values():
+            os.remove(t)
+        return "the yearly files do not cover every stored day — left as it is"
+    for f, t in new.items():                                      # every check passed: the packed yearly files in, the day copies out
+        os.replace(t, os.path.join(yd, f))
+    for y in sorted(n for n in os.listdir(base) if n.isdigit()):
+        for d in os.listdir(os.path.join(base, y)):
+            p = os.path.join(base, y, d)
+            for n in ("spot.npy", "fut.npy", "meta.json"):
+                try:
+                    os.remove(os.path.join(p, n))
+                except FileNotFoundError:
+                    pass
+            if not os.listdir(p):
+                os.rmdir(p)
+        if not os.listdir(os.path.join(base, y)):
+            os.rmdir(os.path.join(base, y))
+    was = summ.get("bytes")
+    summ["format"] = FORMAT
+    summ["bytes"] = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(base) for n in fs if n != "summary.json")
+    with open(sp + ".new", "w") as fh:
+        json.dump(summ, fh)
+    os.replace(sp + ".new", sp)
+    _SUM.pop(sp, None)
+    log(f"{idx}: compact — {(was or 0) / 1e6:.0f} MB → {summ['bytes'] / 1e6:.0f} MB")
+    return f"{(was or 0) / 1e6:.0f} MB → {summ['bytes'] / 1e6:.0f} MB"
+
+
+if __name__ == "__main__":                                        # docker compose exec lens-engine python -m app.blocks compact [SCRIPT …]
+    import sys
+    if len(sys.argv) >= 2 and sys.argv[1] == "compact":
+        import psycopg
+        with psycopg.connect(os.environ["DATABASE_URL"]) as _c:
+            from psycopg.rows import dict_row
+            _c.row_factory = dict_row
+            fy.load_scripts(_c)
+        names = sys.argv[2:] or sorted(n for n in os.listdir(BLOCKS) if os.path.isfile(os.path.join(BLOCKS, n, "summary.json")))
+        for r_ in [BLOCKS] + ([FAST] if FAST and os.path.isdir(FAST) else []):
+            for n in names:
+                if os.path.isdir(os.path.join(r_, n)):
+                    print(f"{r_}/{n}: {compact(n, r_, log=lambda m: None)}", flush=True)

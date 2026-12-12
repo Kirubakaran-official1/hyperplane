@@ -168,6 +168,9 @@ def reap(c, running, tries):
                       (FAILED_MSG, rid))
 
 
+MIN_FREE = int(float(os.environ.get("LENS_MIN_FREE_GB", "6")) * 1e9)     # the disk margin a day-file build keeps (2026-12-11)
+
+
 def give_back():
     import ctypes
     import gc
@@ -195,11 +198,34 @@ def _execute(run_id):
                 p = r["strategy"]
                 out = {}
                 c.execute(fy.CORP_SCHEMA)
+                import shutil as _sh
                 for idx in p.get("indices") or list(fy.INDICES):
+                    # 2026-12-11 (the server's disk filled up): (1) a script another build finished after this one was queued is not built
+                    # again; (2) the disk keeps a safe margin — under it the build stops in words instead of filling the disk (a full disk
+                    # broke both databases); (3) the old copy is kept only while a backtest runs (it may be reading it)
+                    cur = (blocks._summary(idx) or (None, None))[0]          # (its summary, its days) — the summary
+                    if cur and cur.get("built_at") and not p.get("force"):
+                        try:
+                            bt = datetime.strptime(cur["built_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=fy.IST)
+                            if bt > r["created_at"]:
+                                out[idx] = {"skipped": "built by another job after this one was queued"}
+                                continue
+                        except (ValueError, TypeError):
+                            pass
+                    free = _sh.disk_usage(blocks.BLOCKS).free
+                    need = max(MIN_FREE, 2 * int((cur or {}).get("bytes") or 0))
+                    if free < need:
+                        msg = (f"Stopped before {idx}: only {free / 1e9:.1f} GB free on the disk (needs {need / 1e9:.1f} GB to build it safely). "
+                               "Free space on the server, then build again.")
+                        c.execute("UPDATE bt_runs SET status = 'failed', message = %s, result = %s, ended_at = now() WHERE id = %s", (msg, json.dumps(out), run_id))
+                        print(msg, flush=True)
+                        return
+                    busy = c.execute("SELECT 1 FROM bt_runs WHERE status = 'running' AND kind <> 'blocks' LIMIT 1").fetchone()
                     c.execute("UPDATE bt_runs SET message = %s WHERE id = %s", (f"Building {idx}…", run_id))
                     acts = c.execute("SELECT ex_date, ratio, on_ FROM lens_corp_actions WHERE symbol = %s", (idx,)).fetchall()
                     try:
-                        out[idx] = blocks.build(idx, int(p.get("width", 25)), log=lambda m: print(m, flush=True),
+                        out[idx] = blocks.build(idx, int(p.get("width", 25)), log=lambda m: print(m, flush=True), keep_old=bool(busy),
+                                                incremental=not p.get("force") and os.environ.get("LENS_INCREMENTAL", "1") != "0",
                                                 actions=[{"ex_date": a["ex_date"], "ratio": a["ratio"], "on": a["on_"]} for a in acts])
                         for d_, r in out[idx].get("detected") or []:           # found in the prices: kept, and shown to the admin
                             c.execute("INSERT INTO lens_corp_actions (symbol, ex_date, ratio, source) VALUES (%s, %s, %s, 'detected') ON CONFLICT DO NOTHING",

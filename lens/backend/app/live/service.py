@@ -38,6 +38,26 @@ def snapshot(kind: str | None = None, q: str | None = None, limit: int = 600):
     return {"ready": bool(h), "rows": h.snapshot(kind, q, min(max(limit, 1), 6000)) if h else []}
 
 
+def prune_live_days(keep=None, today=None):
+    """the stream's day folders (data/live/YYYY-MM-DD — ~70 MB a day, never cleaned before 12 Dec 2026): only today's is read (a restart
+    reloads the day from it); the evening update stores every day in the market files for good. The last LENS_LIVE_KEEP_DAYS (5) are kept
+    as a margin; older ones go. Runs at every start — the service restarts itself each morning at 08:55."""
+    import re
+    import shutil
+    from datetime import date, timedelta
+    from .hub import LIVE_DIR
+    keep = int(os.environ.get("LENS_LIVE_KEEP_DAYS", "5")) if keep is None else keep
+    cut = (today or datetime.now(fy.IST).date()) - timedelta(days=keep)
+    gone = []
+    for n in sorted(os.listdir(LIVE_DIR)) if os.path.isdir(LIVE_DIR) else []:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", n) and date.fromisoformat(n) < cut:
+            shutil.rmtree(os.path.join(LIVE_DIR, n), ignore_errors=True)
+            gone.append(n)
+    if gone:
+        print(f"stream folders older than {keep} days removed: {', '.join(gone)}", flush=True)
+    return gone
+
+
 async def loops(hub, stop):
     async def flush():
         while not stop.is_set():
@@ -54,9 +74,22 @@ async def loops(hub, stop):
             await asyncio.to_thread(hub.write, HUB["day"])       # every minute: a restart reloads the day from these files
 
     async def stats():
+        n_ = 0
         while not stop.is_set():
             await asyncio.sleep(60)
             hub.stats()
+            n_ += 1
+            if n_ % 30 == 1:                                     # every 30 minutes: the disk (2026-12-12 — a full disk stopped both databases)
+                try:
+                    import shutil
+                    from . import notify
+                    from .hub import LIVE_DIR
+                    free = shutil.disk_usage(LIVE_DIR if os.path.isdir(LIVE_DIR) else "/").free / 1e9
+                    if free < float(os.environ.get("LENS_DISK_ALERT_GB", "15")):
+                        notify.send(f"Disk space low on the server: {free:.1f} GB free. Day-file builds stop below 6 GB; databases fail when it is "
+                                    "full. Free space: docker builder prune -f · docker image prune -f · old exports.", key="disk-low", every=6 * 3600)
+                except Exception as e:                           # noqa: BLE001
+                    print(f"disk check: {e}", flush=True)
             try:
                 with pool.connection() as c:
                     hub.store_stats(c, HUB["day"])
@@ -94,6 +127,7 @@ async def main():
         hub.set_primary(prim["live_primary"])
     day = datetime.now(fy.IST).date().isoformat()
     got = await asyncio.to_thread(hub.reload, day)               # a restart in the day: today's bars so far come back
+    await asyncio.to_thread(prune_live_days)
     HUB.update(hub=hub, day=day, started=datetime.now(fy.IST))
     print(f"Lens Live ready — {len(inst)} instruments, primary feed {hub.primary}, {got} bars of today reloaded", flush=True)
     stop = asyncio.Event()
