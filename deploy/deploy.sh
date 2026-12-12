@@ -15,6 +15,6 @@ if [ -f lens/.env ]; then
   bash lens/deploy/deploy.sh < /dev/null || echo "⚠ Lens did not update — Hyperplane is fine. See: cd lens && docker compose logs"
 fi
 docker image prune -f >/dev/null
-docker builder prune -f --keep-storage 3gb >/dev/null 2>&1 || true     # (2026-12-12: the build cache capped — the 96 GB disk filled up once)
+docker builder prune -f --reserved-space 3gb >/dev/null 2>&1 || docker builder prune -f --keep-storage 3gb >/dev/null 2>&1 || true     # (2026-12-12: the build cache capped — the 96 GB disk filled up once)
 echo "✓ Deployed $(git log -1 --format='%h %s')"
 docker compose ps

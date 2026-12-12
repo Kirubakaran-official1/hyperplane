@@ -2676,3 +2676,7 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   missing — a late archive) built in full, the update applied (only the files that changed), incremental vs a full rebuild → every file
   byte for byte, summary equal; CRUDEOIL 5 of 197 files changed: 94 expiries kept, 2 built, 36.5 s → 5.0 s.
 - **Low-disk alert** (`live/service.py` stats, every 30 min): Telegram under `LENS_DISK_ALERT_GB` = 15 GB free (once in 6 h).
+- **compact can be stopped and run again** (the owner pressed Ctrl+C on the server, 12 Dec): a leftover `*.new.npz` (stopped while writing)
+  is removed; a year already packed (stopped later) is taken as done — its checks passed when it was swapped in — so a run stopped while
+  deleting the day copies finishes them. Half-converted, the engine reads the same data (summary dates + packed years). `compact_resume.py`.
+  Run it with the engine stopped (`docker compose stop lens-engine`) so no build swaps a script under it.

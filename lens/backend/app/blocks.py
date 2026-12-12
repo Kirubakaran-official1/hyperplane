@@ -605,12 +605,20 @@ def compact(idx, root=None, log=print):
     if summ.get("format", 1) >= FORMAT:
         return "already compact"
     yd = os.path.join(base, "_year")
+    for f in os.listdir(yd) if os.path.isdir(yd) else []:          # a run stopped half-way leaves its packed copy being written: away
+        if f.endswith(".new.npz"):
+            os.remove(os.path.join(yd, f))
     ys = sorted(f for f in os.listdir(yd) if f.endswith(".npz")) if os.path.isdir(yd) else []
     if not ys:
         return "no yearly files — rebuild it instead"
     same = lambda a, b: a.shape == b.shape and np.array_equal(a.view(np.uint32), b.view(np.uint32))
     seen, new = set(), {}
     for f in ys:
+        with np.load(os.path.join(yd, f)) as z:
+            packed = "spot_z" in z.files
+        if packed:                                                # already swapped in by a run stopped later (its checks passed then)
+            seen |= {str(x) for x in read_year(os.path.join(yd, f))[0]}
+            continue
         days, S, F = read_year(os.path.join(yd, f))
         with open(os.path.join(yd, f[:-4] + ".json")) as fh:
             metas = json.load(fh)

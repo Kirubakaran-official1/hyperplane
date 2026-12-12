@@ -26,6 +26,6 @@ fi
 # 2026-12-12 (the server's 96 GB filled up): old images and the build cache trimmed after every update — the cache is capped (the next
 # build stays quick), old images (the replaced versions) go; no data, volume or running container is touched
 docker image prune -f >/dev/null || true
-docker builder prune -f --keep-storage "${LENS_BUILD_CACHE:-3gb}" >/dev/null 2>&1 || docker builder prune -f >/dev/null || true
+docker builder prune -f --reserved-space "${LENS_BUILD_CACHE:-3gb}" >/dev/null 2>&1 || docker builder prune -f --keep-storage "${LENS_BUILD_CACHE:-3gb}" >/dev/null 2>&1 || true
 echo "▶ Disk: $(df -h / | awk 'NR==2 {print $4 " free of " $2 " (" $5 " used)"}')"
 docker compose ps
