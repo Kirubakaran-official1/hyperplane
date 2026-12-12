@@ -15,7 +15,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
@@ -375,11 +375,44 @@ def live_health(u=Depends(current)):
 # ── Lens Live deployments (Phase 4, 2026-12-11): one quant on Paper (or, later, one broker account), its own job in lens-live; own rows only ──
 MAX_DEPLOY = 20
 DEP_COLS = ("id, quant_id, name, mode, account_id, lot_mult, settings, status, note, hold_day, hold_minute, state, created_at, started_at, stopped_at, "
-            "updated_at")
+            "updated_at, ready_at")
+
+
+def _phase(r, idx):
+    """what a deployment is doing now, in words (owner 2026-12-12: "Starting · Running · Paused · Stopped · market not started"): the status
+    plus whether the live service has prepared it, the market's hours today, and whether prices come"""
+    from .live import hours
+    st, state = r["status"], r.get("state") or {}
+    ses = _session.of(idx) if idx else _session.NSE
+    mkt = "MCX" if ses["kind"] == "mcx" else "NSE"
+    now = datetime.now(fy.IST)
+    if st == "paused":
+        return "paused", "Paused — no new trades; an open trade is still managed"
+    if st == "stopping":
+        return "stopping", "Stopping — squaring off what it holds"
+    if st == "stopped":
+        return "stopped", "Stopped"
+    if st == "error":
+        return "error", "Needs a look"
+    if not r.get("ready_at"):
+        return "starting", "Starting — loading its history and today's prices"
+    if now.weekday() >= 5:
+        return "waiting", f"Market closed for the weekend — starts Monday {ses['open']}"
+    m = now.hour * 60 + now.minute
+    if m < ses["open_min"]:
+        return "waiting", f"Waiting for the market — {mkt} opens at {ses['open']}"
+    if not hours.in_session(mkt):
+        return "closed", f"Market closed for today — starts again tomorrow {ses['open']}"
+    if state.get("day") == now.date().isoformat() and state.get("closed"):
+        return "holiday", f"No {mkt} prices today — the market looks closed (holiday / evening-only session)"
+    if state.get("day") == now.date().isoformat() and state.get("stale"):
+        return "noprice", "Waiting for live prices"
+    return "running", "Running"
 
 
 class DeployIn(Model):
     quant_id: int
+    name: str | None = Field(None, max_length=80)               # 2026-12-12: one quant, many live copies — each its own name
     mode: str = Field("paper", pattern="^(paper|live)$")
     account_id: int | None = None
     lot_mult: int = Field(1, ge=1, le=100)
@@ -387,7 +420,7 @@ class DeployIn(Model):
 
 
 class DeployAct(Model):
-    action: str = Field(..., pattern="^(pause|resume|stop|delete)$")
+    action: str = Field(..., pattern="^(pause|resume|stop|start|delete)$")
 
 
 def _dep_out(r, full=False):
@@ -395,6 +428,7 @@ def _dep_out(r, full=False):
     today = datetime.now(fy.IST).date().isoformat()
     on_day = st.get("day") == today
     out = {k: r[k] for k in ("id", "quant_id", "name", "mode", "account_id", "lot_mult", "status", "created_at", "started_at", "stopped_at")}
+    out["phase"], out["phase_text"] = _phase(r, r.get("idx") or (r.get("strategy") or {}).get("index"))
     out.update(day=st.get("day"), at=st.get("at"), time=st.get("time"), error=st.get("error"), today=on_day,
                pnl=st.get("pnl") if on_day else None, realized=st.get("realized") if on_day else None, mtm=st.get("mtm") if on_day else None,
                open=st.get("open") if on_day else 0, count=st.get("count") if on_day else 0,
@@ -463,11 +497,11 @@ def deploy(body: DeployIn, u=Depends(current)):
             if body.account_id is None or not c.execute("SELECT 1 FROM live_accounts WHERE id = %s AND user_id = %s",
                                                         (body.account_id, u["id"])).fetchone():
                 raise HTTPException(422, "Choose one of your broker accounts")
-            acc = c.execute("SELECT broker, status, sealed ? 'session' AS signed FROM live_accounts WHERE id = %s", (body.account_id,)).fetchone()
+            acc = c.execute("SELECT broker, status, sealed, public FROM live_accounts WHERE id = %s", (body.account_id,)).fetchone()
             if acc["broker"] not in ("shoonya", "flattrade"):
                 raise HTTPException(422, "This account does not place orders")
-            if (not acc["signed"] or acc["status"] != "connected") and not (body.settings or {}).get("shadow"):
-                raise HTTPException(422, "Sign this account in first — Brokers → Connect (Lens then keeps it signed in)")
+            if not _acc.signed_today(acc) and not (body.settings or {}).get("shadow"):
+                raise HTTPException(422, "This account is not signed in today — Brokers → Connect (the broker's sign-in is needed once each day)")
         try:
             settings = _paper.clean_settings(body.settings, bool(s["options"].get("positional")))
         except _paper.Bad as e:
@@ -475,15 +509,204 @@ def deploy(body: DeployIn, u=Depends(current)):
         if c.execute("SELECT count(*) AS n FROM live_deployments WHERE user_id = %s AND status IN ('running', 'paused', 'stopping')",
                      (u["id"],)).fetchone()["n"] >= MAX_DEPLOY:
             raise HTTPException(429, f"{MAX_DEPLOY} deployments at once at most — stop one first")
-        if c.execute("SELECT 1 FROM live_deployments WHERE quant_id = %s AND status IN ('running', 'paused', 'stopping')", (q["id"],)).fetchone():
-            raise HTTPException(409, "This quant is already deployed — stop it first, or copy and edit it to deploy it again")
+        # 2026-12-12 (owner: "every live is its own quant — one backtest quant, 100 live copies"): each Deploy is an independent copy of the
+        # quant's settings with its own name, account, lots and orders (tags carry the deployment's id)
+        n_copies = c.execute("SELECT count(*) AS n FROM live_deployments WHERE quant_id = %s", (q["id"],)).fetchone()["n"]
+        name = (body.name or "").strip() or (q["name"] if not n_copies else f"{q['name']} #{n_copies + 1}")
         r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings) "
                       "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb) RETURNING id",
-                      (u["id"], q["id"], q["name"], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
+                      (u["id"], q["id"], name[:80], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
                        body.lot_mult, json.dumps(settings))).fetchone()
         c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'deployed', %s::jsonb)",
                   (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult})))
     return {"ok": True, "id": r["id"]}
+
+
+def _ist_day(ts):
+    return ts.astimezone(fy.IST).date().isoformat() if ts else None
+
+
+def _ref_label(idx, ref):
+    """the engine's contract → words: BANKNIFTY 29 Dec 66400 CE · BANKNIFTY future 30 Dec"""
+    from .live.execute import parse_ref
+    r = parse_ref(ref) or []
+    try:
+        if r and r[0] == "opt":
+            k = float(r[2])
+            return f"{idx} {datetime.strptime(str(r[1])[:10], '%Y-%m-%d'):%d %b %y} {int(k) if k.is_integer() else k} {r[3]}"
+        if r and r[0] == "fut":
+            return f"{idx} future {datetime.strptime(str(r[2])[:10], '%Y-%m-%d'):%d %b %y}" if len(r) > 2 else f"{idx} future"
+    except (ValueError, IndexError, TypeError):
+        pass
+    return f"{idx} {ref}"
+
+
+def _dep_history(c, did, idx, mode):
+    """every trade of a deployment, every day (owner 2026-12-12: "enough details about the live trade", like Qubit): per leg the engine's
+    signal (entry / exit price and time, the reason) and — Live — each broker order (entry, stop loss, target, exit: its id, status, placed /
+    filled / cancelled times, the traded price, product, type, quantity, traded quantity, the broker's or Lens's reason)"""
+    from .live.execute import parse_ref  # noqa: F401
+    hm = lambda m: (lambda o: f"{o // 60:02d}:{o % 60:02d}")(_session.of(idx)["open_min"] + int(m)) if m is not None else None
+    trades = {}
+
+    def leg(day, tno, k):
+        t = trades.setdefault((day, int(tno)), {"day": day, "no": int(tno), "legs": {}})
+        return t["legs"].setdefault(int(k), {"k": int(k), "orders": [], "signal_in": None, "signal_out": None, "by_hand": False})
+    for e in c.execute("SELECT day, kind, detail, at FROM live_events WHERE dep_id = %s AND kind IN ('paper_in', 'paper_out', 'paper_fix', 'closed_by_hand') "
+                       "ORDER BY id", (did,)).fetchall():
+        day, d = e["day"].isoformat(), e["detail"] or {}
+        if e["kind"] == "closed_by_hand":
+            leg(day, d["tno"], d["k"])["by_hand"] = True
+            continue
+        x = d.get("e") or []
+        if len(x) < 5:
+            continue
+        L = leg(day, x[1], x[2])
+        if x[0] == "in":
+            L.update(ref=x[4], label=_ref_label(idx, x[4]), action=x[5], qty=x[6])
+            L["signal_in"] = {"price": x[7], "time": hm(x[3])}
+        else:
+            L["signal_out"] = {"price": x[4], "time": hm(x[3]), "reason": x[5] if len(x) > 5 else None}
+    if mode == "live":
+        oids = {}
+        for o in c.execute("SELECT at, kind, tag, oid, detail FROM live_orders WHERE dep_id = %s ORDER BY id", (did,)).fetchall():
+            d, parts = o["detail"] or {}, (o["tag"] or "").split(":")
+            if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit():
+                continue
+            day = _ist_day(o["at"])
+            if o["kind"] == "manual_close":
+                leg(day, parts[1], parts[2])["by_hand"] = True
+                continue
+            if not o["oid"] or len(parts) < 4:
+                continue
+            role = parts[3]
+            kind = "entry" if role.startswith("in") else "stop" if role.startswith("sl") else "target" if role.startswith("tp") else "exit"
+            r = oids.get(o["oid"])
+            if r is None:
+                r = oids[o["oid"]] = {"id": o["oid"], "role": kind, "side": None, "qty": None, "type": None, "price": None, "trigger": None,
+                                      "status": "placed", "filled": 0, "avg": None, "reason": None, "placed_at": None, "done_at": None,
+                                      "cancelled_at": None, "moves": 0, "tsym": None, "product": None}
+                leg(day, parts[1], parts[2])["orders"].append(r)
+            if o["kind"] == "placed":
+                r.update(side=d.get("side"), qty=d.get("qty"), type=d.get("kind"), price=d.get("price"), trigger=d.get("trigger"), tsym=d.get("tsym"),
+                         placed_at=o["at"].isoformat())
+            elif o["kind"] == "order":
+                r.update(status=d.get("status") or r["status"], filled=d.get("filled") or r["filled"], avg=d.get("avg") or r["avg"],
+                         reason=d.get("reason") or r["reason"])
+                if d.get("status") in ("complete", "rejected", "cancelled") and not r["done_at"]:
+                    r["done_at"] = o["at"].isoformat()
+            elif o["kind"] == "cancel":
+                r["cancelled_at"] = o["at"].isoformat()
+            elif o["kind"] == "modify":
+                r.update(moves=r["moves"] + 1, price=d.get("price", r["price"]), trigger=d.get("trigger", r["trigger"]))
+    out = []
+    for (day, no), t in sorted(trades.items()):
+        legs, pnl, open_ = [], 0.0, False
+        for k, L in sorted(t["legs"].items()):
+            sign = 1 if (L.get("action") or "buy") == "buy" else -1
+            ins = [o for o in L["orders"] if o["role"] == "entry" and o["filled"]]
+            outs = [o for o in L["orders"] if o["role"] != "entry" and o["filled"]]
+            wavg = lambda os_: (sum(o["filled"] * (o["avg"] or 0) for o in os_) / sum(o["filled"] for o in os_)) if os_ else None
+            q_in, q_out = sum(o["filled"] for o in ins), sum(o["filled"] for o in outs)
+            L["traded_in"] = {"price": round(wavg(ins), 2), "qty": q_in} if ins else None
+            L["traded_out"] = {"price": round(wavg(outs), 2), "qty": q_out} if outs else None
+            if mode == "live":
+                L["closed"] = bool(ins) and (q_out >= q_in or L["by_hand"])
+                L["pnl"] = round((wavg(outs) - wavg(ins)) * min(q_in, q_out) * sign, 2) if ins and outs else None
+                L["instrument"] = next((o["tsym"] for o in L["orders"] if o["tsym"]), None) or L.get("label")
+            else:
+                si, so = L["signal_in"], L["signal_out"]
+                L["closed"] = so is not None
+                L["pnl"] = round((so["price"] - si["price"]) * float(L.get("qty") or 0) * sign, 2) if si and so else None
+                L["instrument"] = L.get("label")
+            open_ |= not L["closed"]
+            pnl += L["pnl"] or 0.0
+            legs.append(L)
+        times_in = [L["signal_in"]["time"] for L in legs if L.get("signal_in")]
+        times_out = [L["signal_out"]["time"] for L in legs if L.get("signal_out")]
+        out.append({"day": day, "no": no, "legs": legs, "open": open_, "pnl": None if open_ else round(pnl, 2),
+                    "entry_time": min(times_in) if times_in else None, "exit_time": max(times_out) if times_out and not open_ else None})
+    cum, peak, daily = 0.0, 0.0, {}
+    for t in out:
+        if t["pnl"] is not None:
+            cum += t["pnl"]; t["cum"] = round(cum, 2)
+            daily[t["day"]] = round(daily.get(t["day"], 0.0) + t["pnl"], 2)
+    eq, dd, run_, pk = [], [], 0.0, 0.0
+    for d_, v in sorted(daily.items()):
+        run_ += v; pk = max(pk, run_)
+        eq.append([d_, round(run_, 2)]); dd.append([d_, round(run_ - pk, 2)])
+    done = [t for t in out if t["pnl"] is not None]
+    return {"trades": list(reversed(out)), "equity": eq, "drawdown": dd, "daily": [[d_, v] for d_, v in sorted(daily.items())],
+            "summary": {"closed": len(done), "pnl": round(cum, 2), "won": sum(1 for t in done if t["pnl"] > 0), "lost": sum(1 for t in done if t["pnl"] < 0),
+                        "max_dd": round(min([x[1] for x in dd] or [0.0]), 2)}}
+
+
+@app.get("/api/live/deployments/{did}/trades")
+def deployment_trades(did: int, u=Depends(current)):
+    _live_user(u)
+    with pool.connection() as c:
+        r = c.execute("SELECT id, mode, strategy->>'index' AS idx FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        return _dep_history(c, did, r["idx"], r["mode"])
+
+
+@app.get("/api/live/deployments/{did}/chart")
+def deployment_chart(did: int, day: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"), no: int = Query(..., ge=0), u=Depends(current)):
+    """one trade's profit minute by minute (the result page's trade chart): today from the live stream, an earlier day from the day files"""
+    _live_user(u)
+    from urllib.parse import quote
+    from .engine.market import instrument_minutes, NoData
+    from .live.execute import parse_ref
+    with pool.connection() as c:
+        r = c.execute("SELECT id, mode, strategy->>'index' AS idx FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        h = _dep_history(c, did, r["idx"], r["mode"])
+    t = next((x for x in h["trades"] if x["day"] == day and x["no"] == no), None)
+    if not t:
+        raise HTTPException(404, "No such trade")
+    idx, open_min = r["idx"], _session.of(r["idx"])["open_min"]
+    today = datetime.now(fy.IST).date().isoformat()
+    tm = lambda s_: (int(s_[:2]) * 60 + int(s_[3:5]) - open_min) if s_ else None
+    legs = []
+    for L in t["legs"]:
+        if not L.get("signal_in") or not L.get("ref"):
+            continue
+        if day == today:
+            closes = (_live(f"/leg_minutes?dep={did}&ref={quote(str(L['ref']))}") or {}).get("close")
+        else:
+            try:
+                closes = [None if v != v else float(v) for v in instrument_minutes(idx, date.fromisoformat(day), parse_ref(L["ref"]))[:, 3]]
+            except NoData:
+                closes = None
+        if not closes:
+            continue
+        entry = (L.get("traded_in") or {}).get("price") or L["signal_in"]["price"]
+        exitp = (L.get("traded_out") or {}).get("price") or (L.get("signal_out") or {}).get("price")
+        qty = float((L.get("traded_in") or {}).get("qty") or L.get("qty") or 0)
+        legs.append({"name": L.get("instrument") or L.get("label"), "a": tm(L["signal_in"]["time"]), "b": tm((L.get("signal_out") or {}).get("time")),
+                     "entry": entry, "exit": exitp, "qty": qty, "sign": 1 if L.get("action") == "buy" else -1, "close": closes})
+    if not legs:
+        raise HTTPException(404, "The minutes of this trade are not available (today's: the live service; earlier days: once the day files hold that day)")
+    a = min(L["a"] for L in legs)
+    b = max((L["b"] if L["b"] is not None else len(L["close"]) - 1) for L in legs)
+    times, total, per = [], [], [[] for _ in legs]
+    for m in range(a, b + 1):
+        o = open_min + m
+        times.append(f"{o // 60:02d}:{o % 60:02d}")
+        tot = 0.0
+        for j, L in enumerate(legs):
+            if m < L["a"]:
+                v = 0.0
+            elif L["b"] is not None and m >= L["b"] and L["exit"] is not None:
+                v = (L["exit"] - L["entry"]) * L["qty"] * L["sign"]
+            else:
+                px = next((L["close"][q] for q in range(min(m, len(L["close"]) - 1), -1, -1) if L["close"][q] is not None), None)
+                v = (px - L["entry"]) * L["qty"] * L["sign"] if px is not None else 0.0
+            per[j].append(round(v, 2)); tot += v
+        total.append(round(tot, 2))
+    return {"times": times, "total": total, "legs": [{"name": L["name"], "pnl": per[j]} for j, L in enumerate(legs)]}
 
 
 @app.post("/api/live/deployments/{did}")
@@ -511,6 +734,19 @@ def deployment_act(did: int, body: DeployAct, u=Depends(current)):
             if st not in ("running", "paused"):
                 raise HTTPException(409, "It is not running")
             c.execute("UPDATE live_deployments SET status = 'stopping', updated_at = now() WHERE id = %s", (did,))
+        elif a == "start":                                        # a stopped deployment runs again (Live: its account must be signed in)
+            if st not in ("stopped", "error"):
+                raise HTTPException(409, "It is already running")
+            d0 = c.execute("SELECT mode, account_id, settings FROM live_deployments WHERE id = %s", (did,)).fetchone()
+            if d0["mode"] == "live" and not (d0["settings"] or {}).get("shadow"):
+                acc = c.execute("SELECT status, sealed, public FROM live_accounts WHERE id = %s", (d0["account_id"],)).fetchone()
+                if not acc or not _acc.signed_today(acc):
+                    raise HTTPException(422, "Sign its broker account in first — Brokers → Connect (once each day)")
+            if c.execute("SELECT count(*) AS n FROM live_deployments WHERE user_id = %s AND status IN ('running', 'paused', 'stopping')",
+                         (u["id"],)).fetchone()["n"] >= MAX_DEPLOY:
+                raise HTTPException(429, f"{MAX_DEPLOY} deployments at once at most — stop one first")
+            c.execute("UPDATE live_deployments SET status = 'running', stopped_at = NULL, ready_at = NULL, hold_day = NULL, hold_minute = NULL, "
+                      "started_at = now(), updated_at = now() WHERE id = %s", (did,))
         else:
             if st not in ("stopped", "error"):
                 raise HTTPException(409, "Stop it before deleting it")
@@ -1776,6 +2012,28 @@ def broker_test_order(aid: int, u=Depends(current)):
             _order_log(c, aid, "test", {"step": "refused", "why": str(e)})
             _acc.keep_session(c, aid, n, note=str(e)[:300])
     return {"ok": all(s_["ok"] for s_ in steps), "steps": steps}
+
+
+class SquareOffIn(BaseModel):
+    confirm: str = Field(max_length=20)
+
+
+@app.post("/api/brokers/{aid}/squareoff")
+def broker_squareoff(aid: int, body: SquareOffIn, u=Depends(current)):
+    """owner 2026-12-12 ("broker-wise square off"): every running / paused live deployment on this account is stopped — the live service exits
+    what each holds within ~2 s and cancels its resting stops. Only Lens's own positions; anything traded by hand stays the owner's."""
+    if body.confirm.strip().upper() != "SQUARE OFF":
+        raise HTTPException(422, "Type SQUARE OFF to confirm")
+    _rate("squareoff", str(aid), 20, 3600)
+    with pool.connection() as c:
+        acc = _own_account(c, aid, u)
+        rows = c.execute("UPDATE live_deployments SET status = 'stopping', updated_at = now() WHERE account_id = %s AND user_id = %s "
+                         "AND mode = 'live' AND status IN ('running', 'paused') RETURNING id", (aid, u["id"])).fetchall()
+        day = datetime.now(fy.IST).date()
+        for r in rows:
+            c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'stop', %s::jsonb)", (r["id"], day, json.dumps({"by": "square off"})))
+        _order_log(c, aid, "squareoff", {"deployments": [r["id"] for r in rows]})
+    return {"ok": True, "stopped": len(rows), "broker": acc["broker"]}
 
 
 @app.get("/api/brokers/{aid}/orders")

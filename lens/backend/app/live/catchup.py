@@ -20,6 +20,8 @@ def fill(hub, c, insts):
     now = datetime.now(fy.IST)
     day = now.date()
     out = {}
+    if now.weekday() >= 5:                                        # no session on a weekend: nothing to catch up
+        return out
     for i in [x for x in insts if x is not None]:
         with _LOCK:
             if (day, i) in _DONE:

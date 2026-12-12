@@ -338,6 +338,13 @@ class Desk:
             n_prot, avg_prot = self._filled(L.sl + L.tp)                # a protective order that filled meanwhile counts
             L.qty = max(0, L.qty - n_prot)
             L.sl, L.tp = [], []
+            # 2026-12-12 (owner: "if I closed it by hand, do not place the exit again"): never more than the account holds in this contract
+            # in the leg's direction — an exit can never turn into a new (short) position
+            have = await self.held(L)
+            if have is not None and have < L.qty:
+                gone = L.qty - max(0, have)
+                L.qty = max(0, have)
+                self.ev("manual_close", key=key, qty=gone, text=f"{gone} of {L.c.tsym} already closed at the broker (by hand?) — not sold again")
             cs, c = L.close_side, L.c
             d = 1 if cs == "B" else -1
             oids, tries, warned = [], 0, False
@@ -386,11 +393,57 @@ class Desk:
             self.ev("alert", key=key, text="The stop was touched but the broker's stop order is not filled — Lens exits the leg itself")
             await self.exit(key, s, "stop loss (chased)")
 
+    async def held(self, L):
+        """what the account holds now in L's contract, in L's direction (a buy leg: the long quantity; a sell leg: the short one) — None when
+        the broker cannot be read (then nothing is capped: the old way)"""
+        try:
+            got = await asyncio.to_thread(self.b.positions)
+        except Exception:                                        # noqa: BLE001
+            return None
+        net = int(got.get(L.c.tsym, 0))
+        return net if L.side == "B" else -net
+
     async def reconcile(self, expected):
-        """the broker's net positions vs what Lens holds ({tsym: net}) → the differences"""
+        """the broker's net positions vs what Lens holds ({tsym: net}) → the differences (and what was read, for sync_positions)"""
         try:
             got = await asyncio.to_thread(self.b.positions)
         except Exception as e:                                   # noqa: BLE001
             return {"error": str(e)}
         diff = {k: (expected.get(k, 0), got.get(k, 0)) for k in set(expected) | set(got) if expected.get(k, 0) != got.get(k, 0)}
-        return {"diff": diff}
+        return {"diff": diff, "got": got}
+
+    async def sync_positions(self, got):
+        """2026-12-12: a contract Lens holds that the account no longer holds in that direction — closed by hand at the broker — on TWO checks
+        in a row (a fill the position book has not shown yet is never taken for it): its resting stop / target are cancelled (left there they
+        could open a short) and the legs count as closed; nothing is sent. Returns the keys closed so."""
+        if not hasattr(self, "_gone"):
+            self._gone = {}
+        by = {}
+        for k, L in self.legs.items():
+            if L.qty > 0 and not L.busy:
+                by.setdefault((L.c.tsym, L.side), []).append((k, L))
+        out, seen = [], set()
+        for (tsym, side), legs in by.items():
+            net = int(got.get(tsym, 0))
+            have = net if side == "B" else -net
+            if have > 0:
+                if have < sum(L.qty for _, L in legs):
+                    self.ev("alert", key=legs[0][0], text=f"{tsym}: the account holds {have}, Lens's legs {sum(L.qty for _, L in legs)} — part was closed "
+                                                       "outside Lens; Lens never sells more than the account holds")
+                continue
+            seen.add((tsym, side))
+            if self._gone.get((tsym, side), 0) < 1:              # the first time: wait for the next check
+                self._gone[(tsym, side)] = 1
+                continue
+            for k, L in legs:
+                ids = L.sl + L.tp
+                for oid in ids:
+                    await self._cancel(oid)
+                gone, L.qty = L.qty, 0
+                L.sl, L.tp, L.why = [], [], "closed at the broker"
+                L.closed += gone
+                self.ev("manual_close", key=k, qty=gone, text=f"{gone} of {tsym} closed at the broker (not by Lens) — its stop / target cancelled, "
+                                                             "nothing sent")
+                out.append(k)
+        self._gone = {x: v for x, v in self._gone.items() if x in seen}
+        return out

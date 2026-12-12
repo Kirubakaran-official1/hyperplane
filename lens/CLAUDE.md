@@ -2680,3 +2680,29 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   is removed; a year already packed (stopped later) is taken as done — its checks passed when it was swapped in — so a run stopped while
   deleting the day copies finishes them. Half-converted, the engine reads the same data (summary dates + packed years). `compact_resume.py`.
   Run it with the engine stopped (`docker compose stop lens-engine`) so no build swaps a script under it.
+
+## Live safety, status, many copies, the live quant page (2026-12-12)
+- **Closed by hand at the broker** (owner: "if I closed it manually, don't place the exit again"): `Desk.exit` caps what it sells at what the
+  account holds in that contract and direction (`Desk.held` → PositionBook) — an exit can never open a short; the 15-s reconcile calls
+  `Desk.sync_positions(got)`: a contract Lens holds that the account no longer holds, on TWO checks in a row → its resting stop / target are
+  cancelled, the legs closed (`manual_close` order event, `Exec.closed_by_hand` → `closed_by_hand` live event); a partial difference → an alert
+  only. After a restart `Exec.settle` puts a missing stop back only for what the account still holds. `manual_unit.py` (8).
+- **Square off all** (Brokers, typed SQUARE OFF): `POST /api/brokers/{aid}/squareoff` → every running / paused live deployment on the account
+  → stopping; `paper.run.commands()` (every 2 s) exits a stopping deployment's open legs at once (a plain Stop too — not at the next minute).
+  Only Lens's own positions. **Sign-in reminder**: from 08:50 and while a market is open, every 5 min, a Telegram per account not signed in
+  today with live deployments on it (once in 2 h). `accounts.signed_today` = a session made today (IST) — the Brokers page ("Not signed in today
+  — the last sign-in was …"), Deploy and Start again use it (Shoonya / Flattrade sessions end daily).
+- **Status in words** (`main._phase`): Starting (running, not yet prepared by the live service — `live_deployments.ready_at`, set when built,
+  cleared at the service's start) · Waiting for the market · Market closed for today / the weekend · Market closed today (no prices) · Waiting for
+  prices · Running · Paused · Stopping · Stopped · Needs a look. `PhaseChip` on the list and the run page, the words under the header, a
+  spinner while Starting. **Start again** (`action: start`) for a stopped deployment (Live: its account signed in today).
+- **One quant, many live copies**: the unique index `live_deployments_one` is dropped; each Deploy is its own copy (name from the dialog, else
+  the quant's name + #n) with its own account, lots and order tags.
+- **The live quant page** (owner's Qubit screenshots): `GET /api/live/deployments/{id}/trades` (`_dep_history`: every day's trades from the
+  decision events + the order log — per leg the signal in / out, each broker order: id, role entry / stop / target / exit, side, type, limit,
+  trigger, placed / executed / cancelled times, status, traded price, quantity, traded quantity, trailing moves, the broker's reason; traded
+  P&L for Live, Lens's prices for Paper; cumulative, equity, drawdown, daily) and `/chart?day&no` (a trade's profit minute by minute: today from
+  the live service's `/leg_minutes`, an earlier day from the day files — `TradeChart`). `deploy.LiveHistory`: tiles (completed P&L, run type,
+  worst fall, status), the P&L curve + drawdown chart, the transactions (expand → legs with BUY / SELL, prices, times, executed / cancelled),
+  a leg's pop-up with Entry · Stop loss · Target · Exit cards, a Chart button per trade. Tests `live_page_seed.py` + `live_page_api.py` (15) +
+  `live_page_ui.py` (all pass, phone width, no console errors).

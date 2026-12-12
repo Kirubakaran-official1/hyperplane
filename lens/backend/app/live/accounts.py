@@ -111,13 +111,28 @@ def forms():
             for k, f in FORMS.items()}
 
 
+def signed_today(row):
+    """owner 2026-12-12 ("it shows connected, but I need a proper note when it is not signed in"): Shoonya and Flattrade sessions end every day
+    — an account counts as signed in only with a session made today (IST)"""
+    from datetime import datetime
+    from .. import fyers as fy
+    if "session" not in (row.get("sealed") or {}) or row.get("status") != "connected":
+        return False
+    at = (row.get("public") or {}).get("session_at")
+    try:
+        return bool(at) and datetime.fromisoformat(str(at)).astimezone(fy.IST).date() == datetime.now(fy.IST).date()
+    except ValueError:
+        return False
+
+
 def out(row):
     """an account for the page: never a secret — only whether each secret field is set"""
     spec = FORMS[row["broker"]]
     pub = {k: v for k, v in (row["public"] or {}).items() if k not in ("base",)}
     return {"id": row["id"], "broker": row["broker"], "name": spec["name"], "role": spec["role"], "label": row["label"], "client_id": row["client_id"],
             "public": pub, "set": {a: a in row["sealed"] for a, _b, s, *_ in spec["fields"] if s},
-            "status": row["status"], "updated_at": row["updated_at"], "connected": "session" in (row["sealed"] or {}) and row["status"] == "connected"}
+            "status": row["status"], "updated_at": row["updated_at"], "connected": signed_today(row),
+            "expired": "session" in (row["sealed"] or {}) and row["status"] == "connected" and not signed_today(row)}
 
 
 class Bad(ValueError):

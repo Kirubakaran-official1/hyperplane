@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS live_deployments (
   state jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz NOT NULL DEFAULT now(),
   stopped_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS live_deployments_user ON live_deployments (user_id, id DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS live_deployments_one ON live_deployments (quant_id) WHERE status IN ('running', 'paused', 'stopping');
+DROP INDEX IF EXISTS live_deployments_one;
+ALTER TABLE live_deployments ADD COLUMN IF NOT EXISTS ready_at timestamptz;
 CREATE TABLE IF NOT EXISTS live_events (
   id bigserial PRIMARY KEY, dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now(),
   day date NOT NULL, kind text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'::jsonb);
@@ -614,6 +615,9 @@ def session_minute(mkt, now=None):
     return n.hour * 60 + n.minute - (555 if mkt == "NSE" else 540)
 
 
+DEPS = {}        # the running deployments of this process (the live service) — read by its /leg_minutes (a trade's chart today)
+
+
 def save(c, k, day, st, stopping=False):
     """one step's result → the deployment's state, its new decisions and the watcher's events → the log; Stop → stopped"""
     keep = {x: v for x, v in st.items() if x not in ("rows", "fix")}
@@ -647,7 +651,13 @@ async def run(hub, stop, pool):
     import asyncio
     from ..engine.runner import lot_sizes
     from . import hours
-    deps, failed = {}, {}
+    deps, failed = DEPS, {}
+    try:                                                          # a fresh start: every deployment shows "Starting" until it is built again
+        with pool.connection() as c:
+            c.execute(SCHEMA)
+            c.execute("UPDATE live_deployments SET ready_at = NULL WHERE ready_at IS NOT NULL")
+    except Exception:                                            # noqa: BLE001
+        traceback.print_exc()
 
     async def watch():
         """the watcher's exits → the log at once (and kept for the next step's replay)"""
@@ -724,7 +734,7 @@ async def run(hub, stop, pool):
                     deps[k] = d
                     failed.pop(k, None)
                     with pool.connection() as c:                # shown on the run page at once (not only from 09:15): why it cannot trade, or nothing
-                        c.execute("UPDATE live_deployments SET state = (state - 'error') || %s::jsonb WHERE id = %s",
+                        c.execute("UPDATE live_deployments SET state = (state - 'error') || %s::jsonb, ready_at = now() WHERE id = %s",
                                   (json.dumps({"error": d.why, "day": today.isoformat()} if d.why else {}), k))
                 except Exception as e:                           # noqa: BLE001
                     failed[k] = time.time()
@@ -878,6 +888,14 @@ async def run(hub, stop, pool):
                             want[t] = want.get(t, 0) + q
                 syms = set(want) | {L.c.tsym for L in desk.legs.values()}
                 res = await desk.reconcile(want)
+                if res.get("got") is not None:                   # closed by hand at the broker → those legs closed, their stops cancelled
+                    gone = await desk.sync_positions(res["got"])
+                    if gone:
+                        for d in deps.values():
+                            ex = getattr(d, "exec", None)
+                            if ex is not None:
+                                ex.closed_by_hand(gone)
+                        res = await desk.reconcile({t: v for t, v in want.items()})
                 diff = {t: v for t, v in (res.get("diff") or {}).items() if t in syms}
                 if diff and diff != last.get(dk):
                     for d in deps.values():
@@ -886,4 +904,43 @@ async def run(hub, stop, pool):
                             ex.alert("The broker's positions differ from Lens's: " + ", ".join(f"{t}: Lens {a}, broker {b}" for t, (a, b) in diff.items()))
                 last[dk] = diff
 
-    await asyncio.gather(watch(), minutes(), reconcile())
+    async def commands():
+        """every 2 s (2026-12-12): a deployment set to Stop — one by one, or every one of an account by "Square off" — exits what it holds NOW,
+        not at the next minute's step (that step still finishes the stop: nothing is sent twice); and from 08:50, while a market is open, a
+        live deployment whose broker is not signed in today → a Telegram reminder (Shoonya / Flattrade sign in on their own page each day)"""
+        from . import hours, notify
+        n = 0
+        while not stop.is_set():
+            await asyncio.sleep(2)
+            n += 1
+            try:
+                with pool.connection() as c:
+                    rows = c.execute("SELECT id FROM live_deployments WHERE status = 'stopping' AND mode = 'live'").fetchall()
+                for r in rows:
+                    d = deps.get(r["id"])
+                    ex = getattr(d, "exec", None) if d else None
+                    if ex is None or getattr(ex, "_squaring", False):
+                        continue
+                    ex._squaring = True
+                    for (tno, k), x in list(ex.real.items()):
+                        if x["state"] == "open":
+                            asyncio.create_task(guard(ex.exit_leg(tno, k, "stopped (square off)")))
+                if n % 150 == 1:                                 # every 5 minutes: who is not signed in today
+                    now = datetime.now(fy.IST)
+                    if now.weekday() < 5 and (8 * 60 + 50 <= now.hour * 60 + now.minute < 9 * 60 or hours.in_session("NSE") or hours.in_session("MCX")):
+                        with pool.connection() as c:
+                            acc = c.execute("SELECT a.id, a.broker, a.client_id, a.public->>'session_at' AS at, count(*) AS n FROM live_deployments d "
+                                            "JOIN live_accounts a ON a.id = d.account_id WHERE d.mode = 'live' AND d.status IN ('running', 'paused') "
+                                            "AND NOT coalesce((d.settings->>'shadow')::boolean, false) GROUP BY 1, 2, 3, 4").fetchall()
+                        for a in acc:
+                            try:                                 # (saved in UTC: compared as an IST day)
+                                signed = a["at"] and datetime.fromisoformat(str(a["at"])).astimezone(fy.IST).date() == now.date()
+                            except ValueError:
+                                signed = False
+                            if not signed:
+                                notify.send(f"{a['broker'].title()} {a['client_id']} is not signed in today — {a['n']} live deployment(s) on it cannot trade. "
+                                            "Lens → Brokers → Connect.", key=f"signin-{a['id']}-{now.date()}", every=7200)
+            except Exception:                                    # noqa: BLE001
+                traceback.print_exc()
+
+    await asyncio.gather(watch(), minutes(), reconcile(), commands())

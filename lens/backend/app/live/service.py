@@ -32,6 +32,24 @@ def health():
             "watched": len(h.bars.watch_state())}
 
 
+@api.get("/leg_minutes")
+def leg_minutes(dep: int, ref: str, script: str | None = None):
+    """today's minute closes of one deployment leg's contract (the run page's trade chart, 2026-12-12) — None where it has not traded yet"""
+    from . import paper
+    from .execute import parse_ref
+    hub, d = HUB.get("hub"), paper.DEPS.get(dep)
+    if hub is None or d is None:
+        return {"close": None, "why": "not running in the live service now"}
+    i = d.leg_inst(parse_ref(ref), script)
+    if i is None:
+        return {"close": None, "why": "its contract is not streamed"}
+    from .hub import OPEN
+    n = datetime.now(fy.IST)
+    t = n.hour * 60 + n.minute - OPEN[hub.mkt[i]]
+    a = hub.today([i], max(0, min(t, (375 if hub.mkt[i] == "NSE" else 895) - 1)))[0]
+    return {"close": [None if v != v else round(float(v), 4) for v in a[:, 3]]}
+
+
 @api.get("/snapshot")
 def snapshot(kind: str | None = None, q: str | None = None, limit: int = 600):
     h = HUB.get("hub")

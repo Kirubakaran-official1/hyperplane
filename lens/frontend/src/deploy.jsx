@@ -8,6 +8,7 @@ import { api, inr, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { OPS, UNARY, opText, LEG_FT } from "./builder.jsx";
 import { LiveData } from "./live.jsx";
+import { DrawdownChart, EquityChart, TradeChart } from "./charts.jsx";
 
 // owner 2026-12-11 ("keep this as the default") — the same defaults as the server's (paper.SETTINGS)
 const DEFAULTS = { product: "NRML", entry_buffer_pct: 1, entry_cancel_s: 120, entry_retries: 3, entry_every_s: 3, exit_buffer_pct: 2, exit_retries: 5,
@@ -26,13 +27,13 @@ function Num({ id, label, k, s, set, step = 1, min, max, unit, info }) {
 
 export function DeployDialog({ quant, name, positional, onClose }) {
   const [accs, setAccs] = useState(null), [mode, setMode] = useState("paper"), [acc, setAcc] = useState(null), [lot, setLot] = useState(1);
-  const [s, setS] = useState({ ...DEFAULTS }), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const [s, setS] = useState({ ...DEFAULTS }), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [dname, setDname] = useState("");
   useEffect(() => { api("/api/brokers").then(d => setAccs((d.accounts || []).filter(a => a.role === "orders"))).catch(() => setAccs([])); }, []);
   useEffect(() => { const k = e => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
   const send = async () => {
     setBusy(true); setErr("");
     try {
-      const r = await api("/api/live/deployments", { method: "POST", json: { quant_id: quant, mode, account_id: mode === "live" ? acc : null, lot_mult: lot, settings: s } });
+      const r = await api("/api/live/deployments", { method: "POST", json: { quant_id: quant, name: dname.trim() || null, mode, account_id: mode === "live" ? acc : null, lot_mult: lot, settings: s } });
       go(`/live/${r.id}`);
     } catch (e) { setErr(e.message); setBusy(false); }
   };
@@ -47,17 +48,19 @@ export function DeployDialog({ quant, name, positional, onClose }) {
               <b>Paper</b><small>Follows the live market and takes every decision, without sending anything to a broker.</small></button>
             {(accs || []).map(a => <button key={a.id} type="button" className={`dp-opt ${mode === "live" && acc === a.id ? "on" : ""}`} data-acc={a.id}
               onClick={() => { setMode("live"); setAcc(a.id); }}><b>{a.name} · {a.client_id}</b>
-              <small>{a.connected ? (a.label || "Real orders on this account") : "Not signed in — Brokers → Connect first"}</small></button>)}
+              <small>{a.connected ? (a.label || "Real orders on this account") : "Not signed in today — Brokers → Connect first"}</small></button>)}
             {accs && !accs.length && <div className="dp-opt off"><b>A broker account</b><small>Add Flattrade or Shoonya on the Brokers page for real orders.</small></div>}
           </div>
           {mode === "live" && <label className="chk dp-shadow" id="dp-shadow-l"><input type="checkbox" id="dp-shadow" checked={!!s.shadow}
             onChange={e => setS({ ...s, shadow: e.target.checked })}/> <b>Shadow</b> — work out every real order (symbols, prices, stop and target,
             trailing, exits) and fill it on live prices, but send <b>nothing</b> to the broker. For testing on a real account.</label>}
           {mode === "live" && !s.shadow && (() => { const a = (accs || []).find(x => x.id === acc);
-            return a && !a.connected ? <p className="dp-warn" id="dp-live-note">Sign this account in first: Brokers → {a.name} → Connect. Lens then keeps it signed in.</p>
+            return a && !a.connected ? <p className="dp-warn" id="dp-live-note">This account is not signed in today: Brokers → {a.name} → Connect (its session ends every day — SEBI's daily sign-in).</p>
               : <p className="dp-warn" id="dp-live-note">Real orders on {a ? `${a.name} ${a.client_id}` : "this account"}: entries as limit orders, the stop loss and target placed at the broker as soon as an entry fills, the trailing stop moving that stop order. The broker accepts them only from the IP registered with it.</p>; })()}
         </div>
         <div className="dp-sec"><h4>Size</h4>
+          <label className="fld inl">Name<Info label="About the name">Each Deploy is its own live copy of this quant (its own account, lots and orders) — deploy it as many times as you like. Empty = the quant's name (+ #2, #3 … for more copies).</Info>
+            <input id="dp-name" maxLength={80} value={dname} placeholder={name || "The quant's name"} onChange={e => setDname(e.target.value)}/></label>
           <label className="fld inl">Lot multiplier<Info label="About the lot multiplier">Every leg's lots × this number. 1 = the quant's own lots.</Info>
             <input id="dp-lot" type="number" min={1} max={100} value={lot} onChange={e => setLot(Math.max(1, Math.min(100, +e.target.value || 1)))}/></label></div>
         <details className="dp-sec dp-adv" id="dp-adv"><summary><h4>Order settings</h4><small>used for real orders · Paper keeps them for later</small></summary>
@@ -90,6 +93,10 @@ export function DeployDialog({ quant, name, positional, onClose }) {
 }
 
 function Chip({ st }) { const [c, l] = STATUS[st] || ["", st]; return <span className={`chip ${c}`} data-status={st}>{l}</span>; }
+// owner 2026-12-12: "show the proper status — Starting, Running, Paused, Stopped, market not started"
+const PHASE = { starting: ["wait", "Starting"], waiting: ["", "Waiting for the market"], closed: ["", "Market closed"], holiday: ["", "Market closed today"],
+  noprice: ["wait", "Waiting for prices"], running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Needs a look"] };
+function PhaseChip({ d }) { const [c, l] = PHASE[d.phase] || STATUS[d.status] || ["", d.status]; return <span className={`chip ${c}`} data-status={d.status} data-phase={d.phase} title={d.phase_text || ""}>{d.phase === "starting" && <i className="dp-spin" aria-hidden="true"/>}{l}</span>; }
 
 export function LivePage({ id, tab }) {
   return (<div className="dp" id="live-page">
@@ -139,7 +146,7 @@ function Deployments() {
         <td><b>{r.name}</b><small className="muted"> · Q{r.quant_id}</small></td>
         <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip" title={r.acc_label || ""}>{r.shadow ? "Shadow · " : ""}{r.broker || "Account"} {r.client || r.account_id}</span>}
           <small className="muted"> · {r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
-        <td><Chip st={r.status}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
+        <td><PhaseChip d={r}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
         <td className="num">{r.lot_mult}</td>
         <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.today ? inr(r.pnl) : "—"}</td>
         <td className="num">{r.today ? r.count : 0}{r.open ? <small> · {r.open} open</small> : null}</td>
@@ -223,13 +230,15 @@ function RunPage({ id }) {
   return (<>
     <div className="card c-pad dp-head">
       <div className="c-h"><button type="button" className="ghost sm" onClick={() => go("/live")} aria-label="Back to Live">‹</button>
-        <h3>{d.name}</h3><span className="chip" title="The quant's id">Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<Chip st={d.status}/>
+        <h3>{d.name}</h3><span className="chip" title="The quant's id">Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<PhaseChip d={d}/>
         <span className="dp-acts">
           <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>The quant</button>
           {d.status === "running" && <button type="button" className="ghost sm" id="dp-pause" disabled={busy} onClick={() => setAsk("pause")}>Pause</button>}
           {d.status === "paused" && <button type="button" className="ghost sm" id="dp-resume" disabled={busy} onClick={() => act("resume")}>Resume</button>}
           {on && <button type="button" className="ghost sm dp-stop" id="dp-stop" disabled={busy} onClick={() => setAsk("stop")}>Stop</button>}
+          {["stopped", "error"].includes(d.status) && <button type="button" className="primary sm" id="dp-start" disabled={busy} onClick={() => act("start")}>Start again</button>}
           {["stopped", "error"].includes(d.status) && <button type="button" className="ghost sm" id="dp-del" disabled={busy} onClick={() => setAsk("delete")}>Delete</button>}</span></div>
+      {d.phase_text && <div className={`dp-phase ph-${d.phase}`} id="dp-phase">{d.phase === "starting" && <i className="dp-spin" aria-hidden="true"/>}{d.phase_text}</div>}
       <small className="muted">{d.mode === "paper" ? "Paper: entries, exits and adjustments on each minute's close, stop loss / target / trailing stop on every tick of the live market — nothing goes to a broker."
           : `Live on ${d.account ? `${d.account.broker} ${d.account.client_id}` : "the broker"}: real orders — entries as limits, the stop loss and target at the broker as soon as an entry fills, the trailing stop moving that stop.`}
         {d.held && d.status !== "stopped" ? " Paused for today: no new trades until the next trading day." : ""}</small>
@@ -261,16 +270,11 @@ function RunPage({ id }) {
           <td>{l.entry_time}</td><td className="num">{px(l.ltp)}</td><td className="num">{l.sl != null ? px(l.sl) : "–"}{l.trails ? <small className="muted"> · trailed {l.trails}×</small> : null}</td>
           <td className="num">{l.tp != null ? px(l.tp) : "–"}</td><td className={`num ${(l.mtm || 0) >= 0 ? "up" : "down"}`}>{inr(l.mtm)}</td></tr>)}</tbody></table></div>
         : <p className="muted">Nothing open.</p>}</div>
+    <LiveHistory id={id} d={d}/>
     {d.mode === "live" && <div className="card c-pad" id="dp-orders"><div className="c-h"><h3>Orders at the broker</h3></div>
       {(d.orders || []).length ? <div className="tw" style={{ maxHeight: 320 }}><table className="t"><thead><tr><th>Time</th><th>What</th><th>Order</th><th>Details</th></tr></thead>
         <tbody>{d.orders.map(o => <tr key={o.id} data-kind={o.kind}><td>{tm(o.at)}</td><td>{ORDER_WORD[o.kind] || o.kind}</td><td className="mono">{o.oid || ""}</td>
           <td>{orderText(o)}</td></tr>)}</tbody></table></div> : <p className="muted">No orders yet.</p>}</div>}
-    <div className="card c-pad" id="dp-trades"><div className="c-h"><h3>Today's trades</h3></div>
-      {d.today && trades.length ? <div className="tw"><table className="t"><thead><tr><th>Trade</th><th>Leg</th><th>Instrument</th><th>Side</th><th className="num">Qty</th><th>Entry</th><th className="num">Price</th><th>Exit</th><th className="num">Price</th><th>Why</th><th className="num">P&L</th></tr></thead>
-        <tbody>{trades.map(t => t.legs.map((l, i) => <tr key={`${t.no}-${i}`}><td>{i === 0 ? t.no : ""}</td><td>{l.leg + 1}</td><td>{l.instrument}</td><td>{l.action}</td><td className="num">{l.qty}</td>
-          <td>{l.entry_time}</td><td className="num">{px(l.entry)}</td><td>{l.exit_time || <span className="chip run">open</span>}</td><td className="num">{l.exit != null ? px(l.exit) : px(l.ltp)}</td>
-          <td><small>{l.reason || ""}</small></td><td className={`num ${((l.pnl ?? l.mtm) || 0) >= 0 ? "up" : "down"}`}>{inr(l.pnl ?? l.mtm)}</td></tr>))}</tbody></table></div>
-        : <p className="muted">No trades today yet.</p>}</div>
     <div className="card c-pad" id="dp-log"><div className="c-h"><h3>Log</h3></div>
       <div className="dp-ev">{(d.events || []).filter(e => evText(e.kind, e.detail) != null).slice(0, 100).map(e => <div key={e.id} className="dp-evr" data-kind={e.kind}><small>{new Date(e.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small>
         <span>{evText(e.kind, e.detail)}</span></div>)}{!(d.events || []).length && <p className="muted">Nothing yet.</p>}</div></div>
@@ -279,5 +283,99 @@ function RunPage({ id }) {
       <div className="modal-b"><p>{ASK[ask][1]}</p></div>
       <div className="modal-f"><button type="button" className="ghost" onClick={() => setAsk(null)}>Cancel</button>
         <button type="button" className="primary" id="dp-ask-ok" disabled={busy} onClick={() => act(ask)}>{ASK[ask][2]}</button></div></div></div>}
+  </>);
+}
+
+
+// ── every trade of a deployment, every day (owner 2026-12-12: "enough details about the live trade … a live chart for each transaction … the
+// overall P&L chart + drawdown chart", from the Qubit screenshots): the curve and drawdown of the closed trades, the transactions with their
+// legs (instrument, quantity, entry / exit price, side, time, status, profit, cumulative), a leg's Entry · Stop loss · Target · Exit orders,
+// and a trade's profit minute by minute
+const STAT = { complete: ["run", "executed"], open: ["wait", "open"], rejected: ["bad", "rejected"], cancelled: ["", "cancelled"], placed: ["wait", "placed"] };
+const ROLE = { entry: "Entry", stop: "Stop loss", target: "Target", exit: "Exit" };
+const hhmmss = t => t ? new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+const dayTxt = d => d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "";
+const side = a => a === "B" || a === "buy" ? <span className="dp-side b">BUY</span> : <span className="dp-side s">SELL</span>;
+function legSide(L, entry) { const buy = (L.action || "buy") === "buy"; return side(entry ? (buy ? "B" : "S") : (buy ? "S" : "B")); }
+function legStatus(L, which) {
+  if (which === "in") { const o = L.orders.filter(x => x.role === "entry"); if (!o.length) return null; const last = o[o.length - 1];
+    return o.some(x => x.filled) ? STAT.complete : STAT[last.status] || STAT.placed; }
+  if (L.by_hand) return ["", "closed at broker"];
+  const o = L.orders.filter(x => x.role !== "entry" && x.filled); return o.length ? STAT.complete : null;
+}
+function Pill({ st }) { return st ? <span className={`chip ${st[0]} dp-st`}>{st[1]}</span> : null; }
+
+export function LiveHistory({ id, d }) {
+  const [h, setH] = useState(null), [err, setErr] = useState(""), [open, setOpen] = useState({}), [leg, setLeg] = useState(null), [chart, setChart] = useState(null);
+  const [n, setN] = useState(10);
+  useEffect(() => {
+    let off = false;
+    const load = () => api(`/api/live/deployments/${id}/trades`).then(x => { if (!off) { setH(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
+    load(); const t = setInterval(load, 15000); return () => { off = true; clearInterval(t); };
+  }, [id]);
+  const live = d.mode === "live" && !(d.settings || {}).shadow, product = ((d.settings || {}).product || "NRML").toUpperCase();
+  if (!h) return <div className="card c-pad" id="dp-trades"><div className="c-h"><h3>Transactions</h3></div><p className="muted">{err || "Loading…"}</p></div>;
+  const T = h.trades || [], S = h.summary || {};
+  const openChart = async t => { setChart({ t, path: null, err: "" });
+    try { setChart({ t, path: await api(`/api/live/deployments/${id}/chart?day=${t.day}&no=${t.no}`), err: "" }); } catch (e) { setChart({ t, path: null, err: e.message }); } };
+  return (<>
+    <div className="tiles" id="dp-all-tiles">
+      <div className="tile" id="dp-all-pnl"><span>Completed transactions P&L</span><b className={(S.pnl || 0) >= 0 ? "up" : "down"}>{inr(S.pnl || 0)}</b><small>{S.closed || 0} closed · {S.won || 0} won · {S.lost || 0} lost</small></div>
+      <div className="tile"><span>Run type</span><b className="dt">{d.mode === "paper" ? "Paper" : (d.settings || {}).shadow ? "Shadow" : "Live"}</b><small>{d.account ? `${d.account.broker} ${d.account.client_id}` : d.mode === "paper" ? "no broker" : ""}</small></div>
+      <div className="tile"><span>Worst fall</span><b className="down">{inr(S.max_dd || 0)}</b><small>from its best, closed trades</small></div>
+      <div className="tile"><span>Status</span><b className="dt">{(PHASE[d.phase] || [])[1] || d.status}</b><small>{d.phase_text || ""}</small></div>
+    </div>
+    {(h.equity || []).length > 0 && <div className="card c-pad" id="dp-curve"><div className="c-h"><h3>Profit and loss</h3><Info label="About the curve">The completed transactions' profit added up, day by day, since this deployment started. Open trades are not in it until they close.</Info></div>
+      <EquityChart series={h.equity}/><DrawdownChart drawdown={h.drawdown} daily={h.daily}/></div>}
+    <div className="card c-pad" id="dp-trades"><div className="c-h"><h3>Transactions</h3><span className="chip">{T.length}</span>
+      <span className="muted small" style={{ marginLeft: "auto" }}>Show <select value={n} onChange={e => setN(+e.target.value)} id="dp-tn">{[10, 25, 50, 200].map(x => <option key={x} value={x}>{x}</option>)}</select></span></div>
+      {T.length ? <div className="tw"><table className="t dp-tx" id="dp-tx"><thead><tr><th/><th>T.Id</th><th>Instrument</th><th>Entry</th><th>Exit</th><th className="num">Profit</th><th className="num">Cumulative</th><th>Chart</th></tr></thead>
+        <tbody>{T.slice(0, n).map(t => { const k = `${t.day}:${t.no}`, ex = !!open[k]; return (<React.Fragment key={k}>
+          <tr className="dp-txr" data-t={k} onClick={() => setOpen({ ...open, [k]: !ex })}>
+            <td><button type="button" className="dp-x" aria-expanded={ex} aria-label={ex ? "Fold" : "Show the legs"}>{ex ? "▾" : "▸"}</button></td>
+            <td>{t.no}<small className="muted"> · {dayTxt(t.day)}</small></td>
+            <td><b>{(t.legs[0] || {}).instrument}</b>{t.legs.length > 1 ? <small className="muted"> + {t.legs.length - 1} leg{t.legs.length > 2 ? "s" : ""}</small> : null}</td>
+            <td>{dayTxt(t.day)} {t.entry_time || ""}</td><td>{t.open ? <span className="chip run">open</span> : `${dayTxt(t.day)} ${t.exit_time || ""}`}</td>
+            <td className={`num ${(t.pnl || 0) >= 0 ? "up" : "down"}`}>{t.pnl != null ? inr(t.pnl) : "–"}</td>
+            <td className={`num ${(t.cum || 0) >= 0 ? "up" : "down"}`}>{t.cum != null ? inr(t.cum) : "–"}</td>
+            <td><button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); openChart(t); }} id={`dp-chart-${k}`}>Chart</button></td></tr>
+          {ex && t.legs.map(L => { const si = L.traded_in || L.signal_in, so = L.traded_out || L.signal_out; return (
+            <tr key={`${k}:${L.k}`} className="dp-legr" data-leg={`${k}:${L.k}`} onClick={() => setLeg({ t, L })} title="The leg's orders">
+              <td/><td><small className="muted">Leg {L.k + 1}</small></td>
+              <td><b>{L.instrument}</b><small className="muted"> · {(L.traded_in || {}).qty || L.qty} qty</small></td>
+              <td><b>{si ? px(si.price) : "–"}</b> {legSide(L, true)} <small className="muted">{(L.signal_in || {}).time || ""}</small> <Pill st={legStatus(L, "in")}/></td>
+              <td>{so ? <><b>{px(so.price)}</b> {legSide(L, false)} <small className="muted">{(L.signal_out || {}).time || ""}</small> <Pill st={legStatus(L, "out")}/></> : L.by_hand ? <Pill st={["", "closed at broker"]}/> : <span className="chip run">open</span>}</td>
+              <td className={`num ${(L.pnl || 0) >= 0 ? "up" : "down"}`}>{L.pnl != null ? inr(L.pnl) : "–"}</td><td/><td/></tr>); })}
+        </React.Fragment>); })}</tbody></table></div>
+        : <p className="muted">No transactions yet.</p>}
+      {T.length > n && <small className="muted">Showing {n} of {T.length}</small>}</div>
+    {leg && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setLeg(null)}><div className="modal dp-legm" role="dialog" aria-label="The leg's orders" id="dp-leg">
+      <div className="modal-h"><h3>{leg.L.instrument}<small className="muted"> · Qty {(leg.L.traded_in || {}).qty || leg.L.qty} · P/L <span className={(leg.L.pnl || 0) >= 0 ? "up" : "down"}>{leg.L.pnl != null ? inr(leg.L.pnl) : "–"}</span></small></h3>
+        <button type="button" className="x" onClick={() => setLeg(null)} aria-label="Close">×</button></div>
+      <div className="modal-b"><div className="dp-cards">{live ? ["entry", "stop", "target", "exit"].flatMap(role => leg.L.orders.filter(o => o.role === role).map(o => (
+        <div className="dp-oc" key={o.id} data-role={role}><div className="dp-oh"><b>{ROLE[role]}</b> {side(o.side)} <Pill st={STAT[o.status] || STAT.placed}/></div>
+          <small className="muted">ID {o.id}</small>
+          <dl>
+            <dt>Lens signal</dt><dd>{role === "entry" && leg.L.signal_in ? `${px(leg.L.signal_in.price)} · ${leg.L.signal_in.time}` : role !== "entry" && leg.L.signal_out ? `${px(leg.L.signal_out.price)} · ${leg.L.signal_out.time}` : "—"}</dd>
+            <dt>Placed</dt><dd>{hhmmss(o.placed_at)}</dd>
+            {o.status === "complete" && <><dt>Executed</dt><dd>{hhmmss(o.done_at)}</dd><dt>Traded price</dt><dd><b>{px(o.avg)}</b></dd></>}
+            {o.cancelled_at && <><dt>Cancelled</dt><dd>{hhmmss(o.cancelled_at)}</dd></>}
+            <dt>Product</dt><dd>{product === "MIS" ? "INTRADAY" : "NORMAL"}</dd>
+            <dt>Order type</dt><dd>{o.type === "SL-LMT" ? "SL L" : o.type === "LMT" ? "LIMIT" : o.type}{o.trigger ? ` · trigger ${px(o.trigger)}` : ""}{o.price ? ` · limit ${px(o.price)}` : ""}</dd>
+            <dt>Quantity</dt><dd>{o.qty}</dd><dt>Traded quantity</dt><dd>{o.filled || 0}</dd>
+            {o.moves > 0 && <><dt>Trailed</dt><dd>moved {o.moves}×</dd></>}
+            {(o.reason || o.status === "cancelled") && <><dt>{o.status === "cancelled" ? "Cancelled because" : "Broker's note"}</dt><dd>{o.reason || (role === "stop" || role === "target"
+              ? (leg.L.signal_out ? `${leg.L.signal_out.reason || "The exit"} — the ${role === "stop" ? "stop-loss" : "target"} order was cancelled` : "Cancelled with the exit")
+              : "Not filled in time — Lens cancelled it")}</dd></>}
+          </dl></div>))) : [["Entry", leg.L.signal_in, true], ["Exit", leg.L.signal_out, false]].map(([nm, sg, en]) => <div className="dp-oc" key={nm}>
+            <div className="dp-oh"><b>{nm}</b> {legSide(leg.L, en)}</div>
+            <dl><dt>Lens signal</dt><dd>{sg ? `${px(sg.price)} · ${sg.time}` : "—"}</dd>{!en && sg && sg.reason && <><dt>Why</dt><dd>{sg.reason}</dd></>}<dt>Quantity</dt><dd>{leg.L.qty}</dd></dl>
+            <small className="muted">{d.mode === "paper" ? "Paper: filled at the engine's price, nothing sent to a broker." : "Shadow: worked out, nothing sent."}</small></div>)}
+          {leg.L.by_hand && <div className="dp-oc"><div className="dp-oh"><b>Closed at the broker</b></div><small>Closed outside Lens (by hand). Lens cancelled its resting stop / target and sent no exit.</small></div>}
+        </div></div></div></div>}
+    {chart && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setChart(null)}><div className="modal wide" role="dialog" aria-label="The trade's chart" id="dp-chartm">
+      <div className="modal-h"><h3>Trade {chart.t.no} · {dayTxt(chart.t.day)}<small className="muted"> · {chart.t.legs.map(L => L.instrument).join(" + ")}</small></h3>
+        <button type="button" className="x" onClick={() => setChart(null)} aria-label="Close">×</button></div>
+      <div className="modal-b">{chart.path ? <TradeChart path={chart.path}/> : chart.err ? <div className="err-box">{chart.err}</div> : <p className="muted">Loading the minutes…</p>}</div></div></div>}
   </>);
 }

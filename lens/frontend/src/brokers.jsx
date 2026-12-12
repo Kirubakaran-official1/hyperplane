@@ -53,6 +53,13 @@ export function Brokers() {
 // owner 2026-12-11 ("I want to test placing the order in Shoonya"): sign in (read-only) and a real test order that cannot fill, cancelled at once
 function Orders({ a, reload }) {
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
+  const [sq, setSq] = useState(null);                                     // the square-off pop-up: {text}
+  const squareOff = async () => {                                         // owner 2026-12-12: "broker-wise square off"
+    setBusy("sq");
+    try { const r = await api(`/api/brokers/${a.id}/squareoff`, { method: "POST", json: { confirm: sq.text } }); setSq(null);
+      setMsg({ ok: true, lines: [r.stopped ? `${r.stopped} live deployment(s) on this account are being squared off now — their positions exit and resting stops are cancelled.` : "No live deployment is running on this account."] }); reload(); }
+    catch (e) { setSq({ ...sq, err: e.message }); } finally { setBusy(""); }
+  };
   const p = a.public || {};
   const web = a.broker === "flattrade" || a.broker === "shoonya";         // their sign-in is the broker's own page
   const finish = async () => {                                            // owner: if the return to Lens fails, paste the address (or the code) here
@@ -77,10 +84,13 @@ function Orders({ a, reload }) {
   return (<div className="bk-conn" data-conn={a.id}>
     <div className="bk-conn-row">
       <span className={`dp-dot ${a.connected ? "on" : "off"}`} aria-hidden="true">{a.connected ? "✓" : "–"}</span>
-      <span>{a.connected ? <>Signed in{p.name ? <> as <b>{p.name}</b></> : null} · {fmt(p.session_at)}</> : p.note ? <span className="bk-bad">{p.note}</span> : "Not signed in today"}</span>
+      <span>{a.connected ? <>Signed in today{p.name ? <> as <b>{p.name}</b></> : null} · {fmt(p.session_at)}</>
+        : a.expired ? <span className="bk-bad" id={`bk-expired-${a.id}`}>Not signed in today — the last sign-in was {fmt(p.session_at)}. {a.broker === "shoonya" || a.broker === "flattrade" ? "Its session ends each day: press Connect." : ""}</span>
+        : p.note ? <span className="bk-bad">{p.note}</span> : <span className="bk-bad">Not signed in today — press Connect</span>}</span>
       <span className="bk-conn-acts">
         <button type="button" className="sm" id={`bk-connect-${a.id}`} disabled={!!busy} onClick={connect}>{busy === "connect" ? "Signing in…" : a.connected ? "Sign in again" : "Connect"}</button>
-        <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button></span>
+        <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button>
+        <button type="button" className="sm bk-danger" id={`bk-sq-${a.id}`} disabled={!!busy} onClick={() => setSq({ text: "" })}>Square off all</button></span>
     </div>
     {web && !a.connected && <div className="bk-paste">
       <input id={`bk-paste-${a.id}`} value={paste} onChange={e => setPaste(e.target.value)} placeholder="Back from the sign-in but not signed in? Paste the whole address here (or the code)"
@@ -88,6 +98,16 @@ function Orders({ a, reload }) {
       <button type="button" className="sm" id={`bk-paste-go-${a.id}`} disabled={!!busy || paste.trim().length < 8} onClick={finish}>{busy === "code" ? "Finishing…" : "Finish sign-in"}</button>
     </div>}
     {msg && <div className={msg.ok ? "note-box" : "err-box"} id={`bk-msg-${a.id}`}>{msg.lines.map((l, i) => <div key={i}>{l}</div>)}</div>}
+    {sq && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setSq(null)}><div className="modal" id="bk-sq-ask" role="dialog" aria-modal="true">
+      <div className="modal-h"><h3>Square off everything on {a.name} {a.client_id}?</h3></div>
+      <div className="modal-b"><p>Every <b>live deployment</b> on this account stops now: Lens exits what each one holds (limit orders, retried until out) and cancels
+        their resting stop-loss and target orders. Positions you traded yourself are not touched.</p>
+        <label className="fld">Type SQUARE OFF to confirm<input id="bk-sq-text" value={sq.text} autoFocus onChange={e => setSq({ text: e.target.value })}/></label>
+        {sq.err && <div className="err-box">{sq.err}</div>}</div>
+      <div className="modal-f"><button type="button" onClick={() => setSq(null)}>Cancel</button>
+        <button type="button" className="primary bk-danger" id="bk-sq-ok" disabled={sq.text.trim().toUpperCase() !== "SQUARE OFF" || busy === "sq"} onClick={squareOff}>
+          {busy === "sq" ? "Squaring off…" : "Square off now"}</button></div>
+    </div></div>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>
       <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option (after 15:30: a Crude Oil option on MCX) of the nearest expiry at <b>half its last price</b>,

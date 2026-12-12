@@ -194,6 +194,14 @@ class Exec:
                 if closed:
                     await self.exit_leg(tno, k, L.get("reason") or "exit (after a restart)")
                 elif self.s.get("sl_at_broker", True) and not any(self.desk.protected(r["key"])):
+                    DL = self.desk.legs.get(r["key"])
+                    have = await self.desk.held(DL) if DL else None
+                    if DL and have is not None and have < DL.qty:          # closed (partly) by hand while Lens was down: never a stop for
+                        DL.qty = max(0, have)                              # more than the account holds — it could open a short
+                        if DL.qty == 0:
+                            r["state"] = "closed"
+                            self.alert(f"Trade {tno} leg {k + 1}: closed at the broker while Lens was restarting — not sent again")
+                            continue
                     sl, tp = self.levels(L, r["avg"])
                     if any(e[1] == 1 for e in self.d.ticks.get((tno, k), ())):
                         sl = L["sl"]
@@ -317,6 +325,15 @@ class Exec:
                 self.event("tick", {"tno": tno, "k": k, "u": u, "kind": kind, "price": float(avg or 0), "sl": None, "best": 0.0, "trails": 0,
                                     "ts": int(n.timestamp()), "broker": True})
                 self.log("fill", {"tno": tno, "k": k, "which": which, "qty": qty, "avg": avg})
+
+    def closed_by_hand(self, keys):
+        """the desk found these legs closed at the broker (not by Lens): the deployment counts them closed — the engine's own exit later sends
+        nothing (the desk holds 0)"""
+        for (tno, k), r in self.real.items():
+            if r["key"] in keys and r["state"] == "open":
+                r["state"] = "closed"
+                self.event("closed_by_hand", {"tno": tno, "k": k, "key": r["key"]})
+                self.alert(f"Trade {tno} leg {k + 1}: closed at the broker by hand — Lens cancelled its stop / target and sends no exit")
 
     def expected(self):
         """{broker symbol: net quantity} Lens holds on this account for this deployment"""
