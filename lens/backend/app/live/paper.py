@@ -646,8 +646,9 @@ def save_rows(c, k, day, rows):
 
 
 async def run(hub, stop, pool):
-    """lens-live's loop for the deployments: each minute at :59 the decision bars are frozen and every running (or paused / stopping) Paper
-    deployment of a market in session takes a step; between steps the stop watcher's events are logged as they come (every 250 ms)"""
+    """lens-live's loop for the deployments: each minute (hub.DECIDE: at :00.4 on the completed minute — the default —, or at :59) every running
+    (or paused / stopping) deployment of a market in session takes a step; between steps the stop watcher's events are logged (every 250 ms)"""
+    from . import hub as hub_mod
     import asyncio
     from ..engine.runner import lot_sizes
     from . import hours
@@ -685,7 +686,7 @@ async def run(hub, stop, pool):
 
     async def minutes():
         while not stop.is_set():
-            await asyncio.sleep(max(0.05, 59.0 - (time.time() % 60)))
+            await asyncio.sleep(max(0.05, (60.4 if hub_mod.DECIDE == "close" else 59.0) - (time.time() % 60)))
             try:
                 await one_minute()
             except Exception:                                    # noqa: BLE001
@@ -693,9 +694,14 @@ async def run(hub, stop, pool):
             await asyncio.sleep(1.2)
 
     async def one_minute():
-        today = datetime.now(fy.IST).date()
+        close = hub_mod.DECIDE == "close"
+        when = datetime.fromtimestamp(time.time() - (1.0 if close else 0.0), fy.IST)   # close: the minute that just ended
+        today = when.date()
         hub.flush()
-        hub.snap59(time.time())                                   # the :59 freeze — every deployment decides on the same bars
+        if close:
+            hub.minute(time.time())                               # the ended minute closed and kept (the service's own :00.3 close may come later)
+        else:
+            hub.snap59(time.time())                               # the :59 freeze — every deployment decides on the same bars
         with pool.connection() as c:
             rows = c.execute("SELECT * FROM live_deployments WHERE status IN ('running', 'paused', 'stopping') AND mode IN ('paper', 'live')").fetchall()
         want = {r["id"]: r for r in rows}
@@ -743,10 +749,10 @@ async def run(hub, stop, pool):
                                   (json.dumps({"error": f"{type(e).__name__}: {e}"[:300], "day": today.isoformat()}), k))
         for k, d in list(deps.items()):
             r = want[k]
-            t = session_minute(d.mkt)
+            t = session_minute(d.mkt, when)
             N = 375 if d.mkt == "NSE" else 895
             stopping = r["status"] == "stopping"
-            if not hours.in_session(d.mkt) or not 0 <= t < N:
+            if not hours.in_session(d.mkt, when) or not 0 <= t < N:
                 held = bool((r.get("state") or {}).get("carry")) and d.s["options"].get("positional")
                 if stopping and not held:                        # outside the session nothing is open (intraday): stopped at once; a
                     # positional trade held overnight is squared off at the next session's first step instead

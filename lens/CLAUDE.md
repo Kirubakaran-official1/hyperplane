@@ -2706,3 +2706,24 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   worst fall, status), the P&L curve + drawdown chart, the transactions (expand → legs with BUY / SELL, prices, times, executed / cancelled),
   a leg's pop-up with Entry · Stop loss · Target · Exit cards, a Chart button per trade. Tests `live_page_seed.py` + `live_page_api.py` (15) +
   `live_page_ui.py` (all pass, phone width, no console errors).
+- **When live decides** (`hub.DECIDE`, env `LENS_DECIDE`; owner 2026-12-12: "I want the exact output of the Lens / Quantman backtest in live"):
+  `close` (default) — `paper.run.minutes` wakes at xx:00.4, closes the ended minute (`hub.minute`), and every deployment steps on minute t =
+  the one that just ended, on FINISHED candles only (`hub.today` returns `day_bars` up to t) — the backtest's own candles, so its decisions are
+  the backtest's; the 15:29 minute is decided at 15:30:00 (`when` = now − 1 s for the session check). `59` — the old way: steps at xx:59 on
+  the running minute, every minute kept as it was at its :59 (`dec`) so the day's re-run always finds the trades already taken (switching
+  only the past minutes to final candles would let a taken trade vanish from the re-run — an orphan position; never mix the two).
+- **Automatic broker sign-in** (`live/autologin.py`, service `lens-login` = the backend image's `login` stage: + Chromium / chromedriver /
+  Selenium; owner 2026-12-12: "auto login for Flattrade and Shoonya like my Quantman script … Telegram … one click on the Brokers page"):
+  headless Chromium on the broker's own sign-in page (`Noren.auth_url`) with the saved user ID, password and TOTP (`noren.totp`); the code is
+  read from the address bar (`code` / `request_code` / `auth_code`) and exchanged (`Noren.exchange`) — no dependence on the redirect reaching
+  Lens. Flattrade: inputs by placeholder "User ID" / "Password" / "OTP / TOTP", `button.shine-button` (the owner's working Quantman script);
+  Shoonya: `#lgnusrid` / `#lgnpwd` / `#lgnotp`, the submit button, then "Authorize" (`button.lgnBtnClss`) — read from its own page's code
+  (no captcha on either). At `LENS_AUTOLOGIN_AT` (08:30) each weekday for every account with password + TOTP key saved and not signed in today
+  (3 tries, 20 / 40 s apart); `POST /login/{aid}` ← lens-api `POST /api/brokers/{aid}/autologin` ← Brokers "Auto login" (`#bk-auto-{id}`).
+  One browser at a time. A failure: the step in words, a screenshot in data/live/login/, Telegram with the picture (`notify.send_photo`).
+  The laptop's lens/.env has `LENS_AUTOLOGIN_AT=off` (Shoonya / Flattrade sign in on the server only; the button still works).
+  The password / TOTP key are optional account fields ("automatic sign-in"), sealed. Not done on purpose: anti-bot tricks (navigator.webdriver,
+  user-agent overrides) — neither page has a bot check. **Fyers** is not automated in a browser (its page has Cloudflare Turnstile): its
+  refresh token + PIN sign it in each morning (worker), now with a Telegram note each time and a reminder from 2 days before the 15-day
+  sign-in ends. Test `autologin_unit.py` (stand-ins of both pages that check the TOTP of the window; real Chromium; wrong password → the
+  broker's words + a picture; no password → refused).

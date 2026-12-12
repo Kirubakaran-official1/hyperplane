@@ -61,6 +61,8 @@ services:
     environment:
       DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
       LENS_SECRET: ${LENS_SECRET}
+      LENS_TELEGRAM_TOKEN: ${LENS_TELEGRAM_TOKEN:-}               # (the Fyers sign-in notes / the 15-day reminder)
+      LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
       MARKET_DIR: /data/market
       FYERS_LIMIT_WAIT: ${FYERS_LIMIT_WAIT:-65}
       FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
@@ -109,6 +111,33 @@ services:
     cpus: ${LIVE_CPUS:-1.0}
     cpu_shares: 4096                                            # live trading first, before Hyperplane (1024) and research (64)
     oom_score_adj: -800                                         # and the last thing stopped when memory runs short
+
+  # the brokers' daily sign-in (2026-12-12): a browser on Flattrade's / Shoonya's own sign-in page with the saved password + TOTP, at 08:30 IST
+  # each weekday and on the Brokers page's "Auto login" button; the result on Telegram. Fyers needs none (its refresh token + PIN, every morning).
+  lens-login:
+    build:
+      context: ./backend
+      target: login
+    image: lens-login
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
+      LENS_SECRET: ${LENS_SECRET}
+      LENS_TELEGRAM_TOKEN: ${LENS_TELEGRAM_TOKEN:-}
+      LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
+      LENS_AUTOLOGIN_AT: ${LENS_AUTOLOGIN_AT:-08:30}
+      LIVE_DIR: /data/live
+      TZ: Asia/Kolkata
+    volumes:
+      - ./data/live:/data/live
+    depends_on:
+      lens-db:
+        condition: service_healthy
+    shm_size: 256m
+    mem_limit: ${LOGIN_MEM:-768m}
+    cpus: ${LOGIN_CPUS:-1.0}
+    cpu_shares: 256
 
   # the backtest engine: runs backtests and data-block builds, several at once (one worker per core, ENGINE_WORKERS)
   lens-engine:

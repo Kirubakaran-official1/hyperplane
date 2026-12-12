@@ -54,6 +54,12 @@ export function Brokers() {
 function Orders({ a, reload }) {
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
   const [sq, setSq] = useState(null);                                     // the square-off pop-up: {text}
+  const auto = a.set && a.set.password && a.set.totp_secret;              // the password + TOTP key saved: Lens can sign in by itself
+  const autoLogin = async () => {                                         // owner 2026-12-12: "one click — it just triggers the auto login"
+    setBusy("auto"); setMsg({ ok: true, lines: ["Signing in on the broker's own page… (about 20 seconds)"] });
+    try { const r = await api(`/api/brokers/${a.id}/autologin`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(x => `${x.ok ? "✓" : "✗"} ${x.text}`) }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); reload(); } finally { setBusy(""); }
+  };
   const squareOff = async () => {                                         // owner 2026-12-12: "broker-wise square off"
     setBusy("sq");
     try { const r = await api(`/api/brokers/${a.id}/squareoff`, { method: "POST", json: { confirm: sq.text } }); setSq(null);
@@ -84,10 +90,13 @@ function Orders({ a, reload }) {
   return (<div className="bk-conn" data-conn={a.id}>
     <div className="bk-conn-row">
       <span className={`dp-dot ${a.connected ? "on" : "off"}`} aria-hidden="true">{a.connected ? "✓" : "–"}</span>
-      <span>{a.connected ? <>Signed in today{p.name ? <> as <b>{p.name}</b></> : null} · {fmt(p.session_at)}</>
+      <span>{a.connected ? <>Signed in today{p.name ? <> as <b>{p.name}</b></> : null} · {fmt(p.session_at)}{auto ? <small className="muted"> · signs in by itself at 08:30</small> : null}</>
         : a.expired ? <span className="bk-bad" id={`bk-expired-${a.id}`}>Not signed in today — the last sign-in was {fmt(p.session_at)}. {a.broker === "shoonya" || a.broker === "flattrade" ? "Its session ends each day: press Connect." : ""}</span>
         : p.note ? <span className="bk-bad">{p.note}</span> : <span className="bk-bad">Not signed in today — press Connect</span>}</span>
       <span className="bk-conn-acts">
+        {web && <button type="button" className={`sm ${auto && !a.connected ? "primary" : ""}`} id={`bk-auto-${a.id}`} disabled={!!busy || !auto} onClick={autoLogin}
+          title={auto ? "Sign in now on the broker's page with the saved password + TOTP key (Lens also does it at 08:30 each weekday)" : "Save the password and the TOTP key (Edit) to sign in by itself"}>
+          {busy === "auto" ? "Signing in…" : "Auto login"}</button>}
         <button type="button" className="sm" id={`bk-connect-${a.id}`} disabled={!!busy} onClick={connect}>{busy === "connect" ? "Signing in…" : a.connected ? "Sign in again" : "Connect"}</button>
         <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button>
         <button type="button" className="sm bk-danger" id={`bk-sq-${a.id}`} disabled={!!busy} onClick={() => setSq({ text: "" })}>Square off all</button></span>

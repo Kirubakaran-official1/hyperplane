@@ -157,15 +157,30 @@ def live_map_due(c):
 
 def logins_due(c):
     """the daily sign-ins by themselves (2026-12-10): Fyers' refresh token + PIN after 06:30, Dhan's RenewToken before its token ends —
-    each only in Automatic mode; a failure never stops the data jobs"""
+    each only in Automatic mode; a failure never stops the data jobs. 2026-12-12: each result on Telegram, and Fyers' 15-day sign-in reminded
+    2 days before it ends (Fyers' own page has a bot check — that one Connect stays by hand)"""
+    from .live import notify
     for f in (fy.auto_refresh, dh.auto_renew):
         try:
             got = f(c)
             if got is not None:
+                who = "Fyers" if f is fy.auto_refresh else "Dhan"
                 print(f"{f.__module__.split('.')[-1]} sign-in: {'renewed' if got else 'failed'}", flush=True)
+                notify.send(f"✓ {who} (data) signed in by itself at {datetime.now(fy.IST):%H:%M}" if got
+                            else f"✗ {who} (data) could not sign in by itself — Hyperplane ⚙ Admin → Lens admin → {who} → Connect",
+                            key=f"data-signin-{who}-{datetime.now(fy.IST).date()}-{bool(got)}", every=6 * 3600)
         except Exception as e:                                   # noqa: BLE001
             c.rollback()
             print(f"Automatic sign-in error ({f.__name__}): {e}", flush=True)
+    try:                                                         # Fyers' 15-day sign-in: a reminder from 2 days before it ends
+        s = fy.settings(c)
+        left = fy.refresh_left(s)
+        if left is not None and left <= 2:
+            notify.send(f"Fyers' 15-day sign-in ends in {max(0, left):.1f} days — Hyperplane ⚙ Admin → Lens admin → Fyers → Connect once "
+                        "(Fyers' own page, about 1 minute). Live data stops without it.", key=f"fyers-15d-{datetime.now(fy.IST).date()}", every=86400)
+    except Exception as e:                                       # noqa: BLE001
+        c.rollback()
+        print(f"Fyers reminder: {e}", flush=True)
 
 
 # 2026-12-12 (owner: "avoid the junk data occupying my storage … the most optimized way"): once a night, rows that only ever grow and are

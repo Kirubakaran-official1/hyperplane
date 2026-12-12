@@ -2014,6 +2014,27 @@ def broker_test_order(aid: int, u=Depends(current)):
     return {"ok": all(s_["ok"] for s_ in steps), "steps": steps}
 
 
+@app.post("/api/brokers/{aid}/autologin")
+def broker_autologin(aid: int, u=Depends(current)):
+    """owner 2026-12-12 ("one click login on the Brokers page — it just triggers the auto login"): lens-login signs the account in on the broker's
+    own page with its saved password + TOTP key, now; every step comes back in words"""
+    import urllib.error
+    import urllib.request
+    _rate("broker_login", str(aid), 6, 3600)
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        if row["broker"] not in ("shoonya", "flattrade"):
+            raise HTTPException(422, "Automatic sign-in is for Shoonya and Flattrade")
+        if "password" not in (row["sealed"] or {}) or "totp_secret" not in (row["sealed"] or {}):
+            raise HTTPException(422, "Save the password and the TOTP key first (Edit) — Lens needs them to sign in by itself")
+    try:
+        rq = urllib.request.Request(os.environ.get("LENS_LOGIN_URL", "http://lens-login:8020") + f"/login/{aid}", data=b"", method="POST")
+        with urllib.request.urlopen(rq, timeout=150) as f:
+            return json.loads(f.read())
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise HTTPException(503, "The automatic sign-in service (lens-login) is not running — on the server: docker compose up -d lens-login")
+
+
 class SquareOffIn(BaseModel):
     confirm: str = Field(max_length=20)
 

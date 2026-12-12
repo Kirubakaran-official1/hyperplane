@@ -22,6 +22,8 @@ FORMS = {
             ("client_id", "Client ID", False, True, "e.g. FT012345", "The ID you sign in to Flattrade with."),
             ("api_key", "API key", True, True, "Paste the API key", "wall.flattrade.in → Pi menu → New API Key → API Key. Set its Redirect URL to the address shown below."),
             ("api_secret", "API secret", True, True, "Paste the API secret", "Shown with the API key when you create it (Secret Key)."),
+            ("password", "Password (automatic sign-in)", True, False, "Your broker password", "Optional: with the TOTP key, Lens signs this account in by itself at 08:30 each weekday (and on Auto login). Kept sealed, never shown again."),
+            ("totp_secret", "TOTP key (automatic sign-in)", True, False, "The text key under the QR code", "Optional: the key shown under the QR code when you switch on TOTP at the broker — Lens makes the 6-digit code from it."),
             ("algo_id", "Algo ID", False, False, "e.g. given by Flattrade", "SEBI: every API order must carry the Algo ID Flattrade gives you after you register. Needed before real orders."),
         ]},
     "shoonya": {
@@ -30,6 +32,8 @@ FORMS = {
             ("client_id", "User ID", False, True, "e.g. FA12345", "The user ID you sign in to Shoonya with."),
             ("vendor_code", "Vendor code (client ID)", False, True, "e.g. FA12345_U", "Shoonya → Profile → API Key: the Vendor code (your user ID with _U). It is the client_id of Shoonya's sign-in page."),
             ("api_key", "Secret code", True, True, "Paste the API secret code", "Shoonya → Profile → API Key: the Secret Code. Set the Redirect URL there to the address shown below; Connect opens Shoonya's sign-in each morning (SEBI's daily 2-factor rule)."),
+            ("password", "Password (automatic sign-in)", True, False, "Your broker password", "Optional: with the TOTP key, Lens signs this account in by itself at 08:30 each weekday (and on Auto login). Kept sealed, never shown again."),
+            ("totp_secret", "TOTP key (automatic sign-in)", True, False, "The text key under the QR code", "Optional: the key shown under the QR code when you switch on TOTP at the broker — Lens makes the 6-digit code from it."),
             ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "SEBI: every API order must carry the Algo ID Shoonya gives you after you register. Needed before real orders."),
         ]},
 }

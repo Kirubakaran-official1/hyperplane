@@ -44,3 +44,26 @@ def _post(text):
     except Exception as e:                                       # noqa: BLE001 — an alert that fails never touches trading
         errors.append(f"{time.strftime('%H:%M:%S')} {type(e).__name__}")
         del errors[:-20]
+
+
+def send_photo(path, caption):
+    """a picture to Telegram (the automatic sign-in's failure: what the broker's page showed) — in a thread, never blocking"""
+    if not on() or not path or not os.path.exists(path):
+        return False
+
+    def post():
+        try:
+            import uuid
+            b = uuid.uuid4().hex
+            with open(path, "rb") as fh:
+                img = fh.read()
+            body = (f"--{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{os.environ['LENS_TELEGRAM_CHAT']}\r\n"
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nLens · {caption[:900]}\r\n"
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"page.png\"\r\nContent-Type: image/png\r\n\r\n").encode() + img + f"\r\n--{b}--\r\n".encode()
+            rq = urllib.request.Request(f"https://api.telegram.org/bot{os.environ['LENS_TELEGRAM_TOKEN']}/sendPhoto", data=body, method="POST",
+                                        headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+            urllib.request.urlopen(rq, timeout=30).read()
+        except Exception as e:                                   # noqa: BLE001
+            errors.append(str(e)[:200])
+    threading.Thread(target=post, daemon=True).start()
+    return True

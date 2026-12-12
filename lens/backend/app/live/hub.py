@@ -19,6 +19,11 @@ from ..engine import core
 LIVE_DIR = os.environ.get("LIVE_DIR", "/data/live")
 SRC = {0: "fyers", 1: "dhan", 2: "merged", 3: "decision"}     # 3: the bar as the :59 decision saw it (frozen)
 MINUTES = {"NSE": 375, "MCX": 895}
+# when the deployments decide (2026-12-12, owner: "I want the exact output of the Lens / Quantman backtest, the same way in live"):
+#   "close" (the default) — on the COMPLETED minute, at xx:00.4: every candle final, exactly the backtest's (its signal = the minute's close,
+#            known at the next :00); decisions never change afterwards, so the day's re-run always finds the trades already taken
+#   "59"    — at xx:59, the running minute as it is then (≈1 s earlier; every minute kept as it was at its :59, for the same reason)
+DECIDE = os.environ.get("LENS_DECIDE", "close")
 OPEN = {"NSE": 9 * 60 + 15, "MCX": 9 * 60}                     # session start, minutes after midnight IST
 
 SCHEMA = """
@@ -192,6 +197,13 @@ class Hub:
             return np.full((0, 375, 6), np.nan, np.float32)
         mkt = self.mkt[insts[0]]
         rows = [self.row[i] for i in insts]
+        if DECIDE == "close":                                     # the finished minutes only, up to t (the minute that just closed)
+            with self.lock:
+                a = self.day_bars[mkt][rows].copy()
+            a[:, t + 1:] = np.nan
+            from ..blocks import ffill
+            ffill(a[:, :t + 1], 3, (0, 1, 2), 4, carry=(5,))
+            return a
         with self.lock:
             a = self.dec[mkt][rows].copy()                        # the decision bars (frozen at each :59)
             cur = self.bars.current(2)
