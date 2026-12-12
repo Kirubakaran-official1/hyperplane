@@ -2727,3 +2727,9 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   refresh token + PIN sign it in each morning (worker), now with a Telegram note each time and a reminder from 2 days before the 15-day
   sign-in ends. Test `autologin_unit.py` (stand-ins of both pages that check the TOTP of the window; real Chromium; wrong password → the
   broker's words + a picture; no password → refused).
+- **Validate / Log out** (Brokers, owner 2026-12-12): `POST /api/brokers/{aid}/validate` asks the saved session for the funds (`Noren.funds`,
+  read-only) — the time it took, the cash, "signed in today" or not; a refused session → the account marked not signed in. `POST …/logout`
+  → `Noren.logout` (Noren's Logout) and the session removed from Lens (status saved); the pop-up warns that live deployments on the account
+  cannot order until it signs in again (resting stops stay at the broker). Log out is shown only while signed in. `bk_buttons_ui.py`.
+- Auto login failures now end with what the page shows (`_page_says`: the broker's message — toasts / error lines — else its visible text,
+  and its address); buttons are pressed with a real click first (`_click`), the scripted one as the fallback.

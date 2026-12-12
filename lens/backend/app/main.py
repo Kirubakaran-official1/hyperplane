@@ -2035,6 +2035,58 @@ def broker_autologin(aid: int, u=Depends(current)):
         raise HTTPException(503, "The automatic sign-in service (lens-login) is not running — on the server: docker compose up -d lens-login")
 
 
+@app.post("/api/brokers/{aid}/validate")
+def broker_validate(aid: int, u=Depends(current)):
+    """owner 2026-12-12 ("a validate button — check the connection is properly established"): the saved session asked for the funds / limits
+    (read-only, nothing ordered); refused → the account is marked not signed in"""
+    from .live.brokers.base import BrokerError, SessionExpired
+    _rate("broker_validate", str(aid), 30, 3600)
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        if "session" not in (row["sealed"] or {}):
+            return {"ok": False, "steps": [{"ok": False, "text": "No session saved — press Connect or Auto login"}]}
+        n = _acc.broker_of(row)
+        t0 = time.time()
+        try:
+            funds = n.funds()
+        except SessionExpired as e:
+            _acc.keep_session(c, aid, n, note=f"The session no longer works: {e}"[:300])
+            return {"ok": False, "steps": [{"ok": False, "text": f"The session no longer works ({e}) — press Connect or Auto login"}]}
+        except BrokerError as e:
+            return {"ok": False, "steps": [{"ok": False, "text": f"{row['broker'].title()} answered: {e}"}]}
+        ms = int((time.time() - t0) * 1000)
+        today = _acc.signed_today(row)
+        cash = funds.get("cash")
+        steps = [{"ok": True, "text": f"The session works — {row['broker'].title()} answered in {ms} ms"},
+                 {"ok": True, "text": f"Funds: cash ₹{float(cash):,.2f}" + (f" · margin used ₹{float(funds['marginused']):,.2f}" if funds.get("marginused") else "")} if cash is not None else
+                 {"ok": True, "text": "Funds read"},
+                 {"ok": today, "text": "Signed in today" if today else "Signed in on an earlier day — it may stop working any time today: sign in again"}]
+        _order_log(c, aid, "validate", {"ok": True, "ms": ms})
+    return {"ok": today, "steps": steps}
+
+
+@app.post("/api/brokers/{aid}/logout")
+def broker_logout(aid: int, u=Depends(current)):
+    """the session ended at the broker and removed from Lens (its live deployments then cannot order until it signs in again)"""
+    from .live.brokers.base import BrokerError
+    _rate("broker_login", str(aid), 6, 3600)
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        n = _acc.broker_of(row)
+        said = "Logged out at the broker" if n.token else "No session was open — nothing to end at the broker"
+        if n.token:
+            try:
+                n.logout()
+            except BrokerError as e:
+                said = f"The broker answered: {e} — the session is removed from Lens anyway"
+        n.token = None
+        _acc.keep_session(c, aid, n, note="Logged out")
+        c.execute("UPDATE live_accounts SET status = 'saved' WHERE id = %s", (aid,))
+        live = c.execute("SELECT count(*) AS n FROM live_deployments WHERE account_id = %s AND mode = 'live' AND status IN ('running', 'paused')", (aid,)).fetchone()["n"]
+        _order_log(c, aid, "logout", {})
+    return {"ok": True, "steps": [{"ok": True, "text": said}] + ([{"ok": False, "text": f"{live} live deployment(s) on this account cannot order until it signs in again"}] if live else [])}
+
+
 class SquareOffIn(BaseModel):
     confirm: str = Field(max_length=20)
 

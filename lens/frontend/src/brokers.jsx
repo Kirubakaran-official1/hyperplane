@@ -54,6 +54,12 @@ export function Brokers() {
 function Orders({ a, reload }) {
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
   const [sq, setSq] = useState(null);                                     // the square-off pop-up: {text}
+  const [out, setOut] = useState(false);                                  // the log-out pop-up
+  const steps = async (path, word) => {                                   // Validate / Log out (owner 2026-12-12): every step in words
+    setBusy(word); setMsg(null);
+    try { const r = await api(`/api/brokers/${a.id}/${path}`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(x => `${x.ok ? "✓" : "✗"} ${x.text}`) }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); reload(); } finally { setBusy(""); setOut(false); }
+  };
   const auto = a.set && a.set.password && a.set.totp_secret;              // the password + TOTP key saved: Lens can sign in by itself
   const autoLogin = async () => {                                         // owner 2026-12-12: "one click — it just triggers the auto login"
     setBusy("auto"); setMsg({ ok: true, lines: ["Signing in on the broker's own page… (about 20 seconds)"] });
@@ -98,6 +104,9 @@ function Orders({ a, reload }) {
           title={auto ? "Sign in now on the broker's page with the saved password + TOTP key (Lens also does it at 08:30 each weekday)" : "Save the password and the TOTP key (Edit) to sign in by itself"}>
           {busy === "auto" ? "Signing in…" : "Auto login"}</button>}
         <button type="button" className="sm" id={`bk-connect-${a.id}`} disabled={!!busy} onClick={connect}>{busy === "connect" ? "Signing in…" : a.connected ? "Sign in again" : "Connect"}</button>
+        <button type="button" className="sm" id={`bk-validate-${a.id}`} disabled={!!busy} title="Ask the broker for the funds with the saved session — read-only, nothing is ordered"
+          onClick={() => steps("validate", "validate")}>{busy === "validate" ? "Checking…" : "Validate"}</button>
+        {(a.connected || a.expired) && <button type="button" className="sm" id={`bk-logout-${a.id}`} disabled={!!busy} onClick={() => setOut(true)}>{busy === "logout" ? "Logging out…" : "Log out"}</button>}
         <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button>
         <button type="button" className="sm bk-danger" id={`bk-sq-${a.id}`} disabled={!!busy} onClick={() => setSq({ text: "" })}>Square off all</button></span>
     </div>
@@ -107,6 +116,13 @@ function Orders({ a, reload }) {
       <button type="button" className="sm" id={`bk-paste-go-${a.id}`} disabled={!!busy || paste.trim().length < 8} onClick={finish}>{busy === "code" ? "Finishing…" : "Finish sign-in"}</button>
     </div>}
     {msg && <div className={msg.ok ? "note-box" : "err-box"} id={`bk-msg-${a.id}`}>{msg.lines.map((l, i) => <div key={i}>{l}</div>)}</div>}
+    {out && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setOut(false)}><div className="modal" id="bk-out-ask" role="dialog" aria-modal="true">
+      <div className="modal-h"><h3>Log out of {a.name} {a.client_id}?</h3></div>
+      <div className="modal-b"><p>The session ends at the broker and is removed from Lens. <b>Live deployments on this account cannot place or exit orders</b> until it signs in
+        again (Connect or Auto login). Orders already resting at the broker (stop loss, target) stay there.</p></div>
+      <div className="modal-f"><button type="button" onClick={() => setOut(false)}>Cancel</button>
+        <button type="button" className="primary bk-danger" id="bk-out-ok" disabled={busy === "logout"} onClick={() => steps("logout", "logout")}>Log out</button></div>
+    </div></div>}
     {sq && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setSq(null)}><div className="modal" id="bk-sq-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Square off everything on {a.name} {a.client_id}?</h3></div>
       <div className="modal-b"><p>Every <b>live deployment</b> on this account stops now: Lens exits what each one holds (limit orders, retried until out) and cancels

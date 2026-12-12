@@ -219,3 +219,10 @@ class Noren(Broker):
     def funds(self):
         j = self._post("Limits", {"uid": self.uid, "actid": self.actid})
         return {k: j.get(k) for k in ("cash", "payin", "marginused", "brkcollamt") if k in j}
+
+    def logout(self):
+        """end the session at the broker (Noren's Logout) — the token is dropped either way"""
+        try:
+            self._post("Logout", {"uid": self.uid})
+        finally:
+            self.token = None

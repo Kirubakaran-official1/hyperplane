@@ -44,6 +44,29 @@ def browser():
     return d
 
 
+def _click(d, el):
+    """a real click first (as the owner's script), the scripted one when something covers the button"""
+    try:
+        d.execute_script("arguments[0].scrollIntoView({block: 'center'})", el)
+        time.sleep(0.3)
+        el.click()
+    except Exception:                                            # noqa: BLE001
+        d.execute_script("arguments[0].click()", el)
+
+
+def _page_says(d):
+    """what the page shows now, in short — the broker's message when it refused (a toast, an error line), else its visible text"""
+    from selenium.webdriver.common.by import By
+    sel = ".errTxt, .toast-text, .toastContent, .toastcontent, .toast, .v-snack__content, .v-messages__message, .error--text, .v-alert, [role=alert]"
+    msg = " · ".join(e.text.strip() for e in d.find_elements(By.CSS_SELECTOR, sel) if e.is_displayed() and e.text.strip())
+    if msg:
+        return msg[:240]
+    try:
+        return " ".join((d.execute_script("return document.body ? document.body.innerText : ''") or "").split())[:240]
+    except Exception:                                            # noqa: BLE001
+        return ""
+
+
 def _code(url):
     q = parse_qs(urlparse(url).query)
     for k in ("code", "request_code", "auth_code"):
@@ -93,7 +116,7 @@ def login(aid, steps=None):
                     el.clear(); el.send_keys(val)
                 step = "pressing Log In"
                 btn = w.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button.shine-button, form.v-form button[type='button']")))
-                d.execute_script("arguments[0].click()", btn)
+                _click(d, btn)
             else:
                 step = "the Shoonya sign-in form"
                 w.until(EC.visibility_of_element_located((By.ID, "lgnusrid")))
@@ -102,7 +125,7 @@ def login(aid, steps=None):
                     el = d.find_element(By.ID, el_id)
                     el.clear(); el.send_keys(val)
                 step = "pressing Login"
-                d.execute_script("arguments[0].click()", d.find_element(By.CSS_SELECTOR, "button[type='submit']"))
+                _click(d, d.find_element(By.CSS_SELECTOR, "form.formView button[type='submit'], button[type='submit']"))
             say(True, f"{row['broker'].title()} {uid}: user ID, password and TOTP sent on {urlparse(url).netloc}")
             step = "waiting for the broker to send the code back"
             t_end = time.time() + WAIT
@@ -112,18 +135,20 @@ def login(aid, steps=None):
                 if not code and row["broker"] == "shoonya":       # Shoonya may ask to authorize Lens's app first
                     auth = d.find_elements(By.CSS_SELECTOR, "button.lgnBtnClss")
                     if auth and auth[0].is_displayed() and "uthoriz" in (auth[0].text or ""):
-                        d.execute_script("arguments[0].click()", auth[0])
+                        _click(d, auth[0])
                         say(True, "Authorized Lens's app")
                         time.sleep(1.5)
                 if not code:
-                    err = d.find_elements(By.CSS_SELECTOR, ".errTxt, .v-messages__message, .toast, .error--text")
+                    err = d.find_elements(By.CSS_SELECTOR, ".errTxt, .toast-text, .toastContent, .toastcontent, .v-snack__content, .v-messages__message, "
+                                                           ".error--text, .v-alert, [role=alert]")
                     msg = " · ".join(e.text.strip() for e in err if e.is_displayed() and e.text.strip())[:200]
-                    if msg:
+                    if msg and any(w_ in msg.lower() for w_ in ("invalid", "incorrect", "wrong", "failed", "error", "blocked", "locked", "expired", "not ")):
                         say(False, f"The broker's page says: {msg}")
                         raise BrokerError(msg)
                     time.sleep(0.5)
             if not code:
-                raise BrokerError("no code came back from the broker's page")
+                raise BrokerError(f"no code came back — the page is at {urlparse(d.current_url).netloc}{urlparse(d.current_url).path} and shows: "
+                                  f"{_page_says(d) or '(nothing)'}")
             step = "finishing the sign-in"
             who = n.exchange(code)
             acc_mod.keep_session(c, aid, n, who)
