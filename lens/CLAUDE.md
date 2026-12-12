@@ -2738,3 +2738,13 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   account and credentials); Flattrade's button is ONLY the Log In one (`button.shine-button` / text "Log In" — the old fallback
   `form.v-form button[type=button]` could match the password eye or "Get OTP" first); before the press the fields' lengths (never values)
   and `form.checkValidity()`; after a failure the page's own calls since the press (`_calls`, Chrome's performance log: host/path → status).
+- **Auto login schedule + retry rule** (owner 2026-12-12: "sometimes it works, sometimes not … 08:01, if not 08:30, 09:02, 09:14, last 09:20 —
+  only when the problem is the connection or Lens; a new page design or a password reset → Telegram once, no more tries; for every broker,
+  now and later"): `LENS_AUTOLOGIN_AT` = "08:01,08:30,09:02,09:14,09:20" (`SLOTS`; "off" on the laptop). `login()` → (ok, steps, kind): `Stop`
+  (the broker's message with a STOP_WORDS word — invalid / incorrect / wrong / locked / blocked / expired / reset …, a field or button gone =
+  the page's design changed, no password saved) → "stop": Telegram once ("needs you … no more automatic tries today"), the account skipped for
+  the day; anything else (the page not loading, a timeout, the browser, the page moving on while read, no code) → "retry": Telegram "… tries
+  again at HH:MM", the next slot; a service started late runs the latest passed slot once. The page moving on while Lens reads it
+  (StaleElementReference — the first real Flattrade failure) is no longer a failure: the waiting loop ignores WebDriver errors and keeps
+  watching the address bar. More time on the pages (2 s for Vuetify / 1.5 s Shoonya, 0.4 s per field, 0.8 s before the press).
+  `autologin_unit.py` (7: both sign-ins, stop on a refusal / no password, retry on an unreachable page, the schedule on a made-up clock).

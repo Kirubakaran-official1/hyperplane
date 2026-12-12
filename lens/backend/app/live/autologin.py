@@ -26,7 +26,19 @@ from . import notify
 from .brokers.base import BrokerError
 from .brokers.noren import totp
 
-AT = os.environ.get("LENS_AUTOLOGIN_AT", "08:30")
+# the morning tries (owner 2026-12-12: "08:01, if not 08:30, 09:02, 09:14, last 09:20 — only when the problem is the connection or Lens;
+# a new page design, a password reset or a refusal → Telegram once, no more tries"); "off" = none (the laptop)
+AT = os.environ.get("LENS_AUTOLOGIN_AT", "08:01,08:30,09:02,09:14,09:20")
+SLOTS = [] if AT.strip().lower() in ("off", "no", "0", "") else [tuple(int(x) for x in t.strip().split(":")) for t in AT.split(",") if t.strip()]
+
+
+class Stop(BrokerError):
+    """a failure trying again will not fix — the broker refused the credentials, the account is locked / needs a new password, or its page's
+    design changed (a field or button Lens looks for is gone): Telegram once, no more tries today"""
+
+
+STOP_WORDS = ("invalid", "incorrect", "wrong", "locked", "blocked", "expired", "reset", "not allowed", "disabled", "suspended", "deactivated",
+              "change your password", "change password", "not registered", "does not exist")
 SHOTS = os.path.join(os.environ.get("LIVE_DIR", "/data/live"), "login")
 LOCK = threading.Lock()
 WAIT = 40
@@ -116,25 +128,24 @@ def _code(url):
 
 
 def login(aid, steps=None):
-    """one account's sign-in through its broker's page → (ok, steps). Never raises."""
+    """one account's sign-in through its broker's page → (ok, steps, kind): kind "ok" · "retry" (the connection, a page too slow, the browser —
+    trying again may work) · "stop" (the broker refused, the account needs you, or the page's design changed). Never raises."""
     steps = [] if steps is None else steps
     say = lambda ok, text: steps.append({"ok": ok, "text": text})
     if not LOCK.acquire(timeout=180):
         say(False, "Another sign-in is running — try again in a minute")
-        return False, steps
+        return False, steps, "retry"
     d = None
     step = "reading the account"
     try:
         with pool.connection() as c:
             row = c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone()
             if not row or row["broker"] not in ("shoonya", "flattrade"):
-                say(False, "Not a Shoonya / Flattrade account")
-                return False, steps
+                raise Stop("Not a Shoonya / Flattrade account")
             n = acc_mod.broker_of(row)
             sec = n.sec
             if not sec.get("password") or not sec.get("totp_secret"):
-                say(False, "Save the password and the TOTP key in Brokers → Edit first (they are needed to sign in by itself)")
-                return False, steps
+                raise Stop("Save the password and the TOTP key in Brokers → Edit first (they are needed to sign in by itself)")
             from selenium.webdriver.common.by import By
             from selenium.webdriver.support import expected_conditions as EC
             from selenium.webdriver.support.ui import WebDriverWait
@@ -148,12 +159,15 @@ def login(aid, steps=None):
             if row["broker"] == "flattrade":
                 step = "the Flattrade sign-in form"
                 w.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "form.v-form, input[placeholder='User ID']")))
-                time.sleep(1.5)                                   # (the owner's script: Vuetify draws its inputs a moment later)
+                time.sleep(2.0)                                   # (the owner's script: Vuetify draws its inputs a moment later)
                 for ph, val in (("User ID", uid), ("Password", sec["password"]), ("OTP / TOTP", totp(sec["totp_secret"]))):
                     step = f"filling {ph}"
-                    el = w.until(EC.presence_of_element_located((By.CSS_SELECTOR, f"input[placeholder='{ph}']")))
-                    d.execute_script("arguments[0].scrollIntoView(true)", el); time.sleep(0.3)
-                    el.clear(); el.send_keys(val)
+                    found = d.find_elements(By.CSS_SELECTOR, f"input[placeholder='{ph}']")
+                    if not found:
+                        raise Stop(f"the field \"{ph}\" is not on Flattrade's page any more — its design changed")
+                    el = found[0]
+                    d.execute_script("arguments[0].scrollIntoView(true)", el); time.sleep(0.4)
+                    el.clear(); el.send_keys(val); time.sleep(0.4)
                 say(True, "Filled: " + _filled(d, [("user ID", By.CSS_SELECTOR, "input[placeholder='User ID']"),
                                                    ("password", By.CSS_SELECTOR, "input[placeholder='Password']"),
                                                    ("TOTP", By.CSS_SELECTOR, "input[placeholder='OTP / TOTP']")]))
@@ -166,43 +180,56 @@ def login(aid, steps=None):
                         btn = found[0]
                         break
                 if btn is None:
-                    raise BrokerError("the Log In button was not found")
+                    raise Stop("the Log In button is not on Flattrade's page any more — its design changed")
+                time.sleep(0.8)
                 _calls(d)                                         # (what came before the press is not reported)
                 _click(d, btn)
             else:
                 step = "the Shoonya sign-in form"
                 w.until(EC.visibility_of_element_located((By.ID, "lgnusrid")))
+                time.sleep(1.5)
                 for el_id, val in (("lgnusrid", uid), ("lgnpwd", sec["password"]), ("lgnotp", totp(sec["totp_secret"]))):
                     step = f"filling {el_id}"
-                    el = d.find_element(By.ID, el_id)
-                    el.clear(); el.send_keys(val)
+                    found = d.find_elements(By.ID, el_id)
+                    if not found:
+                        raise Stop(f"the field #{el_id} is not on Shoonya's page any more — its design changed")
+                    el = found[0]
+                    el.clear(); el.send_keys(val); time.sleep(0.4)
                 say(True, "Filled: " + _filled(d, [("user ID", By.ID, "lgnusrid"), ("password", By.ID, "lgnpwd"), ("TOTP", By.ID, "lgnotp")]))
                 step = "pressing Login"
                 _calls(d)
                 btn = next((b for sel_ in ("form.formView button[type='submit']", "button.lgnBtnClss[type='submit']", "button[type='submit']")
                             for b in d.find_elements(By.CSS_SELECTOR, sel_) if b.is_displayed()), None)
                 if btn is None:
-                    raise BrokerError("the LOGIN button was not found")
+                    raise Stop("the LOGIN button is not on Shoonya's page any more — its design changed")
+                time.sleep(0.8)
                 _click(d, btn)
             say(True, f"{row['broker'].title()} {uid}: user ID, password and TOTP sent on {urlparse(url).netloc}")
             step = "waiting for the broker to send the code back"
             t_end = time.time() + WAIT
             code = None
+            from selenium.common.exceptions import WebDriverException
+            authorized = False
             while time.time() < t_end and not code:
-                code = _code(d.current_url)
-                if not code and row["broker"] == "shoonya":       # Shoonya may ask to authorize Lens's app first
-                    auth = d.find_elements(By.CSS_SELECTOR, "button.lgnBtnClss")
-                    if auth and auth[0].is_displayed() and "uthoriz" in (auth[0].text or ""):
-                        _click(d, auth[0])
-                        say(True, "Authorized Lens's app")
-                        time.sleep(1.5)
+                try:                                              # 12 Dec: the page moving on (to the code) while Lens reads it is not a failure
+                    code = _code(d.current_url)
+                    if not code and row["broker"] == "shoonya" and not authorized:      # Shoonya may ask to authorize Lens's app first
+                        auth = d.find_elements(By.CSS_SELECTOR, "button.lgnBtnClss")
+                        if auth and auth[0].is_displayed() and "uthoriz" in (auth[0].text or ""):
+                            _click(d, auth[0])
+                            authorized = True
+                            say(True, "Authorized Lens's app")
+                            time.sleep(1.5)
+                    if not code:
+                        err = d.find_elements(By.CSS_SELECTOR, ".errTxt, .toast-text, .toastContent, .toastcontent, .v-snack__content, "
+                                                               ".v-messages__message, .error--text, .v-alert, [role=alert]")
+                        msg = " · ".join(e.text.strip() for e in err if e.is_displayed() and e.text.strip())[:200]
+                        if msg and any(w_ in msg.lower() for w_ in STOP_WORDS):
+                            say(False, f"The broker's page says: {msg}")
+                            raise Stop(msg)
+                except WebDriverException:
+                    pass
                 if not code:
-                    err = d.find_elements(By.CSS_SELECTOR, ".errTxt, .toast-text, .toastContent, .toastcontent, .v-snack__content, .v-messages__message, "
-                                                           ".error--text, .v-alert, [role=alert]")
-                    msg = " · ".join(e.text.strip() for e in err if e.is_displayed() and e.text.strip())[:200]
-                    if msg and any(w_ in msg.lower() for w_ in ("invalid", "incorrect", "wrong", "failed", "error", "blocked", "locked", "expired", "not ")):
-                        say(False, f"The broker's page says: {msg}")
-                        raise BrokerError(msg)
                     time.sleep(0.5)
             if not code:
                 calls = _calls(d)
@@ -216,7 +243,7 @@ def login(aid, steps=None):
                       (aid, '{"ok": true, "how": "auto"}'))
             c.commit()
             say(True, f"Signed in for today{(' as ' + who.get('name')) if who and who.get('name') else ''}")
-            return True, steps
+            return True, steps, "ok"
     except Exception as e:                                       # noqa: BLE001 — the reason, in words, and a picture of the page
         shot = None
         try:
@@ -226,7 +253,9 @@ def login(aid, steps=None):
                 d.save_screenshot(shot)
         except Exception:                                        # noqa: BLE001
             shot = None
-        say(False, f"Stopped at {step}: {type(e).__name__}: {str(e)[:200]}" + (f" (a picture of the page: {shot})" if shot else ""))
+        kind = "stop" if isinstance(e, Stop) else "retry"
+        say(False, (f"Needs you — {e}" if isinstance(e, Stop) else f"Stopped at {step}: {type(e).__name__}: {str(e)[:200]}")
+            + (f" (a picture of the page: {shot})" if shot else ""))
         steps.append({"ok": False, "text": "", "shot": shot}) if shot else None
         try:
             with pool.connection() as c2:
@@ -234,7 +263,7 @@ def login(aid, steps=None):
                            (f'{{"note": "Automatic sign-in failed at {step}"}}', aid))
         except Exception:                                        # noqa: BLE001
             pass
-        return False, steps
+        return False, steps, kind
     finally:
         if d is not None:
             try:
@@ -244,52 +273,62 @@ def login(aid, steps=None):
         LOCK.release()
 
 
-def run_one(aid, tries=1, gap=20):
-    """sign one account in (tries, `gap` × try seconds apart — all three well before 09:00) and tell Telegram (a failure with the page's picture)"""
+def run_one(aid, next_at=None):
+    """one try for one account, told on Telegram (a failure with the page's picture) → (ok, steps, kind)"""
     with pool.connection() as c:
         row = c.execute("SELECT broker, client_id FROM live_accounts WHERE id = %s", (aid,)).fetchone()
     name = f"{row['broker'].title()} {row['client_id']}" if row else f"account {aid}"
-    steps = []
-    for k in range(tries):
-        ok, got = login(aid)
-        steps = got
-        if ok:
-            notify.send(f"✓ {name} signed in by itself at {datetime.now(fy.IST):%H:%M}", key=f"autologin-{aid}-{time.time()}", every=0)
-            return True, steps
-        if k + 1 < tries:
-            time.sleep(gap * (k + 1))
+    ok, steps, kind = login(aid)
+    if ok:
+        notify.send(f"✓ {name} signed in by itself at {datetime.now(fy.IST):%H:%M}", key=f"autologin-{aid}-{time.time()}", every=0)
+        return True, steps, kind
     shot = next((x.get("shot") for x in reversed(steps) if x.get("shot")), None)
     why = next((x["text"] for x in reversed(steps) if x.get("text") and not x["ok"]), "unknown")
     steps = [x for x in steps if x.get("text")]
-    text = f"✗ {name} could not sign in by itself after {tries} tr{'y' if tries == 1 else 'ies'} — {why}. Lens → Brokers → Connect."
+    if kind == "stop":
+        text = f"✗ {name} needs you — {why}. No more automatic tries today: Lens → Brokers → Connect (and update the saved password / TOTP if they changed)."
+    elif next_at:
+        text = f"… {name} could not sign in yet ({why}) — Lens tries again at {next_at}."
+    else:
+        text = f"✗ {name} could not sign in by itself — {why}. Lens → Brokers → Connect."
     if not notify.send_photo(shot, text):
         notify.send(text, key=f"autologin-{aid}-{time.time()}", every=0)
-    return False, steps
+    return False, steps, kind
 
 
 def due_accounts(c):
+    """every broker with an automatic sign-in saved (password + TOTP key) and not signed in today — Shoonya and Flattrade now, the same for
+    any broker added later with its page's steps in login()"""
     rows = c.execute("SELECT * FROM live_accounts WHERE broker IN ('shoonya', 'flattrade')").fetchall()
     return [r["id"] for r in rows if "password" in (r["sealed"] or {}) and "totp_secret" in (r["sealed"] or {}) and not acc_mod.signed_today(r)]
 
 
 def scheduler(stop):
-    done = None
-    if AT.lower() in ("off", "no", "0", ""):                     # (the laptop: no morning sign-ins — Shoonya / Flattrade live on the server)
+    """the morning tries at SLOTS (08:01 · 08:30 · 09:02 · 09:14 · 09:20 IST, weekdays): at each one every account not signed in today and not
+    stopped today gets one try; a "stop" failure ends that account's tries for the day; a service started late runs the latest passed slot once"""
+    if not SLOTS:
         print("lens-login: the morning sign-in is off (LENS_AUTOLOGIN_AT=off) — the Auto login button still works", flush=True)
         return
+    day, done, stopped = None, set(), {}
     while not stop.is_set():
         now = datetime.now(fy.IST)
-        hh, mm = (int(x) for x in AT.split(":"))
-        if now.weekday() < 5 and now.hour * 60 + now.minute >= hh * 60 + mm and done != now.date():
-            done = now.date()
+        if now.date() != day:
+            day, done, stopped = now.date(), set(), {}
+        m = now.hour * 60 + now.minute
+        passed = [k for k, (h, mm) in enumerate(SLOTS) if h * 60 + mm <= m and k not in done]
+        if now.weekday() < 5 and passed:
+            done |= set(passed)
+            later = [f"{h:02d}:{mm:02d}" for k, (h, mm) in enumerate(SLOTS) if h * 60 + mm > m]
             try:
                 with pool.connection() as c:
-                    ids = due_accounts(c)
+                    ids = [a for a in due_accounts(c) if a not in stopped]
                 for aid in ids:
-                    run_one(aid, tries=3)
+                    ok, steps, kind = run_one(aid, next_at=later[0] if later else None)
+                    if kind == "stop":
+                        stopped[aid] = steps[-1]["text"] if steps else "stopped"
             except Exception:                                    # noqa: BLE001
                 traceback.print_exc()
-        stop.wait(30)
+        stop.wait(20)
 
 
 def main():
@@ -303,13 +342,14 @@ def main():
 
     @api.post("/login/{aid}")
     def login_now(aid: int):
-        ok, steps = run_one(aid, tries=1)
-        return {"ok": ok, "steps": steps}
+        ok, steps, kind = run_one(aid)
+        return {"ok": ok, "steps": steps, "kind": kind}
 
     pool.open(wait=True, timeout=60)
     stop = threading.Event()
     threading.Thread(target=scheduler, args=(stop,), daemon=True).start()
-    print(f"lens-login ready — the brokers sign in by themselves at {AT} IST on weekdays" if AT.lower() not in ("off", "no", "0", "") else "lens-login ready", flush=True)
+    print("lens-login ready — the brokers sign in by themselves on weekdays at " + ", ".join(f"{h:02d}:{m:02d}" for h, m in SLOTS) + " IST"
+          if SLOTS else "lens-login ready", flush=True)
     uvicorn.run(api, host="0.0.0.0", port=8020, log_level="warning")
 
 
