@@ -36,8 +36,14 @@ def browser():
     from selenium import webdriver
     from selenium.webdriver.chrome.service import Service
     o = webdriver.ChromeOptions()
-    for a in ("--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--window-size=1400,1000", "--log-level=3"):
+    # the owner's working Quantman script's browser (12 Dec: the brokers' pages stayed on the form with a plain headless Chrome): a normal Chrome
+    # identity (not "HeadlessChrome") — the owner's own account, signed in with the owner's own credentials
+    for a in ("--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--window-size=1920,1080", "--log-level=3",
+              "--disable-blink-features=AutomationControlled",
+              "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"):
         o.add_argument(a)
+    o.add_experimental_option("excludeSwitches", ["enable-automation", "enable-logging"])
+    o.set_capability("goog:loggingPrefs", {"performance": "ALL"})          # the page's calls after Log In (for the message on a failure)
     o.binary_location = os.environ.get("CHROME_BIN", "/usr/bin/chromium")
     d = webdriver.Chrome(service=Service(os.environ.get("CHROMEDRIVER", "/usr/bin/chromedriver")), options=o)
     d.set_page_load_timeout(40)
@@ -65,6 +71,40 @@ def _page_says(d):
         return " ".join((d.execute_script("return document.body ? document.body.innerText : ''") or "").split())[:240]
     except Exception:                                            # noqa: BLE001
         return ""
+
+
+def _calls(d):
+    """the page's own calls to its broker since the last read (URL path + HTTP status) — no bodies, no secrets"""
+    import json
+    out = []
+    try:
+        for e in d.get_log("performance"):
+            m = json.loads(e["message"])["message"]
+            if m.get("method") == "Network.responseReceived":
+                r = m["params"]["response"]
+                u = urlparse(r.get("url", ""))
+                if m["params"].get("type") in ("XHR", "Fetch", "Document") and u.scheme.startswith("http"):
+                    out.append(f"{u.netloc}{u.path} → {r.get('status')}")
+    except Exception:                                            # noqa: BLE001
+        pass
+    return out
+
+
+def _filled(d, sels):
+    """each field's length now (never its value) and whether the form says it is complete"""
+    from selenium.webdriver.common.by import By
+    parts = []
+    for name, by, sel in sels:
+        try:
+            v = d.find_element(by, sel).get_attribute("value") or ""
+            parts.append(f"{name} {len(v)} characters")
+        except Exception:                                        # noqa: BLE001
+            parts.append(f"{name} not found")
+    try:
+        ok = d.execute_script("var f = document.querySelector('form'); return f ? f.checkValidity() : null")
+    except Exception:                                            # noqa: BLE001
+        ok = None
+    return ", ".join(parts) + ("" if ok is None else f"; the form says it is {'complete' if ok else 'NOT complete'}")
 
 
 def _code(url):
@@ -114,8 +154,20 @@ def login(aid, steps=None):
                     el = w.until(EC.presence_of_element_located((By.CSS_SELECTOR, f"input[placeholder='{ph}']")))
                     d.execute_script("arguments[0].scrollIntoView(true)", el); time.sleep(0.3)
                     el.clear(); el.send_keys(val)
+                say(True, "Filled: " + _filled(d, [("user ID", By.CSS_SELECTOR, "input[placeholder='User ID']"),
+                                                   ("password", By.CSS_SELECTOR, "input[placeholder='Password']"),
+                                                   ("TOTP", By.CSS_SELECTOR, "input[placeholder='OTP / TOTP']")]))
                 step = "pressing Log In"
-                btn = w.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button.shine-button, form.v-form button[type='button']")))
+                btn = None
+                for by_, sel_ in ((By.CSS_SELECTOR, "button.shine-button"), (By.XPATH, "//button[normalize-space(.)='Log In']"),
+                                  (By.XPATH, "//button[.//span[normalize-space(text())='Log In']]")):
+                    found = [b for b in d.find_elements(by_, sel_) if b.is_displayed()]
+                    if found:
+                        btn = found[0]
+                        break
+                if btn is None:
+                    raise BrokerError("the Log In button was not found")
+                _calls(d)                                         # (what came before the press is not reported)
                 _click(d, btn)
             else:
                 step = "the Shoonya sign-in form"
@@ -124,8 +176,14 @@ def login(aid, steps=None):
                     step = f"filling {el_id}"
                     el = d.find_element(By.ID, el_id)
                     el.clear(); el.send_keys(val)
+                say(True, "Filled: " + _filled(d, [("user ID", By.ID, "lgnusrid"), ("password", By.ID, "lgnpwd"), ("TOTP", By.ID, "lgnotp")]))
                 step = "pressing Login"
-                _click(d, d.find_element(By.CSS_SELECTOR, "form.formView button[type='submit'], button[type='submit']"))
+                _calls(d)
+                btn = next((b for sel_ in ("form.formView button[type='submit']", "button.lgnBtnClss[type='submit']", "button[type='submit']")
+                            for b in d.find_elements(By.CSS_SELECTOR, sel_) if b.is_displayed()), None)
+                if btn is None:
+                    raise BrokerError("the LOGIN button was not found")
+                _click(d, btn)
             say(True, f"{row['broker'].title()} {uid}: user ID, password and TOTP sent on {urlparse(url).netloc}")
             step = "waiting for the broker to send the code back"
             t_end = time.time() + WAIT
@@ -147,7 +205,9 @@ def login(aid, steps=None):
                         raise BrokerError(msg)
                     time.sleep(0.5)
             if not code:
-                raise BrokerError(f"no code came back — the page is at {urlparse(d.current_url).netloc}{urlparse(d.current_url).path} and shows: "
+                calls = _calls(d)
+                raise BrokerError(f"no code came back — the page is at {urlparse(d.current_url).netloc}{urlparse(d.current_url).path}; after the "
+                                  f"press it called: {'; '.join(calls[-6:]) if calls else 'nothing (the press did not send the form)'}; it shows: "
                                   f"{_page_says(d) or '(nothing)'}")
             step = "finishing the sign-in"
             who = n.exchange(code)

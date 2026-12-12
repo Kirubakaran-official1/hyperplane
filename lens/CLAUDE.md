@@ -2733,3 +2733,8 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   cannot order until it signs in again (resting stops stay at the broker). Log out is shown only while signed in. `bk_buttons_ui.py`.
 - Auto login failures now end with what the page shows (`_page_says`: the broker's message — toasts / error lines — else its visible text,
   and its address); buttons are pressed with a real click first (`_click`), the scripted one as the fallback.
+- Auto login, first real tries (12 Dec): both pages stayed on their form with no message. Now: the browser is the owner's working Quantman
+  script's (a normal Chrome identity instead of "HeadlessChrome", AutomationControlled off, the automation switch hidden — the owner's own
+  account and credentials); Flattrade's button is ONLY the Log In one (`button.shine-button` / text "Log In" — the old fallback
+  `form.v-form button[type=button]` could match the password eye or "Get OTP" first); before the press the fields' lengths (never values)
+  and `form.checkValidity()`; after a failure the page's own calls since the press (`_calls`, Chrome's performance log: host/path → status).
