@@ -122,14 +122,17 @@ _Last updated: 2026-12-14_
 - Storage format 2 (yearly packed files, bit-exact), incremental evening builds, disk alerts, housekeeping.
 
 ## Running now
-- Nothing on the server: **lens-live, lens-api and lens-login are STOPPED there since 14 Dec 13:38 IST** (the runaway exit). They come back
-  only with the fixed code (deploy steps in Pending 0). On the laptop `lens-lens-live-1` is stopped too (`docker start lens-lens-live-1`).
+- **Server (deployed 14 Dec 20:30 IST, commit 4c0a702):** every Lens container up incl. lens-live and lens-login (core v22, Rust loaded in
+  engine and live); no deployment running. Q593 "LIVE CHECK - Crude oil, 1 trade a day" added to the owner's account (folder LIVE CHECK,
+  backtest run 1316: 8 trades 2 – 11 Dec, = the laptop's). The Flattrade account is NOT on the server (removed during the incident).
+- **Laptop:** O1195 (Q639) re-run on Rust (~1.2 lakh settings a minute; it had fallen back to Python at ~800 a minute). lens-live stopped.
 
 ## Pending
-0. **Deploy the runaway-exit fix (owner).** Until then the server's lens-live / lens-api / lens-login stay stopped. Steps: push from the PC →
-   on the server `cd ~/hyperplane && git pull && bash deploy/deploy.sh`, then `bash lens/deploy/deploy.sh --live` (type LIVE) → re-add the
-   Flattrade account → check Flattrade's positions / order book are clean → test Stop all orders / Resume on the Brokers page. Keep the
-   "LIVE CHECK - sell legs" quant in Paper only. The owner should confirm at Flattrade that no order came after 13:38 IST.
+0. **Owner, to test the crude oil quant (server):** Brokers → add Flattrade again and sign in → Brokers → Flattrade → **Close everything…**
+   (it only reads first: check 0 positions / 0 orders) → Lens → LIVE CHECK → Q593 → Deploy, Paper first if wanted, then **Live on
+   Flattrade, 1×** (MCX is open to 23:55; the NSE F&O kill switch at Flattrade does not block MCX). The first real MCX order through Lens.
+   Watch: entry → the stop rests at Flattrade, the target is watched by Lens, out after 6 minutes; try Square off on the leg, Stop all orders /
+   Resume on the Brokers page. Stop the deployment after the trip. Also confirm at Flattrade that no order came after 13:38 IST.
 1. **Flattrade Live test PASSED 14 Dec 11:39** (server, after the quiet-contract deploy): 45 ✓ · 0 ✗ · 3 notes (no Algo ID — not
    needed; stop-limit skipped — ₹875 free; trips −₹9.75). 3 real NIFTY CE buy trips: fill, broker position, stop resting, target watched by
    Lens, trail modified at the broker, exit, cleanup. Proves the wire for a 1-lot option BUY only. Not yet proven live: sell legs (margin),
