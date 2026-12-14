@@ -13,6 +13,9 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 23:31 **Shoonya :59 crude check** (Q594 OTM 5: no live price for 7450 CE → no trade, silently — to look at; Q595 OTM 2,
+  SL 3 %, exit 8 min, deployment 72): order sent 23:30:59.035, Shoonya refused "Margin Shortfall ₹767, available ₹0" (the ₹500 not in
+  the commodity segment / not enough) → 3 refusals → no trade, alert, nothing left open ✓. Broker-SL fill on Shoonya still untested.
 - 2026-12-14 (night) **Entry orders at :59 / :00 / :01** — per deployment (Deploy → Entry timing; run page tile). Only entries (trade legs,
   adjustment new legs, time-of-day entries too); exits always at :00 / ticks. :59 = the running candle for that minute only, decisions
   pinned so later :00 runs never lose / move them; :00 = the backtest, sent at :00.05; :01 a second later. Tests: entry59_unit, entry59_replay
