@@ -58,7 +58,7 @@ export function Logo({ size = 32 }) {
 }
 
 // a small "i" that opens a short explanation (owner 2026-11-21: "Kelly and other explanations behind an i button, not inside the card")
-export function Info({ children, label = "What does this mean?" }) {
+export function Info({ children, label = "What does this mean?", wide = false }) {
   const ref = useRef(null), [pos, setPos] = useState(null);
   useEffect(() => {
     if (!pos) return;
@@ -70,8 +70,11 @@ export function Info({ children, label = "What does this mean?" }) {
   }, [pos]);
   const open = () => {
     if (pos) { setPos(null); return; }
-    const r = ref.current.getBoundingClientRect(), w = Math.min(300, window.innerWidth - 16);
-    setPos({ left: Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8)), top: r.bottom + 8, width: w });
+    const r = ref.current.getBoundingClientRect(), w = Math.min(wide ? 480 : 300, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8)), below = window.innerHeight - r.bottom - 16, above = r.top - 16;
+    // never past the screen's edge: below the (i) when it fits, else on the side with more room, scrolling inside if still too long
+    setPos(below >= 240 || below >= above ? { left, top: r.bottom + 8, width: w, maxHeight: below, overflowY: "auto" }
+      : { left, bottom: window.innerHeight - r.top + 8, width: w, maxHeight: above, overflowY: "auto" });
   };
   return (
     <span className="info" ref={ref}>

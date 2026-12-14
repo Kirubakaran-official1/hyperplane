@@ -64,11 +64,12 @@ export function DeployDialog({ quant, name, positional, onClose }) {
           <label className="fld inl">Lot multiplier<Info label="About the lot multiplier">Every leg's lots × this number. 1 = the quant's own lots.</Info>
             <input id="dp-lot" type="number" min={1} max={100} value={lot} onChange={e => setLot(Math.max(1, Math.min(100, +e.target.value || 1)))}/></label></div>
         <div className="dp-sec"><h4>Entry timing</h4>
-          <label className="fld inl"><span className="dp-lab">Place entry orders<Info label="About entry timing">When the orders that open a position are sent: the trade's legs and the new legs of an adjustment. A time-of-day entry follows it too.
-            <br/><b>1 second before</b> (hh:mm:59): decided on the candle that is still forming, so the order reaches the broker before the minute ends. All earlier candles are the finished ones. The trades can sometimes differ from the backtest, because the last second of the candle is not known yet.
-            <br/><b>At the close</b> (hh:mm:00): decided the moment the candle closes, exactly as the backtest.
-            <br/><b>1 second after</b> (hh:mm:01): the same decision as at the close, sent a second later.
-            <br/>Exits, stop loss, target, trailing and adjustment exits always act on the finished candle or on the live price.</Info></span>
+          <label className="fld inl"><span className="dp-lab">Place entry orders<Info label="About entry timing" wide>When the orders that open a position are sent: the trade's legs, an adjustment's new legs and time-of-day entries.
+            <table className="info-t" id="dp-entryat-info"><thead><tr><th>Choice</th><th>Decided on</th><th>Order sent</th><th>Same as the backtest?</th></tr></thead>
+              <tbody><tr><td>1 s before (:59)</td><td>The candle still forming; every earlier candle finished</td><td>hh:mm:59, before the candle closes</td><td>Mostly. Can differ when the last second changes the signal</td></tr>
+                <tr><td>At the close (:00)</td><td>The finished candle</td><td>hh:mm:00, the moment it closes</td><td>Yes, exactly</td></tr>
+                <tr><td>1 s after (:01)</td><td>The finished candle</td><td>hh:mm:01</td><td>Yes, sent a second later</td></tr></tbody></table>
+            Exits, stop loss, target, trailing stop and adjustment exits always act on the finished candle or on the live price.</Info></span>
             {seg("entry_at", [["59", "1 s before (:59)"], ["00", "At the close (:00)"], ["01", "1 s after (:01)"]], "dp-entryat")}</label></div>
         <details className="dp-sec dp-adv" id="dp-adv"><summary><h4>Order settings</h4><small>used for real orders · Paper keeps them for later</small></summary>
           <div className="dp-grid">

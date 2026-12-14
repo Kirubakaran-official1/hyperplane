@@ -137,6 +137,7 @@ export const APP_CSS = `
 @media (max-width:1100px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .info{display:inline-flex;flex:none}
 .info-b{width:18px;height:18px;padding:0;border-radius:50%;border:1px solid var(--b2);background:var(--s1);color:var(--t2);font:italic 700 11px/1 Georgia,serif;cursor:pointer;display:grid;place-items:center}
+.info-t{width:100%;border-collapse:collapse;margin:6px 0;font-size:12px;line-height:1.35}.info-t th,.info-t td{text-align:left;vertical-align:top;padding:5px 6px;border-bottom:1px solid var(--b1)}.info-t th{font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--t2);font-weight:700}.info-t td:first-child{font-weight:600;white-space:nowrap}.info-t tr:last-child td{border-bottom:0}
 .info-b:hover,.info-b[aria-expanded="true"]{border-color:var(--acc);color:var(--acc)}
 .info-pop{position:fixed;z-index:70;display:block;background:var(--s1);border:1px solid var(--b1);border-radius:10px;padding:10px 12px;box-shadow:0 16px 40px -16px rgba(15,27,45,.45);
   font:400 12.5px/1.55 var(--sans);color:var(--t1);text-transform:none;letter-spacing:0;white-space:normal;text-align:left}
