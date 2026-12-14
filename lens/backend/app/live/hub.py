@@ -189,7 +189,7 @@ class Hub:
                 if np.isnan(self.dec[mkt][self.row[i], u, 3]):    # never frozen at its :59: the finished bar
                     self.dec[mkt][self.row[i], u] = bar
 
-    def today(self, insts, t):
+    def today(self, insts, t, peek=False):
         """(len(insts), N, 6) of today up to session minute t — the running minute from the live bar (its close = the last price now, the
         owner's ":59" rule) — with the stored blocks' rules: a missing minute takes the previous close (volume 0, OI carried); an option stays
         NaN until its first trade (so does any instrument before its first bar); minutes after t are NaN"""
@@ -200,7 +200,14 @@ class Hub:
         if DECIDE == "close":                                     # the finished minutes only, up to t (the minute that just closed)
             with self.lock:
                 a = self.day_bars[mkt][rows].copy()
+                cur = self.bars.current(2) if peek else None
             a[:, t + 1:] = np.nan
+            if peek:                                              # owner 2026-12-14, entries at :59: minute t is the RUNNING candle as it is now
+                a[:, t] = np.nan                                  # (its close = the last price); every earlier minute the finished one
+                for k, i in enumerate(insts):
+                    c = cur[i]
+                    if not np.isnan(c[1]) and int(c[0]) % 1440 - OPEN[mkt] == t:
+                        a[k, t] = (c[1], c[2], c[3], c[4], 0.0 if np.isnan(c[5]) else c[5], c[6])
             from ..blocks import ffill
             ffill(a[:, :t + 1], 3, (0, 1, 2), 4, carry=(5,))
             return a

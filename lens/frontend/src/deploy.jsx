@@ -12,7 +12,7 @@ import { DrawdownChart, EquityChart, TradeChart } from "./charts.jsx";
 
 // owner 2026-12-11 ("keep this as the default") — the same defaults as the server's (paper.SETTINGS)
 const DEFAULTS = { product: "NRML", entry_buffer_pct: 1, entry_cancel_s: 120, entry_retries: 3, entry_every_s: 3, exit_buffer_pct: 2, exit_retries: 5,
-  exit_every_s: 3, sll_buffer_pct: 0, sl_at_broker: true, sltp_basis: "traded", margin_seq: true, squareoff_on_fail: true, day_max_loss: null, shadow: false };
+  exit_every_s: 3, sll_buffer_pct: 0, sl_at_broker: true, sltp_basis: "traded", margin_seq: true, squareoff_on_fail: true, day_max_loss: null, shadow: false, entry_at: "00" };
 const STATUS = { running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Error"] };
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
 const tm = s => s ? new Date(s).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
@@ -63,6 +63,13 @@ export function DeployDialog({ quant, name, positional, onClose }) {
             <input id="dp-name" maxLength={80} value={dname} placeholder={name || "The quant's name"} onChange={e => setDname(e.target.value)}/></label>
           <label className="fld inl">Lot multiplier<Info label="About the lot multiplier">Every leg's lots × this number. 1 = the quant's own lots.</Info>
             <input id="dp-lot" type="number" min={1} max={100} value={lot} onChange={e => setLot(Math.max(1, Math.min(100, +e.target.value || 1)))}/></label></div>
+        <div className="dp-sec"><h4>Entry timing</h4>
+          <label className="fld inl"><span className="dp-lab">Place entry orders<Info label="About entry timing">When the orders that open a position are sent: the trade's legs and the new legs of an adjustment. A time-of-day entry follows it too.
+            <br/><b>1 second before</b> (hh:mm:59): decided on the candle that is still forming, so the order reaches the broker before the minute ends. All earlier candles are the finished ones. The trades can sometimes differ from the backtest, because the last second of the candle is not known yet.
+            <br/><b>At the close</b> (hh:mm:00): decided the moment the candle closes, exactly as the backtest.
+            <br/><b>1 second after</b> (hh:mm:01): the same decision as at the close, sent a second later.
+            <br/>Exits, stop loss, target, trailing and adjustment exits always act on the finished candle or on the live price.</Info></span>
+            {seg("entry_at", [["59", "1 s before (:59)"], ["00", "At the close (:00)"], ["01", "1 s after (:01)"]], "dp-entryat")}</label></div>
         <details className="dp-sec dp-adv" id="dp-adv"><summary><h4>Order settings</h4><small>used for real orders · Paper keeps them for later</small></summary>
           <div className="dp-grid">
             <label className="fld"><span className="dp-lab">Product<Info label="About the product">MIS = intraday (squared off by the broker before the close). NRML = can be held overnight; a positional quant needs NRML.</Info></span>
@@ -292,6 +299,8 @@ function RunPage({ id }) {
           <small>{d.today ? `booked ${inr(d.realized)} · open ${inr(d.mtm)}` : "no step today yet"}</small></div>
         <div className="tile"><span>Trades today</span><b>{d.today ? d.count : 0}</b><small>{open.length ? `${open.length} open now` : "none open"}</small></div>
         <div className="tile"><span>Lots</span><b>{d.lot_mult}×</b><small>the quant's lots × {d.lot_mult}</small></div>
+        <div className="tile" id="dp-entryat-tile"><span>Entry orders</span><b>{({ "59": "hh:mm:59", "01": "hh:mm:01" })[(d.settings || {}).entry_at] || "hh:mm:00"}</b>
+          <small>{({ "59": "1 second before the candle closes", "01": "1 second after the close" })[(d.settings || {}).entry_at] || "the moment the candle closes"}</small></div>
         <div className="tile"><span>Last step</span><b className="dt">{d.today && d.time ? d.time : "—"}</b><small>{d.at ? `at ${tm(d.at)}` : "waiting for the session"}{d.stored_to ? ` · history to ${d.stored_to}` : ""}</small></div>
       </div>
       <div className="card c-pad" id="dp-open"><div className="c-h"><h3>Open positions</h3>{legsOpen.length > 0 && <span className="chip">{legsOpen.length}</span>}

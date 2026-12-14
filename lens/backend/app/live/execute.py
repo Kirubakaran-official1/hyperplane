@@ -287,7 +287,11 @@ class Exec:
         try:
             n, avg = await self.desk.exit(r["key"], self.s, why)
             L = self.desk.legs.get(r["key"])
-            if L is not None and L.qty > 0:
+            if L is not None and L.qty > 0 and getattr(L, "waits", None):
+                # the account is on hold / signed out: nothing was touched (the stop rests) — the exit is done again on Resume
+                self.desk.waiting[r["key"]] = lambda: self.exit_leg(tno, k, why)
+                self.event("exit_waits", {"tno": tno, "k": k, "key": r["key"], "why": why, "left": L.qty})
+            elif L is not None and L.qty > 0:
                 # 2026-12-14: Lens stopped trying (closed by hand, refused, a safety limit …) — never tried again by a later step or tick
                 r["state"], r["exit"] = "stuck", avg
                 self.event("exit_stopped", {"tno": tno, "k": k, "key": r["key"], "why": L.stuck, "left": L.qty})
@@ -324,6 +328,9 @@ class Exec:
             self.log("squared", {"tno": tno, "k": k, "avg": px, "by": "you"})
             return True, f"Closed at the broker{f' at ₹{float(px):,.2f}' if px else ''}", rows
         left = DL.qty if DL is not None else None
+        if DL is not None and getattr(DL, "waits", None) and left:
+            return False, (f"Not closed yet — Lens is not sending orders for this account now ({self.desk.blocked or 'on hold'}). Its stop "
+                           "loss stays at the broker; the square off goes out when orders are resumed"), []
         why = (DL.stuck if DL is not None else None) or "the exit did not complete"
         return False, f"Not closed — {why}" + (f" ({left} still held — close it at the broker)" if left else ""), []
 

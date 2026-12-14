@@ -936,3 +936,36 @@ async def e70(t):
     await t.until(lambda: bool(t.alerts("other way")), 8)
     t.ok(bool(t.alerts("other way")) and not t.placed(":fix"), f"said, nothing sent ({len(t.placed(':fix'))} fix orders)")
     t.end = None
+
+
+async def _exit_on_hold(t, hold, release):
+    """an exit decided while the account cannot send: nothing touched (the stop keeps resting), then the exit goes out once sending again"""
+    await t.filled_and_protected()
+    hold()
+    n, _ = await t.desk.exit(t.key, t.S, "rule")
+    L = t.desk.legs[t.key]
+    rest = [o for o in t.ex.orders() if o.status == "open" and o.kind == "SL-LMT"]
+    t.ok(n == 0 and bool(L.waits) and not t.placed(":out"), f"on hold: closed {n}, waits {L.waits!r}, {len(t.placed(':out'))} exit orders (0)")
+    t.ok(sum(o.qty - o.filled for o in rest) == t.qty, f"the stop still rests at the broker ({len(rest)} stop orders)")
+    t.ok(bool(t.alerts("waits")), "the alert says the exit waits")
+    t.desk.waiting[t.key] = lambda: t.desk.exit(t.key, t.S, "rule")      # (Exec.exit_leg registers itself the same way)
+    release()
+    await t.until(lambda: t.held() == 0 and not t.desk.legs[t.key].busy, 15)
+    opn = [o for o in t.ex.orders() if o.status == "open"]
+    t.ok(t.held() == 0 and not opn, f"after it: position {t.held()}, open orders {len(opn)}")
+    t.end = "flat"
+
+
+@ev("E71", "Control", "Stop all orders, then the quant's exit comes", "nothing is touched (the stop keeps resting, no exit order); on Resume "
+    "the exit goes out and the stop is cancelled", "A hold never leaves a position without its stop (live test 2026-12-14, deployment 63)")
+async def e71(t):
+    await _exit_on_hold(t, lambda: t.desk.halt("you pressed Stop all orders"), t.desk.resume)
+
+
+@ev("E72", "Control", "Signed out in Lens, then the quant's exit comes", "nothing is touched (the stop keeps resting); after the sign-in the "
+    "exit goes out", "A pause never leaves a position without its stop")
+async def e72(t):
+    def back():
+        t.desk.paused = None
+        t.desk.kick_waiting()
+    await _exit_on_hold(t, lambda: setattr(t.desk, "paused", "the broker account is signed out in Lens"), back)

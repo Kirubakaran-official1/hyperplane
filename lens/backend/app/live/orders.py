@@ -90,6 +90,7 @@ class Leg:
         self.doubt = None               # why Lens is not sure what the account holds for this leg (a lost order): no new ENTRY until cleared
         self.found_in = []              # entry orders whose lost answer turned up while the entry was still working (counted by _enter)
         self.doubt_found = False        # a lost order of this leg DID reach the broker (the doubt is cleared only by the owner's Resume)
+        self.waits = None               # an exit decided while the account was on hold: its stop kept, the exit sent on Resume
         self.fix_n = 0                  # close-back tries so far (each has its own tag: fix0.0, fix1.0 …)
         self.fix_lock = None            # one close-back at a time for this leg (asyncio.Lock, made when first needed)
         self.prot_lock = None           # one stop / target placing at a time for this leg (2026-12-14, chaos seed 24456: two protect calls
@@ -128,6 +129,7 @@ class Desk:
         self.paused = None              # why orders wait (the account signed out in Lens) — lifted by itself on the next sign-in
         self.halted_at = None
         self.lost = {}                  # tag → [leg key, successful book reads without it] — new orders whose answer was lost, fate unknown
+        self.waiting = {}               # leg key → a coroutine factory: exits that wait for Resume / the next sign-in (kick_waiting)
         self.adopt = {}                 # oid → [leg key, filled already counted]: an order Lens no longer waits for (a lost one found in the book,
         #                                 one that could not be cancelled) — the rest of its fill is counted into its leg once it is finished
         self.max_row, self.max_min, self.max_day, self.max_leg = MAX_REFUSED_IN_ROW, MAX_NEW_PER_MIN, MAX_NEW_PER_DAY, MAX_NEW_PER_LEG
@@ -194,6 +196,18 @@ class Desk:
             if L.doubt and k not in waiting:
                 L.doubt, L.doubt_found = None, False
         self.ev("resumed")
+        self.kick_waiting()
+
+    def kick_waiting(self):
+        """2026-12-14 (live test on Flattrade, deployment 63): the exits decided while the account was on hold (Stop all orders) or signed
+        out go out now — each reads the position first, as every exit does (closed by hand meanwhile → nothing is sent)"""
+        if self.blocked:
+            return
+        w, self.waiting = self.waiting, {}
+        for k, fn in w.items():
+            L = self.legs.get(k)
+            if L is not None and not L.dead and L.qty > 0:
+                self._spawn(fn())
 
     def forget(self, dep_id):
         """a deployment stopped / deleted: its legs send nothing more (a running exit loop ends at its next try)"""
@@ -913,6 +927,16 @@ class Desk:
                     have = await self.held(L)
                 if have is None:
                     gave_up = "the broker's positions could not be read, so Lens does not know what is still held (its stop stays at the broker)"
+            L.waits = None
+            if gave_up is None and L.qty > 0 and self.blocked:
+                # 2026-12-14 (live test on Flattrade, deployment 63): on hold the exit used to cancel the resting stop first (a cancel is
+                # allowed on hold), then found it could not send the exit — the position stayed at the broker with NO stop, and after Resume
+                # nothing finished the exit. Now nothing is touched: the stop keeps resting and the exit waits for Resume (kick_waiting)
+                L.waits = why
+                self.ev("alert", key=key, text=f"{c.tsym}: the exit ({why}) waits — Lens is not sending orders for this account "
+                                               f"({self.blocked}). Its stop loss stays at the broker; the exit goes out when orders are resumed.")
+                self.ev("exit", key=key, closed=0, avg=None, why=why, left=L.qty, stopped=f"waits for Resume ({self.blocked})")
+                return 0, None
             if gave_up is None:
                 # 2. its stop / target cancelled (a cancel only takes risk away). 2026-12-14 (chaos seed 24456): a target whose placing had
                 # already passed its last check when the exit began arrived a moment later — it was dropped from the leg uncancelled, then

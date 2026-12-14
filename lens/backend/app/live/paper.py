@@ -7,6 +7,7 @@ Owner 2026-12-11: "TP, TSL and SL live, tick based". The legs' stop loss, take p
 Rust watcher inside the hub (live.rs); its events are kept (live_events kind "tick") and replayed into the same engine (Run(live=…)), so the
 state each minute = what really happened, and a restart loses nothing. An exit on a tick is logged the moment it fires."""
 import json
+import os
 import time
 import traceback
 from datetime import date, datetime
@@ -107,6 +108,10 @@ SETTINGS = {
     "margin_seq": (True, None), "squareoff_on_fail": (True, None),
     "day_max_loss": (None, (0.0, 1e9)),
     "shadow": (False, None),                                       # Live: work out every order, send nothing (testing on a production account)
+    # owner 2026-12-14: when the ENTRIES (the trade's legs and an adjustment's new legs) go — "59" at xx:59 on the running candle (every
+    # earlier candle the finished one), "00" on the finished candle at once (the backtest's), "01" the same a second later. Exits, adjustment
+    # exits, stop loss / target / trail: always on the finished candle (:00) or tick by tick
+    "entry_at": ("00", ("59", "00", "01")),
 }
 
 
@@ -148,11 +153,12 @@ def trim():
         pass
 
 
-def new_minute(mkt, t):
-    """this market's shared work for its minute t (a new minute drops the last one's)"""
-    b = MINUTE.get(mkt)
+def new_minute(mkt, t, peek=False):
+    """this market's shared work for its minute t (a new minute drops the last one's); peek = the :59 view (its own: minute t running)"""
+    key = f"{mkt}:59" if peek else mkt
+    b = MINUTE.get(key)
     if b is None or b["t"] != t:
-        b = MINUTE[mkt] = {"t": t, "mk": {}, "ind": {}, "run": {}}
+        b = MINUTE[key] = {"t": t, "mk": {}, "ind": {}, "run": {}}
     return b
 
 
@@ -261,26 +267,27 @@ class Feed:
         self.mkt = hub.mkt.get(self.spot_i, "NSE") if self.spot_i is not None else "NSE"
 
 
-def today_market(h, f, hub, today, t, lots):
-    """a stored history Market h + today up to minute t from the hub (feed f) → one Market, today its last day and the only one traded"""
+def today_market(h, f, hub, today, t, lots, peek=False):
+    """a stored history Market h + today up to minute t from the hub (feed f) → one Market, today its last day and the only one traded;
+    peek = minute t is the running candle (the :59 entries)"""
     m = mkt_mod.Market.__new__(mkt_mod.Market)
     m.__dict__.update(h.__dict__)
     N = h.N
-    sp = hub.today([f.spot_i], t)[0] if f.spot_i is not None else np.full((N, 6), np.nan, np.float32)
-    fu = hub.today([f.fut_i], t)[0] if f.fut_i is not None else np.full((N, 6), np.nan, np.float32)
+    sp = hub.today([f.spot_i], t, peek)[0] if f.spot_i is not None else np.full((N, 6), np.nan, np.float32)
+    fu = hub.today([f.fut_i], t, peek)[0] if f.fut_i is not None else np.full((N, 6), np.nan, np.float32)
     m.days = list(h.days) + [today]
     m.spot = np.concatenate([h.spot, sp[None, :N, :5]], axis=0)
     f2 = np.full((2, 1, N, 6), np.nan, np.float32)
     f2[0, 0] = fu[:N]
     if getattr(f, "fut2_i", None) is not None:                     # next month's future (blocks: the nearest two, nearest first)
-        f2[1, 0] = hub.today([f.fut2_i], t)[0][:N]
+        f2[1, 0] = hub.today([f.fut2_i], t, peek)[0][:N]
     m.fut = np.concatenate([h.fut, f2], axis=1)
     D = len(m.days) - 1
     meta = {"opt": {}, "fut": [x for x in (f.fut_exp, getattr(f, "fut2_exp", None)) if x]}
     # yesterday's chains and last prices are read through the shared history (not again every minute); today's chains are this minute's own
     m._kept, m._prev, m._chains, m._others = dict(h._kept), h._prev, h._chains, {}
     for e, (strikes, cells) in f.chains.items():
-        a = hub.today([i for _, _, i in cells], t)
+        a = hub.today([i for _, _, i in cells], t, peek)
         ch = np.full((len(strikes), 2, N, 6), np.nan, np.float32)
         for k, (j, cp, _) in enumerate(cells):
             ch[j, cp] = a[k][:N]
@@ -327,6 +334,8 @@ class Deployment:
                         f"trading starts as soon as it is stored (the indicators need every day before today)")
         self.lots = None
         self.seen = {}                                            # a decision's identity → the price it was logged at
+        self.peek_on = False                                      # inside the :59 step (its own market: minute t running)
+        self.pins = {"c": {}, "ref": {}}                          # the :59 entry decisions today: {minute: conditions}, {(entry minute, leg no): (ref, price)}
         # today's instruments of this index in the live universe (and of a pair's other scripts)
         f = Feed(hub, c, self.idx)
         self.spot_i, self.fut_i, self.fut_exp, self.chains, self.monthly, self.inst_of, self.mkt = (
@@ -371,7 +380,7 @@ class Deployment:
     def market(self, t):
         """the stored history + today up to minute t (from the hub) as one Market — today is its last day and the only one traded (shared
         by every deployment of the same history in this minute)"""
-        b = new_minute(self.mkt, t)
+        b = new_minute(self.mkt, t, self.peek_on)
         m = b["mk"].get(self.hkey)
         if m is None:
             m = b["mk"][self.hkey] = self._market(t)
@@ -384,10 +393,11 @@ class Deployment:
         return max(ds) if ds else date.min
 
     def _market(self, t):
-        m = today_market(self.hist, self, self.hub, self.today, t, self.lots)
+        m = today_market(self.hist, self, self.hub, self.today, t, self.lots, self.peek_on)
         for sc, f in self.others.items():                         # a pair: the other script's history + today, on this run's days
             key = (sc, "pair", self.hist.days[0], self.last_stored)
-            om = today_market(hist(key, lambda: mkt_mod.Market(sc, self.hist.days[0], self.last_stored)), f, self.hub, self.today, t, self.lots)
+            om = today_market(hist(key, lambda: mkt_mod.Market(sc, self.hist.days[0], self.last_stored)), f, self.hub, self.today, t, self.lots,
+                              self.peek_on)
             pos = {d: j for j, d in enumerate(om.days)}
             m._others[sc] = (om, np.array([pos.get(d, -1) for d in m.days]))
         return m
@@ -522,7 +532,7 @@ class Deployment:
         with self.hub.lock:
             return self.hub.bars.last(2)[self.spot_i][2] > 0
 
-    def step(self, t, hold=None, stop=False):
+    def step(self, t, hold=None, stop=False, defer_in=False):
         """minute t of today (its close known now): the watcher's events so far, the engine on the day, the decisions due at t + 1, the
         checklist with each side's value, the legs armed again. hold = paused at that minute: trades entered after it are not taken (an open
         one is still managed); stop = square off what is open"""
@@ -540,24 +550,8 @@ class Deployment:
                     "stale": True}
         if self.day_stop is not None and hold is None:
             hold = self.day_stop
-        b = new_minute(self.mkt, t)
         mk = self.market(t)
-        live = {key: list(v) for key, v in self.ticks.items()}
-        if getattr(self, "skey", None) is None:
-            self.skey = json.dumps([{k: v for k, v in self.s.items() if k != "name"}, self.lot, self.hkey], sort_keys=True, default=str)
-        rkey = self.skey + (repr(sorted(live.items())) if live else "") + (json.dumps(self.carry_in, sort_keys=True) if self.carry_in else "")
-        got = b["run"].get(rkey)
-        if got is None:
-            try:
-                cache = b["ind"].setdefault(self.hkey, _IndCache())
-                run = Run(self.s, mk, self.lot, cache=cache, live=live)
-                run._tc = None                                    # (the cache was for the indicators only: the trades keep their curves)
-                trades = run.run(held0=self.carry_in)
-            finally:
-                from ..engine import indicators
-                if hasattr(indicators, "clear_reuse"):            # its reuse keeps candles per source array — a new array every minute here
-                    indicators.clear_reuse()
-            got = b["run"][rkey] = [run, trades, None]
+        got = self._run(t, mk)
         run, trades = got[0], got[1]
         self.last_run, self.last_t = run, t                       # (Live: the legs' own numbers for the orders)
         if hold is not None:
@@ -567,7 +561,7 @@ class Deployment:
             car, d0 = run._trs.get(0, {}).get("legs") or [], (len(mk.days) - 1) * mk.N
             due = [e for e in due if not (e[1] == 0 and e[2] < len(car) and car[e[2]].get("carried") and (
                 e[0] == "in" or (car[e[2]].get("xg") is not None and car[e[2]]["xg"] < d0)))]
-        new = [e for e in due if ekey(e) not in self.seen]
+        new = [e for e in due if ekey(e) not in self.seen and not (defer_in and e[0] == "in")]     # "01": the entries a second later
         fix = [e for e in due if ekey(e) in self.seen and abs(self.seen[ekey(e)] - eprice(e)) > 1e-9]
         D, N = len(mk.days) - 1, mk.N
         u = D * N + t
@@ -585,6 +579,68 @@ class Deployment:
         if self.s["options"].get("positional"):
             st["carry"], st["carry_in"] = (None if stop else run.carry_out()), self.carry_in     # (stopped: what was held is squared off)
         return st
+
+    def _run(self, t, mk):
+        """the engine on the day up to minute t (shared in the minute by deployments of the same strategy, lots, ticks and :59 decisions)
+        → [run, trades, checklist]"""
+        b = new_minute(self.mkt, t, self.peek_on)
+        live = {key: list(v) for key, v in self.ticks.items()}
+        if getattr(self, "skey", None) is None:
+            self.skey = json.dumps([{k: v for k, v in self.s.items() if k != "name"}, self.lot, self.hkey], sort_keys=True, default=str)
+        pins = None
+        if self.pins["c"] or self.pins["ref"]:                    # the :59 decisions, on this run's minutes
+            D, N = len(mk.days) - 1, mk.N
+            pins = {"c": {D * N + u: p for u, p in self.pins["c"].items()},
+                    "ref": {(D * N + em, no): v for (em, no), v in self.pins["ref"].items()}}
+        rkey = (self.skey + (repr(sorted(live.items())) if live else "") + (json.dumps(self.carry_in, sort_keys=True) if self.carry_in else "")
+                + (repr(sorted(self.pins["c"].items())) + repr(sorted(self.pins["ref"].items())) if pins else ""))
+        got = b["run"].get(rkey)
+        if got is None:
+            try:
+                cache = b["ind"].setdefault(self.hkey, _IndCache())
+                run = Run(self.s, mk, self.lot, cache=cache, live=live, pins=pins)
+                run._tc = None                                    # (the cache was for the indicators only: the trades keep their curves)
+                trades = run.run(held0=self.carry_in)
+            finally:
+                from ..engine import indicators
+                if hasattr(indicators, "clear_reuse"):            # its reuse keeps candles per source array — a new array every minute here
+                    indicators.clear_reuse()
+            got = b["run"][rkey] = [run, trades, None]
+        return got
+
+    def peek(self, t, hold=None):
+        """owner 2026-12-14 ("entry at xx:59 — only the 0th candle at :59, the -1 to -n look back on the :00 close"): at :59 of minute t, the
+        engine on the finished candles up to t - 1 and the RUNNING candle t → only the NEW ENTRIES due at t + 1 (a trade's legs, an
+        adjustment's new legs; never an exit, a re-entry, a stop) — sent now. What it decided at t (each entry / adjustment condition, the
+        contract and the price of each leg entered) is kept (self.pins → Run(pins=)): the re-run on the finished candle at :00 and every later
+        one keep exactly these entries, so a trade sent at :59 is never lost (and one not taken at :59 is never taken late). → (st, rows)"""
+        if self.why or hold is not None or self.day_stop is not None or not self.fresh(t):
+            return None, []
+        self.peek_on = True
+        try:
+            mk = self.market(t)
+            run, trades, _ = self._run(t, mk)
+        finally:
+            self.peek_on = False
+        c, refs, new = decided_at59(self.s, run, trades, len(mk.days) - 1, mk.N, t)
+        new = [e for e in new if ekey(e) not in self.seen]
+        self.pins["c"][t] = c
+        self.pins["ref"].update(refs)
+        self.last_run, self.last_t = run, t                       # (Live: the new legs' own numbers for the orders)
+        self.seen.update((ekey(e), eprice(e)) for e in new)
+        pin = {"t": t, "c": {str(ci): v for ci, v in c["e"].items()},
+               "a": {str(ci): {str(k): v for k, v in ks.items()} for ci, ks in c["a"].items()},
+               "ref": [[em, no, ref, px] for (em, no), (ref, px) in refs.items()]}
+        return {"minute": t, "new": [list(e) for e in new], "peek": True}, [("pin", pin)]
+
+    def load_pins(self, rows):
+        """today's :59 decisions from the log (a restart / a rebuild keeps them)"""
+        for p in rows:
+            t = int(p["t"])
+            self.pins["c"][t] = {"e": {int(ci): v for ci, v in (p.get("c") or {}).items()},
+                                 "a": {int(ci): {int(k): v for k, v in ks.items()} for ci, ks in (p.get("a") or {}).items()}}
+            for em, no, ref, px in p.get("ref") or []:
+                self.pins["ref"][(int(em), int(no))] = (list(ref), float(px))
 
     def ind_values(self, run, u):
         """{indicator id: {output: [now, the candle before]}} at minute u — every output of every indicator, the Math / Previous value / Signal
@@ -740,6 +796,29 @@ class Deployment:
             self.hub.watch_put(self.id, rows)
 
 
+def decided_at59(s, run, trades, D, N, t):
+    """the :59 run (minute t running) → what it decided at t: (the entry / opening-adjustment conditions {"e": {case: [v, v_nc]}, "a": {case:
+    {adj: [v, v_nc]}}}, the legs entered at t + 1 {(t + 1, leg no): (ref, price)}, their "in" events) — a re-entry, an exit, a stop: not here"""
+    g = D * N + t
+    c = {"e": {}, "a": {}}
+    for ci in range(len(run.entry)):
+        v = bool(run.entry[ci][g])
+        c["e"][ci] = [v, bool(run.entry_nc[ci][g]) if run.entry_nc[ci] is not None else v]
+    for ci, case in enumerate(s["cases"]):
+        for k, a in enumerate(case.get("adjustments") or []):
+            if run.adj[ci][k] is not None and any(x["do"] == "open" for x in a["actions"]):
+                v = bool(run.adj[ci][k][g])
+                c["a"].setdefault(ci, {})[k] = [v, bool(run.adj_nc[ci][k][g]) if run.adj_nc[ci][k] is not None else v]
+    refs, take = {}, set()
+    for tno, tr in run._trs.items():
+        for k, L in enumerate(tr["legs"]):
+            if L.get("eg") == g + 1 and not L.get("re") and L.get("ref") is not None:
+                refs[(t + 1, L.get("no", 1))] = (list(L["ref"]), float(L["entry"]))
+                take.add((tno, k))
+    new = [e for e in engine.events(trades, upto=t + 1) if e[0] == "in" and e[3] == t + 1 and (e[1], e[2]) in take]
+    return c, refs, new
+
+
 def _num(run, o, u):
     """an operand's value at minute u (None for a leg's number or when there is none) — the live board shows it beside the tick / cross"""
     if not o or "leg" in o:
@@ -825,23 +904,61 @@ async def run(hub, stop, pool):
             except Exception:                                    # noqa: BLE001
                 traceback.print_exc()
 
-    async def minutes():
-        while not stop.is_set():
-            await asyncio.sleep(max(0.05, (60.4 if hub_mod.DECIDE == "close" else 59.0) - (time.time() % 60)))
-            try:
-                await one_minute()
-            except Exception:                                    # noqa: BLE001
-                traceback.print_exc()
-            await asyncio.sleep(1.2)
+    async def sleep_to(ts):
+        while not stop.is_set() and time.time() < ts:
+            await asyncio.sleep(min(1.0, max(0.001, ts - time.time())))
 
-    async def one_minute():
-        close = hub_mod.DECIDE == "close"
-        when = datetime.fromtimestamp(time.time() - (1.0 if close else 0.0), fy.IST)   # close: the minute that just ended
+    def entry_at(d):
+        return str((d.row.get("settings") or {}).get("entry_at") or "00")
+
+    async def phase(name, m0):
+        try:
+            await one_minute(name, m0)
+        except Exception:                                        # noqa: BLE001
+            traceback.print_exc()
+
+    async def minutes():
+        """owner 2026-12-14 ("exact backtest and fast · entries at :59, :00 or :01"): each minute — :45 the deployments made ready (built,
+        their orders' desks started), :59 the entries of the "59" deployments (the running candle), :00 + LENS_CLOSE_MS (50 ms) every
+        deployment on the finished candle (exits always; the "00" entries), :01 the "01" entries. The orders go before anything is written"""
+        if hub_mod.DECIDE != "close":                             # the old way (LENS_DECIDE=59: every candle frozen at its :59)
+            while not stop.is_set():
+                await asyncio.sleep(max(0.05, 59.0 - (time.time() % 60)))
+                await phase("old59", (time.time() // 60) * 60)
+                await asyncio.sleep(1.2)
+            return
+        close_s = float(os.environ.get("LENS_CLOSE_MS", "50")) / 1000
+        while not stop.is_set():
+            m0 = (time.time() // 60) * 60                         # this minute's start (its candle closes at m0 + 60)
+            if time.time() - m0 < 45:
+                await sleep_to(m0 + 45)
+                await phase("prep", m0)
+            if any(entry_at(d) == "59" for d in deps.values()):
+                await sleep_to(m0 + 59)
+                await phase("peek", m0)
+            await sleep_to(m0 + 60 + close_s)
+            await phase("close", m0)
+            if any(entry_at(d) == "01" for d in deps.values()):
+                await sleep_to(m0 + 61)
+                await phase("late", m0)
+            await sleep_to(m0 + 61.2)
+
+    async def one_minute(ph="close", m0=None):
+        """one phase of minute m0 (see minutes)"""
+        t0 = time.time()
+        when = datetime.fromtimestamp(m0 + 30, fy.IST)              # the minute deciding (closing at m0 + 60)
         today = when.date()
-        hub.flush()
-        if close:
+        if ph == "peek":
+            await peek_all(when, today, t0)
+            return
+        if ph == "late":
+            await step_all(when, today, t0, ph, None)
+            return
+        if ph == "close":
+            hub.flush()
             hub.minute(time.time())                               # the ended minute closed and kept (the service's own :00.3 close may come later)
-        else:
+        elif ph == "old59":
+            hub.flush()
             hub.snap59(time.time())                               # the :59 freeze — every deployment decides on the same bars
         with pool.connection() as c:
             rows = c.execute("SELECT * FROM live_deployments WHERE status IN ('running', 'paused', 'stopping') AND mode IN ('paper', 'live')").fetchall()
@@ -868,9 +985,10 @@ async def run(hub, stop, pool):
                     with pool.connection() as c:
                         d = await asyncio.to_thread(Deployment, r, hub, c)
                         d.lots = lot_sizes(c)
-                        ev = c.execute("SELECT kind, detail FROM live_events WHERE dep_id = %s AND day = %s AND (kind LIKE 'paper_%%' OR kind = 'tick') "
-                                       "ORDER BY id", (k, today)).fetchall()
+                        ev = c.execute("SELECT kind, detail FROM live_events WHERE dep_id = %s AND day = %s AND (kind LIKE 'paper_%%' OR kind IN "
+                                       "('tick', 'pin')) ORDER BY id", (k, today)).fetchall()
                         d.seen = {ekey(x["detail"]["e"]): eprice(x["detail"]["e"]) for x in ev if x["kind"] in ("paper_in", "paper_out", "paper_fix")}
+                        d.load_pins([x["detail"] for x in ev if x["kind"] == "pin"])
                         d.load_ticks([x for x in ev if x["kind"] == "tick"])
                     d.armed = handed.get(k, d.armed)
                     if r["mode"] == "live" and not d.why:          # Live: the account's desk and this deployment's orders
@@ -891,7 +1009,18 @@ async def run(hub, stop, pool):
                     with pool.connection() as c:
                         c.execute("UPDATE live_deployments SET state = state || %s::jsonb WHERE id = %s",
                                   (json.dumps({"error": f"{type(e).__name__}: {e}"[:300], "day": today.isoformat()}), k))
+        if ph == "prep":
+            return
+        await step_all(when, today, t0, ph, want)
+
+    async def step_all(when, today, t0, ph, want):
+        """every deployment's step on the finished candle (late: only the "01" ones, their entries) — the orders sent first, then saved"""
+        if want is None:
+            with pool.connection() as c:
+                want = {r["id"]: r for r in c.execute("SELECT * FROM live_deployments WHERE status = 'running' AND mode IN ('paper', 'live')").fetchall()}
         for k, d in list(deps.items()):
+            if k not in want or (ph == "late" and entry_at(d) != "01"):
+                continue
             r = want[k]
             t = session_minute(d.mkt, when)
             N = 375 if d.mkt == "NSE" else 895
@@ -906,21 +1035,49 @@ async def run(hub, stop, pool):
                 continue
             hold = r["hold_minute"] if r["hold_day"] == today else (-1 if r["status"] == "paused" else None)
             try:
-                st = await asyncio.to_thread(d.step, t, hold, stopping)
+                st = await asyncio.to_thread(d.step, t, hold, stopping, ph == "close" and entry_at(d) == "01")
             except Exception as e:                               # noqa: BLE001
                 traceback.print_exc()
                 st = {"error": f"{type(e).__name__}: {e}"[:300]}
                 from . import notify
                 notify.send(f"{r['name']} #{k} could not take its step: {st['error']}", key=f"step:{k}")
-            with pool.connection() as c:
-                save(c, k, today, st, stopping and not st.get("stale"))
             ex = getattr(d, "exec", None)
             if ex is not None and not st.get("error"):
-                asyncio.create_task(guard(ex.on_step(st)))          # the orders run beside the next steps (an entry may wait 2 minutes)
+                asyncio.create_task(guard(ex.on_step(st)))          # the orders first (they run beside the next steps; an entry may wait 2 minutes)
+            st["ms"] = {"phase": ph, "decided": round((time.time() - t0) * 1000), "at": round((time.time() % 60) * 1000)}
+            with pool.connection() as c:
+                save(c, k, today, st, stopping and not st.get("stale"))
         if deps:
             for b in MINUTE.values():                             # the minute's shared work is done: let it go, and give the memory back
                 b.update(mk={}, ind={}, run={})
             await asyncio.to_thread(trim)
+
+    async def peek_all(when, today, t0):
+        """xx:59: the "59" deployments' new entries on the running candle — sent at once, then their :59 decisions written"""
+        with pool.connection() as c:
+            want = {r["id"]: r for r in c.execute("SELECT id, status, hold_day, hold_minute FROM live_deployments WHERE status = 'running' "
+                                                  "AND mode IN ('paper', 'live')").fetchall()}
+        for k, d in list(deps.items()):
+            if k not in want or entry_at(d) != "59" or d.today != today:
+                continue
+            r = want[k]
+            t = session_minute(d.mkt, when)
+            if not hours.in_session(d.mkt, when) or not 0 <= t < (375 if d.mkt == "NSE" else 895) - 1:
+                continue
+            hold = r["hold_minute"] if r["hold_day"] == today else None
+            try:
+                st, rows = await asyncio.to_thread(d.peek, t, hold)
+            except Exception:                                    # noqa: BLE001 — the entry then comes at :00 on the finished candle
+                traceback.print_exc()
+                continue
+            if st is None:
+                continue
+            ex = getattr(d, "exec", None)
+            if ex is not None and st["new"]:
+                asyncio.create_task(guard(ex.on_step(st)))
+            st["ms"] = {"phase": "peek", "decided": round((time.time() - t0) * 1000), "at": round((time.time() % 60) * 1000)}
+            with pool.connection() as c:
+                save_rows(c, k, today, rows + [("paper_in", {"e": e, "at59": True}) for e in st["new"]])
 
     desks = {}
 
@@ -1114,6 +1271,7 @@ async def run(hub, stop, pool):
                 dk.b = await asyncio.to_thread(_accs.broker_of, r)
                 dk.session_at = pub.get("session_at")
                 dk.ev("alert", text="Signed in again — Lens can send orders for this account again.")
+                dk.kick_waiting()
             if dk.halted:                                         # the owner cleared the flag (Resume orders): sending again, a fresh session
                 dk.resume(await asyncio.to_thread(_accs.broker_of, r))
                 dk.flag_seen = False

@@ -13,6 +13,15 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 (night) **Entry orders at :59 / :00 / :01** — per deployment (Deploy → Entry timing; run page tile). Only entries (trade legs,
+  adjustment new legs, time-of-day entries too); exits always at :00 / ticks. :59 = the running candle for that minute only, decisions
+  pinned so later :00 runs never lose / move them; :00 = the backtest, sent at :00.05; :01 a second later. Tests: entry59_unit, entry59_replay
+  (whole live path, RSI + clock quants) ALL PASSED, regression 1,440 / 1,440, chaos 5,000 / 5,000, browser entryat_ui. NOT deployed (with the
+  hold fix): owner's go + lens-live restart while flat. CLAUDE.md "entry orders at :59 / :00 / :01".
+- 2026-12-14 (night) **Crude live test at Flattrade + the "exit on hold" fix** — stop filled at the broker ✓, Square off per leg ✓,
+  Close everything ✓; bug: Stop all orders + the quant's exit cancelled the stop and left the position unprotected. Now the exit waits
+  (stop kept) and goes out on Resume / sign-in. Tests: regression 1,440 / 1,440 (E71, E72 new), units, chaos 5,000 / 5,000. CLAUDE.md
+  "the crude live test at Flattrade".
 - 2026-12-14 (evening) **Every live trade under control** — Square off per leg and Square off all on the live page (lens-api →
   `live_commands` → lens-live; the leg's stop cancelled first, bounded exit; the backtest of the day shows "squared off by you", core v22);
   Brokers → **Close everything…** (reads positions + open orders, type CLOSE ALL → stops the account's deployments, holds the account,

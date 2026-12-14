@@ -254,12 +254,16 @@ def trade_path(idx, t, root=None):
 
 
 class Run:
-    def __init__(self, strat, market, lot, cache=None, lean=False, live=None):
+    def __init__(self, strat, market, lot, cache=None, lean=False, live=None, pins=None):
         self.s, self.mk, self.lot, self.lean = strat, market, lot, lean       # lean: the optimizer's trades (record_lean)
         # Lens Live (owner 2026-12-11: "entry, exit and adjustment on the 1-minute candle; TP, TSL and SL live, tick based"): live = the stop
         # watcher's events {(trade no, leg place): [(minute, kind, price, sl, best, trails), …]} — the legs' stop loss / take profit / trailing
         # stop then come ONLY from them (nothing from the minute bars); everything else is this engine as it is
         self.live, self._trs, self._tno = live, {}, None
+        # Lens Live, entries at :59 (owner 2026-12-14: "only the 0th entry at :59, the -1 to -n look back on the :00 close"): pins = the
+        # decisions taken at each :59 on the running candle — {"c": {minute g: {"e": {case: [v, v_nc]}, "a": {case: {adj: [v, v_nc]}}}},
+        # "ref": {(entry minute g, leg no): (contract ref, entry price)}} — kept by the re-runs on the finished candles (Run._pin, pick_contract)
+        self.pins = pins or {}
         self.D = len(market.days)
         self._ikey, self._tc, self._lk = {}, cache, {}
         self.vals = {ind["id"]: self.indicator(ind, cache) for ind in strat["indicators"]}
@@ -287,6 +291,8 @@ class Run:
         self.adj_nc = [[cond(a["when"]) if has_clock(a["when"]) and not reads_legs(a["when"]) else None for a in c.get("adjustments") or []]
                        for c in strat["cases"]]
         self._noclk = False
+        if self.pins.get("c"):
+            self._pin(self.pins["c"])
         self.skipped = {}
         self.slip = strat["options"].get("slippage_pct", 0) / 100
         self.at_signal = strat["options"].get("fill", "signal") == "signal"
@@ -301,6 +307,54 @@ class Run:
                 pass
         if self._bits and self._kern is None:                         # (the Python engine reads numpy's bool arrays)
             self._unbits()
+
+    def _pin(self, pc):
+        """the :59 decisions over the finished candles' conditions (copies: the arrays may be shared through the minute's cache)"""
+        own = set()
+
+        def put(lst, i, g, v):
+            if lst[i] is None or not 0 <= g < len(lst[i]):
+                return
+            if id(lst) * 1000 + i not in own:
+                lst[i] = np.array(lst[i], copy=True)
+                own.add(id(lst) * 1000 + i)
+            lst[i][g] = bool(v)
+        for g, p in pc.items():
+            for ci, (v, vnc) in (p.get("e") or {}).items():
+                if ci < len(self.entry):
+                    put(self.entry, ci, g, v)
+                    put(self.entry_nc, ci, g, vnc)
+            for ci, ks in (p.get("a") or {}).items():
+                for k, (v, vnc) in ks.items():
+                    if ci < len(self.adj) and k < len(self.adj[ci]):
+                        put(self.adj[ci], k, g, v)
+                        put(self.adj_nc[ci], k, g, vnc)
+
+    def pinned(self, leg, idx, mk, dd, di, em):
+        """a leg entered at a :59 (Run.pins["ref"]): that contract at that price, whatever the finished candle would pick → the
+        pick_contract answer, or None (not pinned)"""
+        pin = (self.pins.get("ref") or {}).get((di * self.N + em, leg.get("no", 1)))
+        if pin is None:
+            return None
+        ref, price = pin
+        d = 1 if leg["action"] == "buy" else -1
+        raw = float(price) / (1 + d * self.slip)
+        if ref[0] == "fut":
+            exps = mk.meta[dd]["fut"]
+            if ref[2] not in exps:
+                return None
+            k = exps.index(ref[2])
+            return mk.fut[k, dd, :, :4], f"{idx} FUT {ref[2]}", list(ref), ref[2], raw, False
+        try:
+            strikes, ch = mk.chain(dd, ref[1])
+        except NoData:
+            return None
+        m = np.flatnonzero(strikes == ref[2])
+        if not len(m):
+            return None
+        st = float(ref[2])
+        return (ch[int(m[0]), 0 if ref[3] == "CE" else 1], f"{idx} {ref[1]} {int(st) if st.is_integer() else st} {ref[3]}", list(ref), ref[1],
+                raw, False)
 
     def indicator(self, ind, cache):
         """an indicator's values — from the optimiser's shared cache when another setting already worked out the same one"""
@@ -491,6 +545,8 @@ class Run:
                 memo = None                                       # (no indicator key: never shared)
             else:
                 got = memo.get(key)
+        if got is None and same is None and self.pins.get("ref"):
+            got = self.pinned(leg, idx, mk, dd, di, em)
         if got is None:
             got = self.pick_contract(leg, idx, mk, dd, di, t, em, same, at_open)
             if memo is not None and got[-1]:

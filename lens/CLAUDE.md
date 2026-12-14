@@ -3432,3 +3432,50 @@ trail 5 / 3, Exit 6 minutes after the entry, 1 trade a day, day SL ₹300, 09:05
 entry ₹121 – 270 a barrel (₹1,210 – 2,700 a lot). The owner is found by the other LIVE CHECK quants (else Flattrade, else live deployments);
 `DRY=1` checks without adding; it queues its backtest. Run on the server:
 `cd ~/hyperplane/lens && docker compose exec -T lens-api python - < deploy/live_check_crude.py`.
+
+## 2026-12-14 (night): the crude live test at Flattrade — an exit on hold now waits with its stop kept
+Server, Flattrade MCX, Q593 (CRUDEOILM 16 Dec 7300 CE, 10 qty). **Live A** (deployment 61): entry filled ₹66.75, SL-LMT rested at
+the broker, the stop filled AT THE BROKER ₹60.10, Lens saw the fill, flat ✓. **Live B** (62): Square off on the leg → stop cancelled,
+exit limit filled ₹61.70, "squared off by you" ✓. **Live C** (63) found a bug: Stop all orders (hold) with a leg open, then the 6-minute
+exit came. `Desk.exit` cancelled the resting stop FIRST, then could not send the exit (account held) — the position sat at Flattrade
+with NO stop, and Resume did nothing (the engine's trade was already out). Closed by Brokers → Close everything (sold at the 2 % limit).
+**Fix** (`live/orders.py`, `execute.py`, `paper.py`): after the position read and BEFORE cancelling the stop, if the account is held
+or signed out (`Desk.blocked`) the exit stops there: `Leg.waits = why`, the stop stays at the broker, an alert "the exit … waits".
+`Exec.exit_leg` puts it in `Desk.waiting` (leg key → the exit again); `Desk.resume()` and a sign-in again (`guard_accounts`) call
+`Desk.kick_waiting()`, which sends the waiting exits. Square off on a held leg answers "Not closed yet — … the square off goes out when
+orders are resumed". Tests: E71 (hold, then the exit, then Resume) and E72 (signed out, then the exit, then signed in) — written
+regression 1,440 / 1,440; control_unit, deploy_start, exec_ticks, livetest units; chaos seed 40001 5,000 / 5,000.
+Seen, not changed: the funds shown for Flattrade are the overall cash (`Limits` without `seg`), not the commodity money (`seg: COM`);
+paper records a stop at the crossing tick (₹61.00 for a ₹61.20 stop); `sll_buffer_pct` 0 = the stop's limit = its trigger.
+
+## 2026-12-14 (night): entry orders at :59 / :00 / :01 — a per-deployment setting, entries only
+Owner: "take the entry at XX:XX:59 … only the 0th entry must consider the :59, the previous indicators must follow the :00 close for the −1 to −n
+look back … also the exact-backtest fast send … for the 59 entry or the 00 entry, also bring the 01 … only for the legs entry (main and adj legs),
+not for the exit or adj exit — those at the 00 … for the time-of-day entries also: a second before, at the second and a second after".
+- **Setting** `entry_at` (`paper.SETTINGS`, "59" / "00" / "01", default "00"). Deploy pop-up → **Entry timing** → "Place entry orders"
+  (`#dp-entryat`, outside Order settings, applies to Paper too); run page tile "Entry orders" (`#dp-entryat-tile`). Only ENTRIES follow it: a
+  trade's legs and an adjustment's new legs, also when the entry is made by the time of day. Exits, adjustment exits, stop loss / target /
+  trail act on the finished candle (:00) or on ticks, always.
+- **The loop** (`paper.run` → `minutes()` with `hub.DECIDE` = "close", the default): each minute m0 — prep at m0+45 (markets, desks), **peek**
+  at m0+59 when any running deployment is "59", **close** at m0+60 + `LENS_CLOSE_MS` (default 50 ms) — `hub.flush()` + `hub.minute()`, every
+  deployment steps; the orders task is created BEFORE `save` —, **late** at m0+61 when any is "01" (its entries were held back at close:
+  `step(defer_in=True)`). `state.ms` = {phase, decided, at}. `LENS_DECIDE=59` keeps the old way (every candle frozen at :59).
+- **:59 = the running candle for t only** (`hub.today(…, peek=True)`: minute t's row from `bars.current`, every earlier minute the finished
+  candle). `Deployment.peek(t)` runs the day with that view and takes only the NEW ENTRIES due at t+1 (`decided_at59`: a trade's legs and
+  opening adjustments' legs, not re-entries). What it decided is **pinned**: the entry / entry_nc booleans of the case and the opening
+  adjustments' conditions at minute t (`Run(pins=)` → `Run._pin` on copies before the Rust kernel is built) and each entered leg's contract
+  and raw price (`Run.pinned` in `open_leg`). Every later run on finished candles uses the pins, so an entry made at :59 is never lost,
+  moved or entered again late. Pins are `live_events` kind 'pin' (loaded at a rebuild, `load_pins`). The :59 and :00 trades can differ
+  from the backtest — the last second of the candle is not known at :59 (said in the (i)).
+- **Tests:** `tests/live/entry59_unit.py` (engine: peek with pins → `decided_at59` → the :00 runs; never lost / moved, no late entry, the last
+  run = what was logged, adjustment legs, contract flips) and `tests/live/entry59_replay.py` (the WHOLE live path through the hub: a stored
+  NIFTY day as ticks, three Deployments 59 / 00 / 01 for an RSI quant and a time-of-day quant — '00' = the full-day backtest by `ekey`
+  (a clock-made fill's price is fixed a minute later), '01' = '00' with entries at :01, '59' entries at :59 decided on the minute before,
+  exits at :00, the last run = everything logged, the clock entries on the same minutes for all three). The replay sends open / high / low,
+  then a price near the close at :58, the :59 decision, then the exact close — a first version sent the close after :59 so the :59
+  candle always closed at its low and an RSI "crosses above" never fired (a test artefact, not a Lens bug). Browser: scratchpad
+  `entryat_ui.py`. Regression 1,440 / 1,440, chaos seed 40002 5,000 / 5,000, control / deploy_start / exec_ticks / livetest units pass.
+- **Timing, what is known:** before this, entries reached Flattrade 0.66 – 1.05 s after the minute (deployment 64: woke :00.400, placed
+  :00.661, filled :00.812). The new loop wakes at :00.05 and starts the orders before saving; not yet measured live (needs the deploy).
+  Flattrade's own answer to an order (~100 ms) cannot be made shorter by Lens.
+- **Not deployed / not committed yet** (with the hold fix above): needs the owner's go + a lens-live restart while no deployment runs.
