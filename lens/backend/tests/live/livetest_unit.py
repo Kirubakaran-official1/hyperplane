@@ -59,7 +59,9 @@ def main():
     ok(min((h[2] for h in st.ex.hist), default=0) >= 0, "never short at any moment (the real trips sell only what they bought)")
     real = [p for p in st.ex.placed if p["tag"].startswith(t.tag0 + ":")]
     ok(sum(p["side"] == "B" and p["kind"] == "LMT" and ":in" in p["tag"] for p in real) >= 2, "two real entries through the desk")
-    ok(sum(p["kind"] == "SL-LMT" and p["side"] == "S" for p in real) == 2 and sum(":tp" in p["tag"] for p in real) == 2, "a stop and a target each trip")
+    ok(sum(p["kind"] == "SL-LMT" and p["side"] == "S" for p in real) == 2 and sum(":tp" in p["tag"] for p in real) == 0,
+       "a stop each trip, no target order (Lens watches the target while the stop rests)")
+    ok(all(s_["ok"] is True for s_ in t.steps if s_["case"].endswith(".4")), "the target line says Lens watches it")
     stamps = sorted(a[2] for a in st.ex.actions)
     peak = max((sum(1 for y in stamps if x <= y < x + 1.0) for x in stamps), default=0)
     ok(peak <= 10, f"at the broker: at most {peak} actions in any second (SEBI 10)")

@@ -7,7 +7,9 @@ of the entry"). One Desk per broker account, shared by every deployment on it.
   · Entry: a LIMIT at the last price ± the entry buffer (on the contract's tick); not filled after `entry_cancel_s` → cancelled and placed
     again at the new last price, `entry_retries` times every `entry_every_s`. Larger than the freeze quantity → sliced.
   · Protection at the broker, right after the entry fills (the next second): the stop loss as a SL-LIMIT (trigger = the stop, limit = the
-    stop ∓ the stop-loss limit buffer) and the target as a LIMIT, for the filled quantity. The trailing stop MODIFIES the stop order. When
+    stop ∓ the stop-loss limit buffer), for the filled quantity. The target is watched by Lens while the stop rests (2026-12-14: a second
+    closing order for the same quantity is a new short / long sale to the broker — refused for margin, or with the margin, both could fill);
+    the target goes to the broker as a LIMIT only when no stop rests (or `tp_with_sl`). The trailing stop MODIFIES the stop order. When
     one of them fills the other is cancelled (one-cancels-other, by Lens). If the stop is touched but its limit is not filled (a fast fall)
     Lens chases it out with exit limits (`ensure_out`).
   · Exit: the leg's stop / target orders are cancelled first, then a LIMIT at the last price ∓ the exit buffer, `exit_retries` times every
@@ -390,6 +392,13 @@ class Desk:
                 except Rejected as e:
                     self.ev("alert", key=key, text=f"The stop loss order was refused ({e}) — Lens watches the stop itself")
             L.sl_level = sl
+        if tp is not None and live(L.sl) and not s.get("tp_with_sl", False):
+            # 2026-12-14, the first real Flattrade round trip: a target SELL beside the resting stop SELL for the same quantity is a NEW
+            # short sale to the broker ("RED:Margin Shortfall:INR 184936.49 Available:INR 881.70") — and with that margin there, a gap through
+            # both could fill both (an accidental short). So the stop rests at the broker and Lens watches the target (execute.on_ticks: a
+            # touched target with no target order → the leg is taken out at once). tp_with_sl = the old way (both resting; the regression)
+            L.tp_level = tp
+            tp = None
         if tp is not None:
             for k, part in enumerate(slices(L.qty, c)):
                 try:

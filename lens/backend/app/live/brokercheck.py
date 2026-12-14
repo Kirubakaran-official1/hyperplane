@@ -352,8 +352,15 @@ class LiveTest:
             alerts = [d.get("text") for k_, d in events if k_ == "alert" and d.get("key") == key]
             self.step(f"B{i}.3", ps, f"Stop loss resting at the broker (trigger {money(round_tick(sl, c.tick, up=False))})" if ps else
                       "The stop loss is NOT resting at the broker" + (f": {alerts[-1]}" if alerts else ""))
-            self.step(f"B{i}.4", pt, f"Target resting at the broker ({money(round_tick(tp, c.tick, up=False))})" if pt else
-                      "The target is NOT resting at the broker" + (f": {alerts[-1]}" if alerts else ""))
+            tpo = [desk.book.get(x) for x in desk.legs[key].tp]       # (a refusal can come after the order was taken: its status + reason)
+            why_tp = "; ".join(f"{o.status}" + (f" — {o.reason}" if o.reason else "") for o in tpo if o is not None and o.status != "open")
+            Lt = desk.legs[key]
+            if not pt and not Lt.tp and Lt.tp_level is not None and ps:          # the default: the stop rests, Lens watches the target
+                self.step(f"B{i}.4", True, f"Target {money(round_tick(tp, c.tick, up=False))} watched by Lens while the stop rests (a second SELL "
+                                           "would be a new short sale to the broker) — sold at once when touched")
+            else:
+                self.step(f"B{i}.4", pt, f"Target resting at the broker ({money(round_tick(tp, c.tick, up=False))})" if pt else
+                      "The target is NOT resting at the broker" + (f": {alerts[-1]}" if alerts else "") + (f" · the broker's book: {why_tp}" if why_tp else ""))
             L = desk.legs[key]
             if L.sl:
                 new = avg * 0.8

@@ -13,6 +13,9 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 **Target watched by Lens while the stop rests** — Flattrade refused the target SELL as a short sale ("Margin Shortfall ₹1,84,936");
+  now only the stop goes to the broker, a touched target is sold at once by Lens. Live regression 1,040 / 1,040, livetest_unit, exec_ticks_unit
+  pass. Needs deploy incl. `lens/deploy/deploy.sh --live`.
 - 2026-12-14 **Flattrade Live test, first real run** — 4 ✗ + a stop explained and fixed in `live/brokercheck.py`: Flattrade takes a
   second cancel with "Ok" (now judged by the book: stays cancelled = ✓); the stop-limit needed ₹1,352 against ₹881.70 free (now skipped with
   a note, broker's reason shown); the real part's contract now fits the free money. `livetest_unit` ALL PASSED (+2 cases). Needs a deploy.

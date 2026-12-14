@@ -3270,3 +3270,19 @@ connected, I need to refresh … need a validate button after login".
 - Test: `backend/tests/live/livetest_unit.py` ALL PASSED, + case 6 (a broker that takes a second cancel / modify with "Ok"; ₹881.70 → stop-limit
   skipped, no failure) and case 7 (₹881.70 → the contract asked for ≤ ₹766.70 a lot, real part done). Laptop only — the server runs it after
   the owner's next deploy (lens-api).
+- **Second real run (10:30, after the fixes): all ✓ but B1.4 "The target is NOT resting at the broker"** (no alert: `place` returned an order
+  number, so the refusal came after — not open in the book). Most likely Flattrade's risk check: the stop (SELL SL-LMT 65) already covers the
+  65 held, so a second SELL 65 (the target) reads as a new short option sale needing margin. To confirm with the reason in Flattrade's order
+  book. Money is safe either way: the tick watcher's target touch → `execute.chase` → `Desk.ensure_out` exits the leg itself after 3 s while
+  the stop rests. The line now shows the book's status + `rejreason` (`B{i}.4`). The stand-in accepts both orders (it has no margin check).
+  Proposed (owner to decide): with a broker stop resting for the whole quantity, do not send the target — Lens watches it (as now on a refusal).
+- **Confirmed (owner ran a read of Flattrade's order book on the server):** the target `…:tp.0` SELL LMT 65 at ₹17.40 = REJECTED
+  "RED:Margin Shortfall:INR 184936.49 Available:INR 881.70" — the target beside the resting stop is a new short option sale to the broker's
+  risk check; with that margin there, a gap through both could fill both (an accidental short). **Fixed (owner's choice):** `Desk.protect`
+  sends the target only when no stop rests for the leg — otherwise `L.tp_level` is kept and Lens watches it; `execute.on_ticks` now decides
+  per level: the touched level's own order rests → chase (as before); none → `exit_leg` at once (a watched target no longer waits 3 s for an
+  order that was never sent; a refused stop is also taken out at once). `tp_with_sl` (not a screen setting) = the old way, kept for the
+  regression's cases (scenarios `S`). Live test B{i}.4: "Target … watched by Lens while the stop rests" = ✓.
+- Tests: `tests/live/run.py` 1,040 cases (52 scenarios incl. new E52 "the default: stop rests, target watched") all pass, every money rule kept;
+  `livetest_unit` ALL PASSED (no target order sent, the line ✓); new `tests/live/exec_ticks_unit.py` 9 (touched target / stop × what rests,
+  trailing, closed leg). Server: needs `deploy.sh` + `lens/deploy/deploy.sh --live` (lens-live runs execute.py / orders.py).

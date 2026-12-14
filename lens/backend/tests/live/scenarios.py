@@ -9,7 +9,9 @@ from app.live.brokers.base import Network, SessionExpired, round_tick
 from app.live.orders import slices
 
 S = {"entry_buffer_pct": 1.0, "entry_cancel_s": 0.3, "entry_retries": 2, "entry_every_s": 0.05, "exit_buffer_pct": 2.0, "exit_retries": 2,
-     "exit_every_s": 0.2, "sll_buffer_pct": 0.0}
+     "exit_every_s": 0.2, "sll_buffer_pct": 0.0, "tp_with_sl": True}
+# (tp_with_sl: the cases below test a stop AND a target both resting at the broker — the old way, kept for brokers / accounts that carry the
+# margin; the live default since 2026-12-14 is the stop at the broker and the target watched by Lens: E52)
 
 
 class T:
@@ -628,3 +630,16 @@ async def e51(t):
     await t.until(lambda: any(e[0] == "fix" for e in t.events), 8)
     t.ok(bool(t.alerts("closed") and [e for e in t.events if e[0] == "fix"]), "the opposite part closed again, with an alert")
     t.end = "flat"
+
+
+@ev("E52", "Protection", "The default: the stop rests, the target is watched by Lens",
+    "only the SL-LIMIT at the broker; no target order (a second closing order would be a new short / long sale to the broker)",
+    "No accidental opposite position")
+async def e52(t):
+    t.S["tp_with_sl"] = False
+    await t.enter()
+    await t.protect()
+    t.ok(t.desk.protected(t.key) == (True, False), f"protected {t.desk.protected(t.key)}")
+    t.ok(not t.placed(":tp"), f"{len(t.placed(':tp'))} target orders sent (0)")
+    t.ok(t.desk.legs[t.key].tp_level == t.tp, f"the target kept for Lens to watch ({t.desk.legs[t.key].tp_level})")
+    t.end = "held_protected"

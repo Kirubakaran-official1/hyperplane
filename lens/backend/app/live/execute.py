@@ -297,11 +297,13 @@ class Exec:
             r = self.real.get((tno, k))
             if not r or r["state"] != "open":
                 continue
-            at_broker = self.s.get("sl_at_broker", True) and any(self.desk.protected(r["key"]))
-            if det["kind"] == 1 and at_broker and det.get("sl") is not None:
+            ps, pt = self.desk.protected(r["key"]) if self.s.get("sl_at_broker", True) else (False, False)
+            if det["kind"] == 1 and ps and det.get("sl") is not None:
                 await self.desk.move_sl(r["key"], det["sl"], self.s)  # (the watcher holds the traded levels: its stop is the broker's)
             elif det["kind"] in (2, 4):
-                if at_broker:
+                # the touched level's own order rests at the broker → give it a moment (chase); none → out at once (2026-12-14: the target is
+                # watched by Lens while the stop rests — Desk.protect — so a touched target waited 3 s for an order that was never sent)
+                if ps if det["kind"] == 2 else pt:
                     asyncio.create_task(self.chase(tno, k, r))
                 else:
                     asyncio.create_task(self.exit_leg(tno, k, "stop loss" if det["kind"] == 2 else "take profit"))
