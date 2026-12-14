@@ -221,8 +221,9 @@ class Noren(Broker):
         rows = self._post("PositionBook", {"uid": self.uid, "actid": self.actid})
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
-    def funds(self):
-        j = self._post("Limits", {"uid": self.uid, "actid": self.actid})
+    def funds(self, seg=None):
+        """the account's limits; seg "COM" = the commodity (MCX) segment (Flattrade keeps it apart; without seg = the NSE money)"""
+        j = self._post("Limits", {"uid": self.uid, "actid": self.actid, **({"seg": seg} if seg else {})})
         return {k: j.get(k) for k in ("cash", "payin", "marginused", "brkcollamt") if k in j}
 
     def logout(self):

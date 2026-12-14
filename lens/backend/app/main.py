@@ -2532,10 +2532,24 @@ def broker_validate(aid: int, u=Depends(current)):
             return {"ok": False, "steps": [{"ok": False, "text": f"{row['broker'].title()} answered: {e}"}]}
         ms = int((time.time() - t0) * 1000)
         today = _acc.signed_today(row)
-        cash = funds.get("cash")
+        try:                                                     # owner 2026-12-14: the NSE and the commodity money side by side
+            com = n.funds(seg="COM")
+        except TypeError:                                        # a broker without segments
+            com = None
+        except BrokerError as e:
+            com = {"err": str(e)}
+
+        def line(word, f):
+            if f is None:
+                return None
+            if f.get("err"):
+                return {"ok": True, "text": f"{word} funds: not available ({f['err'][:80]})"}
+            if f.get("cash") is None:
+                return {"ok": True, "text": f"{word} funds read"}
+            return {"ok": True, "text": f"{word} funds: cash ₹{float(f['cash']):,.2f}"
+                    + (f" · margin used ₹{float(f['marginused']):,.2f}" if f.get("marginused") else "")}
         steps = [{"ok": True, "text": f"The session works — {row['broker'].title()} answered in {ms} ms"},
-                 {"ok": True, "text": f"Funds: cash ₹{float(cash):,.2f}" + (f" · margin used ₹{float(funds['marginused']):,.2f}" if funds.get("marginused") else "")} if cash is not None else
-                 {"ok": True, "text": "Funds read"},
+                 line("NSE", funds)] + ([line("Commodity (MCX)", com)] if com is not None else []) + [
                  {"ok": today, "text": "Signed in today" if today else "Signed in on an earlier day — it may stop working any time today: sign in again"}]
         _order_log(c, aid, "validate", {"ok": True, "ms": ms})
     return {"ok": today, "steps": steps}
