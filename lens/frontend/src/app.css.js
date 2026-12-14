@@ -83,6 +83,7 @@ export const APP_CSS = `
 .c-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.c-h h3{flex:1}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
 .tile{background:var(--s1);border:1px solid var(--b1);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.tile.pick{text-align:left;cursor:pointer;font:inherit;color:inherit}.tile.pick:hover{border-color:var(--b2)}.tile.pick.on{border-color:var(--acc);box-shadow:inset 3px 0 0 var(--acc)}
 .tile span{font:600 11px/15px var(--sans);letter-spacing:.04em;text-transform:uppercase;color:var(--t2)}
 .tile b{font:700 22px/30px var(--sans);color:var(--t1)}.tile small{font-size:12px;color:var(--t2)}.tile em{font-style:normal}
 .up{color:var(--long)!important}.down{color:var(--short)!important}

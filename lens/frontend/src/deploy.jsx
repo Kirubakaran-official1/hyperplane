@@ -121,14 +121,14 @@ const LIVE_SLICERS = [
   { key: "market", title: "Market", get: r => r.market, order: ["NSE", "MCX"] },
   { key: "broker", title: "Broker", get: r => r.broker, order: ["Paper", "Shoonya", "Flattrade"] },
   { key: "client", title: "Client", get: r => r.client, order: ["Paper"] },
-  { key: "mode", title: "Mode", get: r => r.kind, order: ["Live", "Shadow", "Paper"] },
-  { key: "status", title: "Status", get: r => r.status, order: STATUS_ORDER, label: v => v.charAt(0).toUpperCase() + v.slice(1) },
   { key: "idx", title: "Instrument", get: r => r.idx },
-  { key: "quant", title: "Quant", get: r => r.quant_id ? `Q${r.quant_id} · ${r.name}` : r.name },
+  { key: "mode", title: "Mode", get: r => r.kind, order: ["Live", "Shadow", "Paper"] },
+  { key: "quant", title: "Quant name", get: r => r.quant_id ? `Q${r.quant_id} · ${r.name}` : r.name },
+  { key: "status", title: "Status", get: r => r.status, order: STATUS_ORDER, label: v => v.charAt(0).toUpperCase() + v.slice(1) },
 ];
 
 function Deployments() {
-  const [d, setD] = useState(null), [err, setErr] = useState("");
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [view, setView] = useState("running");   // owner 2026-12-14: the tiles filter, Running first
   useEffect(() => {
     let off = false;
     const load = () => api("/api/live/deployments").then(x => { if (!off) { setD(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
@@ -137,16 +137,18 @@ function Deployments() {
   const all = d ? d.deployments || [] : null;
   const sl = useSlicers(all, LIVE_SLICERS, "live");                 // the shared slicer engine (slicer.jsx) — tiles and table follow it
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
-  const rows = sl.rows;
-  const on = rows.filter(r => ["running", "paused", "stopping"].includes(r.status));
+  const on = sl.rows.filter(r => ["running", "paused", "stopping"].includes(r.status));
+  const rows = view === "running" ? on : view === "open" ? on.filter(r => r.open) : sl.rows;
+  const tile = (k, label, val, sub, cls) => <button type="button" className={`tile pick${view === k ? " on" : ""}`} id={`dp-tile-${k}`} aria-pressed={view === k}
+    onClick={() => setView(k)}><span>{label}</span><b className={cls}>{val}</b><small>{sub}</small></button>;
   const day = on.reduce((a, r) => a + (r.pnl || 0), 0);
   return (<>
     {err && <div className="err-box" role="alert">{err}</div>}
     {all.length > 0 && <SlicerBar sl={sl} id="lv-slicers"/>}
     <div className="tiles" id="dp-tiles">
-      <div className="tile"><span>Today's P&L</span><b className={day >= 0 ? "up" : "down"}>{inr(Math.round(day * 100) / 100)}</b><small>all running deployments</small></div>
-      <div className="tile"><span>Running</span><b>{on.length}</b><small>of {d.max} at most</small></div>
-      <div className="tile"><span>Open positions</span><b>{on.reduce((a, r) => a + (r.open || 0), 0)}</b><small>trades open now</small></div>
+      {tile("all", "Today's P&L", inr(Math.round(day * 100) / 100), `all deployments · ${sl.rows.length}`, day >= 0 ? "up" : "down")}
+      {tile("running", "Running", on.length, `of ${d.max} at most`)}
+      {tile("open", "Open positions", on.reduce((a, r) => a + (r.open || 0), 0), "trades open now")}
     </div>
     <div className="card"><div className="tw"><table className="t" id="dp-list">
       <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
@@ -160,7 +162,7 @@ function Deployments() {
         <td className="num">{r.today ? r.count : 0}{r.open ? <small> · {r.open} open</small> : null}</td>
         <td>{r.today && r.time ? `${r.time}` : "—"}</td>
         <td><button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></td></tr>)}
-        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? "Nothing matches the filters — clear them above." : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
+        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view !== "all" ? "Nothing here — press Today's P&L above to see every deployment." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
   </>);
 }
 

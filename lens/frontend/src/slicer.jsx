@@ -120,5 +120,7 @@ export const SLICER_CSS = `
 .slc-v small{color:var(--t3);font-size:11.5px;font-variant-numeric:tabular-nums}.slc-v i{font-style:normal;color:var(--acc);font-weight:700}
 .slc-v.on{background:color-mix(in srgb,var(--acc) 8%,var(--s1));border-color:color-mix(in srgb,var(--acc) 35%,var(--b1))}
 .slc-v.none{opacity:.5}.slc-empty{margin:6px 4px;color:var(--t3);font-size:12.5px}
+#lv-slicers .slc{flex-basis:196px}#lv-slicers .slc-h{padding:6px 6px 5px 8px}#lv-slicers .slc-t{font-size:12.5px}
+#lv-slicers .slc-list{gap:4px;padding:6px;max-height:150px}#lv-slicers .slc-v{min-height:28px;padding:4px 8px;font-size:12.5px}
 @media (max-width:640px){.slc{flex-basis:200px}}
 `;

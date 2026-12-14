@@ -12,7 +12,13 @@ _Last updated: 2026-12-14_
   Deploy: owner pushes from his PC → on the server `cd ~/hyperplane && git pull && bash lens/deploy/deploy.sh`.
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
+## NEXT (owner 2026-12-14, not started — tokens ran out)
+- **Q550 (laptop) with the corrected Aroon**: the owner likes Q550's result, found with the old (wrong) Aroon. Wanted: a new quant on the
+  corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
+
 ## Done recently (newest first)
+- 2026-12-14 **Live list**: the tiles are filters (Today's P&L = all · Running = default · Open positions); slicer order Market, Broker,
+  Client, Instrument, Mode, Quant name, Status; smaller slicers on that page (`#lv-slicers`).
 - 2026-12-14 **Brokers → Validate shows NSE and Commodity (MCX) funds** (`noren.funds(seg="COM")`, `broker_validate`; fbbd312, lens-api only).
   Flattrade: NSE ₹131.70, Commodity ₹1,750 ✓. Shoonya: NSE ₹0.00 (the ₹500 not credited yet), the COM read timed out — Shoonya has one
   ledger; to check if it answers seg COM at all (else drop the line for Shoonya).
