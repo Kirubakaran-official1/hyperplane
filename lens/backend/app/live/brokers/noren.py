@@ -216,6 +216,11 @@ class Noren(Broker):
             out[r.get("tsym")] = out.get(r.get("tsym"), 0) + int(float(r.get("netqty") or 0))
         return out
 
+    def position_rows(self):
+        """the PositionBook as the broker gives it (exch, tsym, netqty, prd, lp = last price, ti = tick, urmtom, rpnl)"""
+        rows = self._post("PositionBook", {"uid": self.uid, "actid": self.actid})
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
     def funds(self):
         j = self._post("Limits", {"uid": self.uid, "actid": self.actid})
         return {k: j.get(k) for k in ("cash", "payin", "marginused", "brkcollamt") if k in j}

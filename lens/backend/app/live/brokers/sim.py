@@ -75,6 +75,11 @@ class Sim(Broker):
         with self.lock:
             return dict(self.pos)
 
+    def position_rows(self):
+        with self.lock:
+            return [{"exch": "NFO", "tsym": t, "netqty": str(q), "prd": "M", "lp": str(self.ltp.get(t, "")), "ti": "0.05"}
+                    for t, q in self.pos.items()]
+
     def feed(self, tsym, ltp):
         with self.lock:
             self.ltp[tsym] = ltp

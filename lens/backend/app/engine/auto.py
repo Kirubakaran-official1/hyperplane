@@ -971,7 +971,10 @@ class Smart:
         its worst fall"""
         if self.fade_aim:
             return 0.6 * (self.steady(r) - self.steady(ref)) + 0.2 * self.rel_all(r, ref, "profit") + 0.2 * self.rel_all(r, ref, "max_dd", -1)
-        j = sum(w * x for w, x in zip(O.weights(self.goals), self.rel(r, ref).values()))
+        j = 0.0                                                    # added in order, as core/src/gm.rs — never sum(): Python 3.12's sum()
+        for w, x in zip(O.weights(self.goals), self.rel(r, ref).values()):    # compensates plain floats but not numpy's, so a goal capped
+            j += w * x                                             # at ±1 (a plain float) moved the last digit (2026-12-14: O1195's Rust
+                                                                   # check failed on it and the search ran on Python)
         if "kelly" not in self.goals:
             k = O.FIELDS.index("kelly")
             if self.steady_fit:

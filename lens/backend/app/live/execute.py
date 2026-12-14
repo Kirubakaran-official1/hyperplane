@@ -152,6 +152,7 @@ class Exec:
             L = Leg(key, self.contract_of(ins[0].tsym), ins[0].side, self.product)
             L.qty, L.avg = max(0, n_in - n_out), avg
             L.gen = max([int(r.rsplit(".r", 1)[1]) for r, o in xs if ".r" in r and r.rsplit(".r", 1)[1].isdigit()] or [0])   # re-entries' tags
+            L.prot_n = sum(1 for r, o in xs if r.startswith("sl") or r.startswith("tp"))   # a stop placed again gets new tags
             L.sl = [o.oid for r, o in xs if r.startswith("sl") and self.desk.book[o.oid].status == "open"]
             L.tp = [o.oid for r, o in xs if r.startswith("tp") and self.desk.book[o.oid].status == "open"]
             if L.sl:
@@ -180,8 +181,8 @@ class Exec:
         if run is None:
             return
         D = (len(run.mk.days) - 1) * run.N
-        for tno, tr in run._trs.items():
-            for k, L in enumerate(tr["legs"]):
+        for tno, tr in list(run._trs.items()):                     # copies: the awaits below let a step add trades / legs
+            for k, L in enumerate(list(tr["legs"])):
                 if L["eg"] >= D + t + 1:                          # (decided in this very step: its order goes out right after)
                     continue
                 r = self.real.get((tno, k))
@@ -266,7 +267,8 @@ class Exec:
                 if self.s.get("squareoff_on_fail", True):
                     for k2, key2 in done:                        # the trade is not taken: what filled goes out again
                         await self.desk.exit(key2, self.s, "an entry leg failed")
-                        self.real[(tno, k2)]["state"] = "closed"
+                        L2 = self.desk.legs.get(key2)
+                        self.real[(tno, k2)]["state"] = "stuck" if L2 is not None and L2.qty > 0 else "closed"
                     self.alert(f"Trade {tno} was not taken — the legs that filled were squared off; no new trades today")
                 else:
                     self.alert(f"Trade {tno}: a leg failed — the others are kept (the setting)")
@@ -284,9 +286,46 @@ class Exec:
         self.busy.add((tno, k))
         try:
             n, avg = await self.desk.exit(r["key"], self.s, why)
-            r["state"], r["exit"] = "closed", avg
+            L = self.desk.legs.get(r["key"])
+            if L is not None and L.qty > 0:
+                # 2026-12-14: Lens stopped trying (closed by hand, refused, a safety limit …) — never tried again by a later step or tick
+                r["state"], r["exit"] = "stuck", avg
+                self.event("exit_stopped", {"tno": tno, "k": k, "key": r["key"], "why": L.stuck, "left": L.qty})
+            else:
+                r["state"], r["exit"] = "closed", avg
         finally:
             self.busy.discard((tno, k))
+
+    async def square_leg(self, tno, k):
+        """owner 2026-12-14 ("a square off button for each leg"): this leg closed now at the broker (bounded, the position read first — Desk.exit),
+        then in the engine at the traded price (never re-entered). A leg Lens had stopped trying for gets ONE more bounded try (you asked for it).
+        → (done, words, the rows to store)"""
+        r = self.real.get((tno, k))
+        if r is None or r["state"] not in ("open", "stuck"):
+            px = self.d.leg_price(tno, k)
+            if px is None:
+                return False, "Nothing is held at the broker for this leg, and it has no live price to close it at in Lens", []
+            rows = self.d.square_leg(tno, k, px)
+            return True, f"Nothing was held at the broker for this leg — closed in Lens only (at ₹{px:,.2f})", rows
+        if (tno, k) in self.busy:
+            return False, "An exit is already working for this leg — wait a few seconds", []
+        DL = self.desk.legs.get(r["key"])
+        if DL is not None and DL.dead:
+            return False, "This deployment was stopped — its orders are not sent any more (Brokers → Close everything at the broker)", []
+        if r["state"] == "stuck" and DL is not None:
+            DL.stuck = None
+            r["state"] = "open"
+        await self.exit_leg(tno, k, "squared off by you")
+        r = self.real.get((tno, k)) or {}
+        DL = self.desk.legs.get(r.get("key"))
+        if r.get("state") == "closed" and (DL is None or DL.qty == 0):
+            px = r.get("exit") or (DL.exit_avg if DL is not None else None) or self.d.leg_price(tno, k)
+            rows = self.d.square_leg(tno, k, float(px)) if px else []
+            self.log("squared", {"tno": tno, "k": k, "avg": px, "by": "you"})
+            return True, f"Closed at the broker{f' at ₹{float(px):,.2f}' if px else ''}", rows
+        left = DL.qty if DL is not None else None
+        why = (DL.stuck if DL is not None else None) or "the exit did not complete"
+        return False, f"Not closed — {why}" + (f" ({left} still held — close it at the broker)" if left else ""), []
 
     async def on_ticks(self, rows):
         """the watcher's events (absorbed) → the stop order moved, or the leg taken out"""
@@ -329,6 +368,30 @@ class Exec:
                 self.event("tick", {"tno": tno, "k": k, "u": u, "kind": kind, "price": float(avg or 0), "sl": None, "best": 0.0, "trails": 0,
                                     "ts": int(n.timestamp()), "broker": True})
                 self.log("fill", {"tno": tno, "k": k, "which": which, "qty": qty, "avg": avg})
+
+    def adopted(self, key, qty):
+        """2026-12-14: an order of this deployment whose answer was lost turned up at the broker and filled (orders.Desk.on_adopted) — the
+        desk now counts `qty` held for the leg. An entry the deployment had given up on (the trade not taken) is squared off like any leg of
+        a failed trade (bounded, reads the broker's position first); an open leg just follows the new count."""
+        L = self.desk.legs.get(key)
+        try:
+            dep, tno, k = key.split(":")[:3]
+            tno, k = int(tno), int(k)
+        except ValueError:
+            return
+        if str(dep) != str(self.d.id) or L is None:
+            return
+        r = self.real.get((tno, k))
+        if r is not None and r["state"] == "open":
+            r["qty"] = qty
+            return
+        if qty <= 0:
+            return
+        self.real[(tno, k)] = {"qty": qty, "avg": L.avg, "key": key, "state": "open", "side": "buy" if L.side == "B" else "sell"}
+        self.alert(f"Trade {tno} leg {k + 1}: a lost entry order DID fill at the broker ({qty} held)"
+                   + (" — squared off, as the trade was not taken" if self.s.get("squareoff_on_fail", True) and tno in self.failed else ""))
+        if self.s.get("squareoff_on_fail", True) and tno in self.failed:
+            asyncio.get_running_loop().create_task(self.exit_leg(tno, k, "a lost entry order filled after the trade was not taken"))
 
     def closed_by_hand(self, keys):
         """the desk found these legs closed at the broker (not by Lens): the deployment counts them closed — the engine's own exit later sends

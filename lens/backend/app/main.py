@@ -57,6 +57,12 @@ async def lifespan(_app):
             pass
     import threading
     threading.Thread(target=_warm, daemon=True).start()
+    try:                                      # the page's requests to the live service (2026-12-14: square off a leg) — lens-live makes it too
+        from .live import paper as _p0
+        with pool.connection() as c:
+            c.execute(_p0.COMMANDS_SCHEMA)
+    except Exception:                         # noqa: BLE001 — no live tables yet on a fresh database
+        pass
     try:                                      # a Live test cut off by this restart (its thread lived in this process)
         with pool.connection() as c:
             c.execute("UPDATE live_checks SET status = 'stopped', ended_at = now(), steps = steps || %s::jsonb WHERE status = 'running'",
@@ -428,6 +434,12 @@ class DeployIn(Model):
 
 class DeployAct(Model):
     action: str = Field(..., pattern="^(pause|resume|stop|start|delete)$")
+    by: str = Field("", pattern="^(|square off all)$")          # the page's "Square off all" (said so in the log)
+
+
+class LegSquareIn(Model):
+    tno: int = Field(..., ge=0, le=100000)
+    k: int = Field(..., ge=0, le=100)
 
 
 def _dep_out(r, full=False):
@@ -442,6 +454,14 @@ def _dep_out(r, full=False):
                held=bool(r.get("hold_day") and str(r["hold_day"]) == today) or r["status"] == "paused")
     if full:
         out.update(alerts=st.get("alerts") or [] if on_day else [])
+        # owner 2026-12-14: "show all the indicators even when the market is closed, with –" — every output of every indicator (from the
+        # catalogue), the values of the latest step (today only)
+        from .engine.indicators import CATALOGUE as _CAT
+        outs = {}
+        for x in (r.get("strategy") or {}).get("indicators") or []:
+            t = x.get("type")
+            outs[x.get("id")] = list(_CAT[t][1]) if t in _CAT else ["value"]
+        out.update(ind_outs=outs, ind=st.get("ind") or {} if on_day else {})
         out.update(settings=r["settings"], strategy=r.get("strategy"), checklist=st.get("checklist") or [], trades=st.get("trades") or [],
                    stored_to=st.get("stored_to"), minute=st.get("minute"), prices=st.get("prices") if on_day else None,
                    watched=st.get("watched") if on_day else 0, unwatched=st.get("unwatched") or [] if on_day else [],
@@ -479,8 +499,16 @@ def deployment(did: int, u=Depends(current)):
         orders = c.execute("SELECT id, at, kind, tag, oid, detail FROM live_orders WHERE dep_id = %s ORDER BY id DESC LIMIT 300", (did,)).fetchall() \
             if r["mode"] == "live" else []
         acc = c.execute("SELECT broker, client_id, label FROM live_accounts WHERE id = %s", (r["account_id"],)).fetchone() if r["account_id"] else None
+        try:
+            cmds = c.execute("SELECT id, kind, detail, status, result, at, done_at FROM live_commands WHERE dep_id = %s ORDER BY id DESC LIMIT 20",
+                             (did,)).fetchall()
+        except Exception:                                        # noqa: BLE001 — no commands table yet
+            c.rollback()
+            cmds = []
+        txn = _txn_map(c, did)
     out = _dep_out(r, full=True)
-    out["events"], out["orders"], out["account"] = ev, orders, acc
+    out["events"], out["orders"], out["account"], out["commands"] = ev, orders, acc, cmds
+    out["txn"] = {f"{k[0]}:{k[1]}": v for k, v in txn.items()}
     return out
 
 
@@ -643,9 +671,192 @@ def _dep_history(c, did, idx, mode):
         run_ += v; pk = max(pk, run_)
         eq.append([d_, round(run_, 2)]); dd.append([d_, round(run_ - pk, 2)])
     done = [t for t in out if t["pnl"] is not None]
+    txn = _txn_map(c, did)
+    for t in out:
+        t["txn"] = txn.get((t["day"], t["no"]))
     return {"trades": list(reversed(out)), "equity": eq, "drawdown": dd, "daily": [[d_, v] for d_, v in sorted(daily.items())],
             "summary": {"closed": len(done), "pnl": round(cum, 2), "won": sum(1 for t in done if t["pnl"] > 0), "lost": sum(1 for t in done if t["pnl"] < 0),
                         "max_dd": round(min([x[1] for x in dd] or [0.0]), 2)}}
+
+
+def _txn_map(c, did):
+    """(day, trade no.) → the deployment's transaction number 1, 2, 3 … in the order they were entered (owner 2026-12-14: "a proper transaction
+    number" — the engine numbers trades per day; a trade held overnight (no. 0) keeps the number of the trade it came from)"""
+    keys = []
+    for e in c.execute("SELECT day, detail FROM live_events WHERE dep_id = %s AND kind = 'paper_in' ORDER BY day, id", (did,)).fetchall():
+        x = (e["detail"] or {}).get("e") or []
+        if len(x) > 2:
+            k = (e["day"].isoformat(), int(x[1]))
+            if k not in keys:
+                keys.append(k)
+    out, n, last_open = {}, 0, None
+    for k in sorted(keys, key=lambda k: (k[0], k[1])):
+        if k[1] == 0 and last_open is not None:
+            out[k] = last_open
+            continue
+        n += 1
+        out[k] = n
+        last_open = n
+    return out
+
+
+_ROLE = {"in": "entry", "sl": "stop loss", "tp": "target", "out": "exit", "fix": "buy / sell back"}
+
+
+def _px(v):
+    try:
+        return f"₹{float(v):,.2f}"
+    except (TypeError, ValueError):
+        return "–"
+
+
+def _log_rows(c, did, idx, mode):
+    """the deployment's whole story in plain words, oldest first (owner 2026-12-14: "the log must be very human readable … proper transaction
+    number … search by the date"): the engine's decisions, the stop watcher, your actions and — Live — every order and the broker's answers"""
+    hm = lambda m: (lambda o: f"{o // 60:02d}:{o % 60:02d}")(_session.of(idx)["open_min"] + int(m)) if m is not None else ""   # noqa: E731
+    txn = _txn_map(c, did)
+    rows = []
+
+    def add(at, day, cat, text, tno=None, k=None):
+        t = txn.get((day, int(tno))) if tno is not None else None
+        rows.append({"at": at.isoformat(), "day": day, "cat": cat, "txn": t, "tno": None if tno is None else int(tno),
+                     "leg": None if k is None else int(k) + 1, "text": text})
+    paper = mode == "paper"
+    for e in c.execute("SELECT at, day, kind, detail FROM live_events WHERE dep_id = %s ORDER BY id", (did,)).fetchall():
+        day, d, kd = e["day"].isoformat(), e["detail"] or {}, e["kind"]
+        x = d.get("e") or []
+        if kd == "paper_in" and len(x) >= 8:
+            add(e["at"], day, "trade", f"{'Entered' if paper else 'Entry decided'} at the {hm(x[3])} signal — {str(x[5]).upper()} {x[6]} × "
+                f"{_ref_label(idx, x[4])} at {_px(x[7])}" + ("" if paper else " (the order goes to the broker next)"), x[1], x[2])
+        elif kd == "paper_out" and len(x) >= 5:
+            why = x[5] if len(x) > 5 else "exit"
+            add(e["at"], day, "trade", f"{'Closed' if paper else 'Exit decided'} at {_px(x[4])} — {why}" + (" (on the live tick)" if d.get("tick") and d.get("by") != "you" else ""),
+                x[1], x[2])
+        elif kd == "paper_fix" and len(x) >= 5:
+            add(e["at"], day, "trade", f"Fill price set to {_px(x[7] if x[0] == 'in' else x[4])} — the minute's open (an order made by the clock fills there)",
+                x[1], x[2])
+        elif kd == "tick":
+            if int(d.get("kind") or 0) == 1:
+                add(e["at"], day, "trade", f"Trailing stop moved to {_px(d.get('sl'))}", d.get("tno"), d.get("k"))
+        elif kd == "command":
+            what = "Square off this leg" if d.get("kind") == "square_leg" else d.get("kind")
+            add(e["at"], day, "control", f"You asked: {what} — {'done' if d.get('ok') else 'NOT done'}: {d.get('result') or ''}", d.get("tno"), d.get("k"))
+        elif kd == "closed_by_hand":
+            add(e["at"], day, "alert", "Closed at the broker by hand — Lens cancelled its stop / target and sends no exit", d.get("tno"), d.get("k"))
+        elif kd == "exit_stopped":
+            add(e["at"], day, "alert", f"Lens stopped trying to exit — {d.get('why') or ''}" + (f" ({d.get('left')} still held)" if d.get("left") else ""),
+                d.get("tno"), d.get("k"))
+        elif kd == "live_failed":
+            add(e["at"], day, "alert", "A live entry failed — the trade was not taken; no new trades today", d.get("tno"))
+        elif kd in ("deployed", "pause", "resume", "stop", "start"):
+            lm = int(d.get("lot_mult") or 1)
+            add(e["at"], day, "control", {"deployed": "Deployed" + (f" · {lm}× lots" if lm > 1 else ""),
+                                          "pause": "Paused — no new trades today; an open trade is still managed",
+                                          "resume": "Resumed", "start": "Started again",
+                                          "stop": {"square off": "Stopped by Brokers → Square off — what was open is squared off",
+                                                   "close all": "Stopped by Brokers → Close everything at the broker",
+                                                   "square off all": "You pressed Square off all — everything open is closed, the deployment stopped"
+                                                   }.get(d.get("by"), "Stopped by you — what was open is squared off")}[kd])
+    if mode == "live":
+        for o in c.execute("SELECT at, kind, tag, oid, detail FROM live_orders WHERE dep_id = %s ORDER BY id", (did,)).fetchall():
+            d, kd = o["detail"] or {}, o["kind"]
+            parts = (o["tag"] or "").split(":")
+            tno = int(parts[1]) if len(parts) > 2 and parts[1].isdigit() else d.get("tno")
+            k = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else d.get("k")
+            role = _ROLE.get("".join(ch for ch in (parts[3] if len(parts) > 3 else "").split(".")[0] if ch.isalpha()), "order")
+            day = _ist_day(o["at"])
+            oid = f" (order {o['oid']})" if o["oid"] else ""
+            if kd == "placed":
+                txt = (f"Order sent — {role}: {'BUY' if d.get('side') == 'B' else 'SELL'} {d.get('qty')} {d.get('tsym')} · "
+                       f"{'stop-limit, trigger ' + _px(d.get('trigger')) + ', limit ' if d.get('kind') == 'SL-LMT' else 'limit '}{_px(d.get('price'))}{oid}")
+                cat = "order"
+            elif kd == "order":
+                st_ = d.get("status") or ""
+                txt = (f"Broker: {role} order {st_}" + (f" · filled {d.get('filled')} at {_px(d.get('avg'))}" if d.get("filled") else "")
+                       + (f" — {d.get('reason')}" if d.get("reason") else "") + oid)
+                cat = "alert" if st_ == "rejected" else "order"
+            elif kd == "cancel":
+                txt, cat = f"Cancel sent for the {role} order{oid}", "order"
+            elif kd == "modify":
+                txt, cat = f"Stop moved at the broker — trigger {_px(d.get('trigger'))}, limit {_px(d.get('price'))}{oid}", "order"
+            elif kd == "entry":
+                txt = f"Entry done — {d.get('filled')} of {d.get('qty')} filled" + (f" at {_px(d.get('avg'))}" if d.get("avg") else "") + (f" — {d.get('why')}" if d.get("why") else "")
+                cat = "trade"
+            elif kd == "exit":
+                txt = (f"Exit done — {d.get('closed')} closed" + (f" at {_px(d.get('avg'))}" if d.get("avg") else "") + f" — {d.get('why') or ''}"
+                       + (f" ({d.get('left')} still open)" if d.get("left") else "") + (f" · Lens stopped: {d.get('stopped')}" if d.get("stopped") else ""))
+                cat = "alert" if d.get("stopped") else "trade"
+            elif kd == "fill":
+                txt, cat = f"{'Stop loss' if d.get('which') == 'sl' else 'Target'} filled at the broker — {d.get('qty')} at {_px(d.get('avg'))}", "trade"
+            elif kd == "squared":
+                txt, cat = f"Squared off by you — closed at the broker at {_px(d.get('avg'))}", "control"
+            elif kd == "alert":
+                txt, cat = str(d.get("text") or ""), "alert"
+            elif kd in ("halt", "resume", "connect", "squareoff", "closeall", "recover"):
+                txt, cat = (f"{kd.title()}: " + ", ".join(f"{a} {b}" for a, b in d.items() if not isinstance(b, (dict, list))))[:300], "control"
+            else:
+                txt, cat = (d.get("text") or d.get("why") or kd), "order"
+            add(o["at"], day, cat, txt, tno, k)
+    rows.sort(key=lambda r: r["at"])
+    return rows
+
+
+@app.get("/api/live/deployments/{did}/log")
+def deployment_log(did: int, q: str = Query("", max_length=80), day_from: str = Query("", pattern=r"^(\d{4}-\d{2}-\d{2})?$"),
+                   day_to: str = Query("", pattern=r"^(\d{4}-\d{2}-\d{2})?$"), cat: str = Query("", pattern="^(|trade|order|alert|control)$"),
+                   txn: int | None = Query(None, ge=1), leg: int | None = Query(None, ge=1), limit: int = Query(1000, ge=1, le=5000), u=Depends(current)):
+    """the deployment's log, searchable (any words, a transaction #12, an order number), by date, by kind, by transaction / leg — newest first"""
+    _live_user(u)
+    with pool.connection() as c:
+        r = c.execute("SELECT id, mode, strategy->>'index' AS idx FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        rows = _log_rows(c, did, r["idx"], r["mode"])
+    days = sorted({x["day"] for x in rows})
+    words = [w for w in q.lower().split() if w]
+
+    def keep(x):
+        if day_from and x["day"] < day_from or day_to and x["day"] > day_to or cat and x["cat"] != cat:
+            return False
+        if txn is not None and x["txn"] != txn or leg is not None and x["leg"] != leg:
+            return False
+        hay = f"{x['text']} #{x['txn'] or ''} leg {x['leg'] or ''} {x['day']}".lower()
+        return all(w.lstrip("#") in hay if w.startswith("#") else w in hay for w in words)
+    got = [x for x in rows if keep(x)]
+    return {"rows": list(reversed(got))[:limit], "total": len(got), "all": len(rows), "days": days}
+
+
+@app.post("/api/live/deployments/{did}/square-leg")
+def deployment_square_leg(did: int, body: LegSquareIn, u=Depends(current)):
+    """owner 2026-12-14 ("for each leg I need the square off button"): this one leg closed NOW by the live service (Live: at the broker, bounded,
+    the position read first; Paper: at its live price), then counted closed by the engine — never re-entered. Done within ~2 s; the answer
+    comes back in the request's row (status / result)."""
+    _live_user(u)
+    _rate("square_leg", str(u["id"]), 60, 3600)
+    _live("/health")                                              # (Lens Live must be running to act — 503 in words otherwise)
+    with pool.connection() as c:
+        r = c.execute("SELECT id, status, mode FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"])).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        if r["status"] not in ("running", "paused", "stopping"):
+            raise HTTPException(409, "This deployment is not running — nothing of it is open in Lens (check the broker: Brokers → Close everything)")
+        if c.execute("SELECT 1 FROM live_commands WHERE dep_id = %s AND status IN ('pending', 'working') AND kind = 'square_leg' "
+                     "AND (detail->>'tno')::int = %s AND (detail->>'k')::int = %s", (did, body.tno, body.k)).fetchone():
+            raise HTTPException(409, "This leg is already being squared off")
+        cid = c.execute("INSERT INTO live_commands (dep_id, kind, detail) VALUES (%s, 'square_leg', %s::jsonb) RETURNING id",
+                        (did, json.dumps({"tno": body.tno, "k": body.k}))).fetchone()["id"]
+    return {"ok": True, "id": cid}
+
+
+@app.get("/api/live/deployments/{did}/commands/{cid}")
+def deployment_command(did: int, cid: int, u=Depends(current)):
+    _live_user(u)
+    with pool.connection() as c:
+        r = c.execute("SELECT m.id, m.kind, m.detail, m.status, m.result, m.at, m.done_at FROM live_commands m JOIN live_deployments d ON d.id = m.dep_id "
+                      "WHERE m.id = %s AND m.dep_id = %s AND d.user_id = %s", (cid, did, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
 
 
 @app.get("/api/live/deployments/{did}/trades")
@@ -759,7 +970,8 @@ def deployment_act(did: int, body: DeployAct, u=Depends(current)):
                 raise HTTPException(409, "Stop it before deleting it")
             c.execute("DELETE FROM live_deployments WHERE id = %s AND user_id = %s", (did, u["id"]))
             return {"ok": True}
-        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, '{}'::jsonb)", (did, now.date(), a))
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, %s::jsonb)",
+                  (did, now.date(), a, json.dumps({"by": body.by} if a == "stop" and body.by else {})))
     return {"ok": True}
 
 
@@ -1905,14 +2117,22 @@ def broker_edit(aid: int, body: BrokerEdit, u=Depends(current)):
         if not old:
             raise HTTPException(404, "Not found")
         if body.delete:
+            # 2026-12-14: the account's live deployments stop with it, and its order log is kept (live_orders.account_id → NULL); the live
+            # service sees the row gone within 2 s and sends nothing more for it (paper.guard_accounts)
+            deps = [r["id"] for r in c.execute("UPDATE live_deployments SET status = 'stopped', stopped_at = now(), updated_at = now(), "
+                                                "note = 'its broker account was removed' WHERE account_id = %s AND user_id = %s AND mode = 'live' "
+                                                "AND status IN ('running', 'paused', 'stopping') RETURNING id", (aid, u["id"])).fetchall()]
+            _order_log(c, aid, "removed", {"broker": old["broker"], "client_id": old["client_id"], "stopped_deployments": deps})
             c.execute("DELETE FROM live_accounts WHERE id = %s AND user_id = %s", (aid, u["id"]))
-            return {"ok": True}
+            return {"ok": True, "stopped": len(deps)}
         req = {f[0] for f in _acc.FORMS[old["broker"]]["fields"] if f[3]}
         old = dict(old, sealed={k: v for k, v in old["sealed"].items() if k not in body.clear or k in req})   # an optional secret can be removed
         try:
             cid, public, sealed = _acc.check(old["broker"], body.values, old)
         except _acc.Bad as e:
             raise HTTPException(422, str(e))
+        if (old["public"] or {}).get("halted"):                  # 2026-12-14: an edit (a new secret …) never lifts "Stop all orders"
+            public = {**public, "halted": old["public"]["halted"]}
         if cid != old["client_id"] and c.execute("SELECT 1 FROM live_accounts WHERE user_id = %s AND broker = %s AND client_id = %s AND id <> %s",
                                                  (u["id"], old["broker"], cid, aid)).fetchone():
             raise HTTPException(409, "Another saved account has this ID")
@@ -1929,6 +2149,14 @@ def _own_account(c, aid, u):
     if r["broker"] not in ("shoonya", "flattrade"):
         raise HTTPException(422, "This account does not place orders")
     return r
+
+
+def _not_halted(r):
+    """2026-12-14: while "Stop all orders" is on (pressed, or set by a Lens safety limit) no route sends an order for this account."""
+    h = (r.get("public") or {}).get("halted")
+    if h:
+        why = h.get("why") if isinstance(h, dict) else str(h)
+        raise HTTPException(409, f"Orders are stopped for this account ({why}). Press Resume orders first.")
 
 
 def _order_log(c, aid, kind, detail, tag=None, oid=None, dep=None):
@@ -2068,6 +2296,7 @@ def broker_test_order(aid: int, u=Depends(current)):
 
     with pool.connection() as c:
         row = _own_account(c, aid, u)
+        _not_halted(row)
         n = _acc.broker_of(row)
         col = "shoonya" if row["broker"] == "shoonya" else "flattrade"
         try:
@@ -2229,6 +2458,8 @@ def broker_livetest(aid: int, body: LiveTestIn, u=Depends(current)):
         row = _own_account(c, aid, u)
         if not _acc.signed_today(row):
             raise HTTPException(422, "Sign in first (Connect or Auto login) — the test uses today's session")
+        if "never" in parts or "real" in parts:
+            _not_halted(row)
         if "real" in parts and body.confirm.strip().upper() != "REAL":
             raise HTTPException(422, "Type REAL to allow the real buy-and-sell trips")
         if ("never" in parts or "real" in parts) and not _hours.in_session("NSE"):
@@ -2332,6 +2563,30 @@ def broker_logout(aid: int, u=Depends(current)):
     return {"ok": True, "steps": [{"ok": True, "text": said}] + ([{"ok": False, "text": f"{live} live deployment(s) on this account cannot order until it signs in again"}] if live else [])}
 
 
+class HaltIn(BaseModel):
+    on: bool
+    confirm: str = Field("", max_length=20)
+
+
+@app.post("/api/brokers/{aid}/halt")
+def broker_halt(aid: int, body: HaltIn, u=Depends(current)):
+    """2026-12-14 (owner: "need proper control on every workflow"): Stop all orders — the live service sends NO new order and no modify for
+    this account within ~2 s (open entry orders cancelled; resting stop losses stay at the broker), kept through restarts and sign-ins, until
+    Resume orders (type RESUME). Lens also sets it by itself on a safety limit (refusals in a row, orders a minute / day, the session ended)."""
+    with pool.connection() as c:
+        acc = _own_account(c, aid, u)
+        if body.on:
+            c.execute("UPDATE live_accounts SET public = public || %s::jsonb WHERE id = %s",
+                      (json.dumps({"halted": {"why": "you pressed Stop all orders", "at": datetime.now(fy.IST).isoformat(timespec="seconds")}}), aid))
+            _order_log(c, aid, "halt", {"by": "owner"})
+        else:
+            if body.confirm.strip().upper() != "RESUME":
+                raise HTTPException(422, "Type RESUME to confirm — Lens will send orders for this account again")
+            c.execute("UPDATE live_accounts SET public = public - 'halted' WHERE id = %s", (aid,))
+            _order_log(c, aid, "resume", {"by": "owner"})
+    return {"ok": True, "halted": body.on, "broker": acc["broker"]}
+
+
 class SquareOffIn(BaseModel):
     confirm: str = Field(max_length=20)
 
@@ -2351,7 +2606,79 @@ def broker_squareoff(aid: int, body: SquareOffIn, u=Depends(current)):
         for r in rows:
             c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'stop', %s::jsonb)", (r["id"], day, json.dumps({"by": "square off"})))
         _order_log(c, aid, "squareoff", {"deployments": [r["id"] for r in rows]})
-    return {"ok": True, "stopped": len(rows), "broker": acc["broker"]}
+    return {"ok": True, "stopped": len(rows), "broker": acc["broker"], "halted": bool((acc.get("public") or {}).get("halted"))}
+
+
+def _signed_broker(c, row):
+    n = _acc.broker_of(row)
+    if not n.token:
+        raise HTTPException(422, f"{row['broker'].title()} is not signed in in Lens — sign in (Brokers → Connect), or check the broker's own app")
+    return n
+
+
+@app.get("/api/brokers/{aid}/open")
+def broker_open(aid: int, u=Depends(current)):
+    """owner 2026-12-14 ("check how many are there, then ask me to close all"): what the account holds and has working at the BROKER now — read
+    from the broker's own position and order books (also what Lens did not place), plus Lens's deployments still running on it"""
+    _rate("broker_open", str(aid), 120, 3600)
+    from .live import flatten
+    from .live.brokers.base import BrokerError
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        n = _signed_broker(c, row)
+        try:
+            got = flatten.look(n)
+        except BrokerError as e:
+            raise HTTPException(502, f"{row['broker'].title()} could not be read: {e}")
+        deps = c.execute("SELECT id, name, status FROM live_deployments WHERE account_id = %s AND user_id = %s AND mode = 'live' "
+                         "AND status IN ('running', 'paused', 'stopping') ORDER BY id", (aid, u["id"])).fetchall()
+    return {**got, "deployments": deps, "halted": bool((row.get("public") or {}).get("halted")), "broker": row["broker"],
+            "client": row["client_id"], "at": datetime.now(fy.IST).isoformat(timespec="seconds")}
+
+
+class CloseAllIn(Model):
+    confirm: str = Field(max_length=20)
+
+
+@app.post("/api/brokers/{aid}/closeall")
+def broker_closeall(aid: int, body: CloseAllIn, u=Depends(current)):
+    """Close everything at the broker (type CLOSE ALL): 1. every live deployment on the account is stopped and the account held (Stop all
+    orders) so nothing else sends orders for it; 2. every open order at the broker cancelled and every position closed with limit orders,
+    bounded, the positions read before every round (flatten.close_all); 3. what is still open, in words. The account STAYS held until Resume."""
+    if body.confirm.strip().upper() != "CLOSE ALL":
+        raise HTTPException(422, "Type CLOSE ALL to confirm")
+    _rate("closeall", str(aid), 10, 3600)
+    from .live import flatten
+    import time as _t
+    with pool.connection() as c:
+        row = _own_account(c, aid, u)
+        n = _signed_broker(c, row)
+        day = datetime.now(fy.IST).date()
+        deps = c.execute("UPDATE live_deployments SET status = 'stopping', updated_at = now() WHERE account_id = %s AND user_id = %s "
+                         "AND mode = 'live' AND status IN ('running', 'paused') RETURNING id", (aid, u["id"])).fetchall()
+        for r in deps:
+            c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'stop', %s::jsonb)", (r["id"], day, json.dumps({"by": "close all"})))
+        c.execute("UPDATE live_accounts SET public = public || %s::jsonb WHERE id = %s",
+                  (json.dumps({"halted": {"why": "you pressed Close everything at the broker", "at": datetime.now(fy.IST).isoformat(timespec="seconds")}}), aid))
+        _order_log(c, aid, "closeall", {"by": "owner", "deployments": [r["id"] for r in deps]})
+    _t.sleep(3.0)                                                # the live service sees the hold within 2 s: from here only this sends orders
+
+    def freeze_of(tsym):
+        with pool.connection() as c2:
+            col = "shoonya" if row["broker"] == "shoonya" else "flattrade"
+            x = c2.execute(f"SELECT freeze_qty FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND {col} = %s", (tsym,)).fetchone()
+        return int(x["freeze_qty"]) if x and x.get("freeze_qty") else None
+
+    def log(ok, text, kw):
+        try:
+            with pool.connection() as c3:
+                _order_log(c3, aid, "closeall", {"ok": ok, "text": text, **{k: v for k, v in kw.items() if k != "oid"}}, None, kw.get("oid"))
+        except Exception:                                        # noqa: BLE001 — the log never stops the closing
+            pass
+    res = flatten.close_all(n, freeze_of=freeze_of, log=log)
+    with pool.connection() as c:
+        _acc.keep_session(c, aid, n)
+    return {**res, "stopped": len(deps), "halted": True, "broker": row["broker"]}
 
 
 @app.get("/api/brokers/{aid}/orders")

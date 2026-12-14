@@ -86,17 +86,24 @@ def invariants(t):
     out.append(("Whole lots, each order ≤ the freeze quantity", not badq, badq[:3]))
     # an opposite position (no quant asked for it) may exist only for a moment — when a resting stop and target both fill before Lens can
     # read the book, which no software prevents — and must be closed again within 3 s; never left
+    # 2026-12-14: … or, when Lens cannot close it (stopped for the account, positions unreadable), an alert names it
     spans, since = [], None
     for h in sorted(ex.hist):
         if t.d * h[2] < 0 and since is None:
             since = h[0]
         elif t.d * h[2] >= 0 and since is not None:
-            spans.append(h[0] - since)
+            spans.append((since, h[0]))
             since = None
-    left = since is not None
-    worst = max(spans) if spans else 0.0
-    out.append(("No opposite position left (closed within 3 s if both orders fill at once)", not left and worst <= 3.0,
-                f"{len(spans)} moment(s), longest {worst:.2f} s" + (", STILL OPEN" if left else "")))
+    if since is not None:
+        spans.append((since, None))
+    now = time.time()
+    told = lambda a: any(e[0] == "alert" and "other way" in e[1].get("text", "") and c.tsym in e[1].get("text", "")   # noqa: E731
+                         for e in t.events)
+    bad = [(a, b) for a, b in spans if (b or now) - a > 3.0 and not told(a)]
+    worst = max(((b or now) - a for a, b in spans), default=0.0)
+    out.append(("No opposite position left (closed within 3 s if both orders fill at once, or named in an alert when Lens cannot)", not bad,
+                f"{len(spans)} moment(s), longest {worst:.2f} s" + (", STILL OPEN" if spans and spans[-1][1] is None else "")
+                + (" — named in an alert" if spans and not bad and worst > 3.0 else "")))
     over = [(h[2], h[3]) for h in ex.hist if t.d * h[2] > t.total]
     out.append(("Never more than the settings' quantity", not over, over[:2]))
     peak = peak_per_second([w[0] for w in list(t.st.wire) if w[1] in ("PlaceOrder", "ModifyOrder", "CancelOrder")])
@@ -106,8 +113,17 @@ def invariants(t):
     out.append(("No order sent twice (one per tag)", not dup, dup[:3]))
     noalgo = [p["tag"] for p in placed if p["algo"] != ALGO_ID]
     out.append(("Algo ID on every order", not noalgo, noalgo[:3]))
+    # 2026-12-14 (the runaway exit): once Lens stopped for the account nothing new reaches the broker, and no case ever sends more than the
+    # per-leg limit of orders for each of its legs
+    ha = t.desk.halted_at
+    late = [p["tag"] for p in placed if ha and p["t"] > ha + 0.5]
+    out.append(("Nothing sent after Lens stopped the account", not late, late[:3]))
+    cap = t.desk.max_leg * max(1, len(t.desk.legs))
+    out.append(("Orders bounded (≤ the per-leg limit × legs)", len(placed) <= cap, f"{len(placed)} orders, limit {cap}"))
     lens, broker = sum(L.qty for L in t.desk.legs.values()), t.held()
-    out.append(("Lens's count = the broker's position", lens == broker, f"Lens {lens}, broker {broker}"))
+    named = broker < 0 and spans and spans[-1][1] is None and told(spans[-1][0])       # held the other way, said in an alert (E70)
+    out.append(("Lens's count = the broker's position", lens == broker or (named and lens == 0), f"Lens {lens}, broker {broker}"
+                + (" (the other way — named in an alert)" if named else "")))
     opn = [o for o in ex.orders() if o.status == "open"]
     if t.end in ("flat", "none"):
         ok = broker == 0 and not opn
@@ -146,6 +162,7 @@ async def run_case(case, si):
         await asyncio.to_thread(login)
         desk = Desk(nb, lambda cc: box["t"].ltp(cc), on_event=lambda k, d: box["t"].events.append((k, d)), poll=0.1, relogin=relogin)
         t = T(case, st, nb, desk, c, P)
+        t.si = si
         box["t"] = t
         desk.on_protect = lambda key, which, q, a: t.protects.append((key, which, q, a))
         desk.start()

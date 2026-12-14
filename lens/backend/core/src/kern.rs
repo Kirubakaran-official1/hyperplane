@@ -64,6 +64,7 @@ const R_TXSL: f64 = 6.0;
 const R_TXTP: f64 = 7.0;
 const R_DSL: f64 = 8.0;
 const R_DTP: f64 = 9.0;
+const R_MAN: f64 = 10.0; // Lens Live: one leg squared off by you (owner 2026-12-14) — never re-entered
 const R_ADJ: f64 = 100.0;
 const WHY_NONE: f64 = -1.0; // held overnight
 const WHY_JOIN: f64 = -2.0; // the legs' own reasons joined
@@ -72,7 +73,8 @@ const WHY_JOIN: f64 = -2.0; // the legs' own reasons joined
 // minutes from entry / exit are clock minutes — each run day's calendar date (days since 1 Jan 1 AD) set by lc_set_days; none set: row-wise
 static DAY_ORD: std::sync::RwLock<Vec<i64>> = std::sync::RwLock::new(Vec::new());
 
-// Lens Live: the stop watcher's events of the trade lc_manage works on next — [leg place, minute, kind (1 trail moved, 2 stop, 4 take profit),
+// Lens Live: the stop watcher's events of the trade lc_manage works on next — [leg place, minute, kind (1 trail moved, 2 stop, 4 take profit,
+// 5 squared off by you),
 // price, stop after, best %, trails] each; None = the backtest (stops from the minute bars). Per thread: the optimizer never sets them.
 const LIVE_EVN: usize = 7;
 thread_local! {
@@ -486,6 +488,8 @@ impl<'a> K<'a> {
                         self.close(i, e[3], u, if e[6] != 0.0 { R_TSL } else { R_SL });
                     } else if e[2] == 4.0 {
                         self.close(i, e[3], u, R_TP);
+                    } else if e[2] == 5.0 {
+                        self.close(i, e[3], u, R_MAN);
                     }
                 }
             }

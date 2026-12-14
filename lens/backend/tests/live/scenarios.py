@@ -200,26 +200,35 @@ async def e10(t):
     t.end = "held"
 
 
-@ev("E11", "Entry", "Session expired while placing", "signs in again once, then exactly one order", "Daily 2-factor sign-in (SEBI)")
+@ev("E11", "Entry", "Session ended at the broker while placing", "Lens stops sending orders for the account — never signs in again by itself; "
+    "nothing at the exchange, said in an alert", "Daily 2-factor sign-in (SEBI); a logout at the broker stops Lens (2026-12-14)")
 async def e11(t):
     t.st.fails = [("PlaceOrder", "session")]
-    n, avg, why = await t.enter()
-    t.ok(n == t.qty and len(t.placed(":in")) == 1, f"filled {n}, {len(t.placed(':in'))} order")
-    t.ok(t.st.logins == 2, f"signed in {t.st.logins} times (2 expected)")
-    t.end = "held"
+    try:
+        n, avg, why = await t.enter()
+        t.ok(n == 0, f"nothing filled ({n}, {why})")
+    except SessionExpired:
+        t.ok(True, "raised")
+    t.ok(not t.placed(), f"{len(t.placed())} orders at the exchange (0)")
+    t.ok(t.st.logins == 1, f"signed in {t.st.logins} times (1 — never again by itself)")
+    t.ok(bool(t.desk.halted) and bool(t.alerts("STOPPED sending orders")), f"stopped for the account: {t.desk.halted}")
+    n2, _, why2 = await t.enter(key="7:2:0")
+    t.ok(n2 == 0 and "not sent" in why2 and not t.placed(), f"a later entry is not sent ({why2})")
+    t.end = "none"
 
 
-@ev("E12", "Entry", "No answer before the order reached the broker", "the failure is raised, nothing at the exchange, nothing sent again",
-    "A lost order is looked up, never re-sent blindly")
+@ev("E12", "Entry", "No answer before the order reached the broker", "the order book is read twice: it is not there, so the entry says "
+    "'not sent' (no error, nothing at the exchange, nothing sent again, the account keeps sending)", "A lost order is looked up, never re-sent blindly")
 async def e12(t):
     t.st.fails = [("PlaceOrder", "network")]
     try:
-        await t.enter()
-        t.ok(False, "the network failure was raised")
+        n, avg, why = await t.enter()
+        t.ok(n == 0 and "did not reach the broker" in why, f"not sent, said ({n}, {why})")
     except Network:
-        t.ok(True, "raised")
+        t.ok(False, "the network failure was raised out of the entry (2026-12-14: it must be handled)")
     t.ok(not t.placed(), f"{len(t.placed())} orders at the exchange")
     t.ok(len(t.wire("PlaceOrder")) == 1, f"{len(t.wire('PlaceOrder'))} PlaceOrder calls (1)")
+    t.ok(not t.desk.halted and not t.desk.legs[t.key].doubt, f"the account keeps sending ({t.desk.halted}, {t.desk.legs[t.key].doubt})")
     t.end = "none"
 
 
@@ -387,17 +396,23 @@ async def e27(t):
     t.end = "flat"
 
 
-@ev("E28", "Exit", "No buyer / seller for a while (illiquid)", "keeps trying, alerts after the retries, out when the market trades",
-    "A position is never left open")
+@ev("E28", "Exit", "No buyer / seller (illiquid)", "exit_retries + 1 tries, then Lens STOPS for the leg: an alert, the stop loss put back at "
+    "the broker, nothing more sent", "Never an endless loop of orders (2026-12-14)")
 async def e28(t):
     await t.filled_and_protected()
     t.ex.halt = True
-    job = asyncio.create_task(t.desk.exit(t.key, t.S, "rule"))
-    await t.until(lambda: t.alerts("not filled after"), 8)
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 20)
+    per = len(slices(t.qty, t.c))
+    outs = len(t.placed(":out"))
+    t.ok(outs == (t.S["exit_retries"] + 1) * per, f"{outs} exit orders ({(t.S['exit_retries'] + 1) * per})")
+    t.ok(bool(t.alerts("Lens STOPPED trying to exit")), "alert: stopped trying")
+    t.ok(t.desk.protected(t.key)[0], "the stop loss is back at the broker")
     t.ex.unhalt(t.c.tsym)
-    await asyncio.wait_for(job, 20)
-    t.ok(bool(t.alerts("not filled after")), "alert: exit not filled yet")
-    t.end = "flat"
+    for _ in range(3):                                           # the engine decides the exit again: nothing more is sent
+        await t.desk.exit(t.key, t.S, "rule")
+    await asyncio.sleep(0.3)
+    t.ok(len(t.placed(":out")) == outs, f"{len(t.placed(':out')) - outs} more exit orders after it stopped (0)")
+    t.end = "held_protected"
 
 
 @ev("E29", "Exit", "The broker refuses the exit once", "an alert, then the next exit fills", "A position is never left open")
@@ -417,13 +432,16 @@ async def e30(t):
     t.end = "flat"
 
 
-@ev("E31", "Exit", "Session expired during the exit", "signs in again, then out", "Daily 2-factor sign-in (SEBI)")
+@ev("E31", "Exit", "Session ended at the broker during the exit", "Lens stops for the account (no sign-in by itself); the stop / target "
+    "stay at the broker; no exit order", "A logout at the broker stops Lens (2026-12-14)")
 async def e31(t):
     await t.filled_and_protected()
     t.st.fails = [("CancelOrder", "session")]
     await t.desk.exit(t.key, t.S, "rule")
-    t.ok(t.st.logins == 2, f"signed in {t.st.logins} times")
-    t.end = "flat"
+    t.ok(t.st.logins == 1, f"signed in {t.st.logins} times (1)")
+    t.ok(bool(t.desk.halted), f"stopped for the account: {t.desk.halted}")
+    t.ok(not t.placed(":out"), f"{len(t.placed(':out'))} exit orders (0)")
+    t.end = "held_protected"
 
 
 @ev("E32", "Exit", "No answer to a cancel during the exit", "the cancel is tried again (safe), then out", "A position is never left open")
@@ -553,28 +571,33 @@ async def e44(t):
     t.end = "none"
 
 
-@ev("E45", "Broker down", "The broker does not answer at all", "the failure is raised, nothing at the exchange", "Never trade blind")
+@ev("E45", "Broker down", "The broker does not answer at all", "nothing at the exchange; Lens cannot tell whether its order arrived (no "
+    "answer, the order book unreadable), so it stops for the account and says so — the entry returns 'not sent' (2026-12-14: it used to raise)",
+    "Never trade blind")
 async def e45(t):
     t.st.fails = [("*", "network")] * 12
     try:
-        await t.enter()
-        t.ok(False, "the failure was raised")
+        n, _, why = await t.enter()
+        t.ok(n == 0 and "not sent" in why, f"not sent ({n}, {why})")
     except Network:
-        t.ok(True, "raised")
+        t.ok(False, "the failure was raised out of the entry")
     t.ok(not t.placed(), f"{len(t.placed())} orders")
+    t.ok(bool(t.desk.halted) and bool(t.alerts("STOPPED sending orders")), f"stopped for the account: {t.desk.halted}")
     t.end = "none"
 
 
-@ev("E46", "Broker down", "Session expired and signing in again fails", "the failure is raised, nothing sent", "Daily 2-factor sign-in (SEBI)")
+@ev("E46", "Broker down", "Session expired and signing in again fails", "nothing sent; Lens stops for the account (never signs in by "
+    "itself); the entry returns 'not sent'", "Daily 2-factor sign-in (SEBI)")
 async def e46(t):
     t.relogin_broken = True
     t.st.fails = [("PlaceOrder", "session")]
     try:
-        await t.enter()
-        t.ok(False, "the failure was raised")
+        n, _, why = await t.enter()
+        t.ok(n == 0 and "not sent" in why, f"not sent ({n}, {why})")
     except SessionExpired:
-        t.ok(True, "raised")
+        t.ok(False, "the failure was raised out of the entry")
     t.ok(not t.placed(), f"{len(t.placed())} orders")
+    t.ok(bool(t.desk.halted), f"stopped for the account: {t.desk.halted}")
     t.end = "none"
 
 
@@ -643,3 +666,273 @@ async def e52(t):
     t.ok(not t.placed(":tp"), f"{len(t.placed(':tp'))} target orders sent (0)")
     t.ok(t.desk.legs[t.key].tp_level == t.tp, f"the target kept for Lens to watch ({t.desk.legs[t.key].tp_level})")
     t.end = "held_protected"
+
+
+# ── 2026-12-14: the runaway-exit incident and every safety limit ──
+def _close_by_hand_on_first_exit(t):
+    """the owner closes the position at the broker by hand at the very moment Lens's first exit order arrives (inside the stand-in's lock)"""
+    box = {"done": False}
+
+    def hook(ex, o):
+        if ":out" in o.tag and not box["done"]:
+            box["done"] = True
+            ex.pos[o.tsym] = 0
+            ex.hist.append((time.time(), o.tsym, 0, "by hand"))
+    return hook
+
+
+@ev("E53", "Incident", "Closed by hand while Lens's exit works; the exit is refused for margin (the 14 Dec incident)",
+    "the refused exit is not repeated: Lens reads the position again, sees it closed and sends nothing more",
+    "Never an endless loop of orders; never sell what is not held")
+async def e53(t):
+    await t.filled_and_protected()
+    t.ex.margin_d = t.d
+    t.ex.hook = _close_by_hand_on_first_exit(t)
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "an entry leg failed"), 20)
+    per = len(slices(t.qty, t.c))
+    t.ok(len(t.placed(":out")) <= per, f"{len(t.placed(':out'))} exit orders (at most {per} — the one refused)")
+    t.ok(any(e[0] == "manual_close" for e in t.events), "said: closed at the broker")
+    t.ok(t.desk.legs[t.key].qty == 0, f"Lens counts {t.desk.legs[t.key].qty} held")
+    await asyncio.sleep(0.5)
+    t.ok(len(t.placed(":out")) <= per, "nothing more sent")
+    t.end = "flat"
+
+
+@ev("E54", "Incident", "Closed by hand before the exit, margin mode at the broker", "no exit order at all", "Never sell what is not held")
+async def e54(t):
+    await t.filled_and_protected()
+    t.ex.margin_d = t.d
+    t.ex.manual(t.c.tsym, -t.d * t.qty)
+    await t.desk.exit(t.key, t.S, "rule")
+    t.ok(not t.placed(":out"), f"{len(t.placed(':out'))} exit orders (0)")
+    t.end = "flat"
+
+
+@ev("E55", "Incident", "Kill switch at the broker: every order refused", "the exit refused twice → Lens stops the leg; the third refusal in a row "
+    "stops the whole account; later orders are never sent", "Refusals in a row stop Lens (2026-12-14)")
+async def e55(t):
+    await t.filled_and_protected()
+    t.st.always = {"PlaceOrder": "reject:Kill switch is enabled. Kindly disable it to place orders"}
+    n0 = len(t.wire("PlaceOrder"))
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 20)
+    t.ok(bool(t.desk.halted), f"stopped for the account: {t.desk.halted}")
+    n1 = len(t.wire("PlaceOrder"))
+    t.ok(n1 - n0 <= 3, f"{n1 - n0} orders tried after the kill switch (≤ 3)")
+    n2, _, why = await t.enter(key="7:2:0")
+    await t.desk.exit(t.key, t.S, "rule")
+    t.ok(len(t.wire("PlaceOrder")) == n1 and n2 == 0, f"nothing more sent ({len(t.wire('PlaceOrder')) - n1}; {why})")
+    t.ok(bool(t.alerts("STOPPED sending orders")), "alert: the account stopped")
+    t.end = "held"
+
+
+@ev("E56", "Incident", "Signed out at the broker, then an exit", "no exit order; Lens stops for the account; the stop / target stay; no call "
+    "with the ended session places anything", "A logout at the broker stops Lens (2026-12-14)")
+async def e56(t):
+    await t.filled_and_protected()
+    t.si.expire(t.st)
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 20)
+    n, _, why = await t.enter(key="7:2:0")
+    places = [x for x in t.st.after if x[1] == "PlaceOrder"]
+    t.ok(not places, f"{len(places)} orders tried with the ended session (0)")
+    t.ok(bool(t.desk.halted) and t.st.logins == 1, f"stopped ({t.desk.halted}), signed in {t.st.logins} time(s)")
+    t.end = "held_protected"
+
+
+@ev("E57", "Incident", "The positions cannot be read at the exit", "nothing is touched — the stop / target keep resting; no exit order",
+    "Never sell what cannot be seen")
+async def e57(t):
+    await t.filled_and_protected()
+    t.st.always = {"PositionBook": "network"}
+    c0 = len(t.wire("CancelOrder"))
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 20)
+    t.ok(not t.placed(":out") and len(t.wire("CancelOrder")) == c0, f"{len(t.placed(':out'))} exit orders, "
+         f"{len(t.wire('CancelOrder')) - c0} cancels (0, 0)")
+    t.ok(bool(t.alerts("could not be read")), "alert: positions unreadable")
+    t.end = "held_protected"
+
+
+@ev("E58", "Incident", "The deployment is stopped / deleted while its exit works (illiquid)", "the exit ends at its next try; nothing more is "
+    "sent for it", "A deleted quant sends nothing (2026-12-14)")
+async def e58(t):
+    await t.filled_and_protected()
+    t.ex.halt = True
+    t.S["exit_retries"] = 50
+    job = asyncio.create_task(t.desk.exit(t.key, t.S, "rule"))
+    await t.until(lambda: t.placed(":out"), 5)
+    t.desk.forget("7")
+    at = time.time()
+    await asyncio.wait_for(job, 20)
+    late = [p for p in t.placed() if p["t"] > at + 0.3]
+    t.ok(not late, f"{len(late)} orders after the deployment was stopped (0)")
+    await t.desk.exit(t.key, t.S, "rule")
+    t.ok(not [p for p in t.placed() if p["t"] > at + 0.3], "a later exit call sends nothing")
+    t.end = "held"
+
+
+@ev("E59", "Incident", "Stop all orders pressed while an exit works (illiquid)", "the exit ends at its next try; nothing more is sent",
+    "The owner's Stop works within seconds")
+async def e59(t):
+    await t.filled_and_protected()
+    t.ex.halt = True
+    t.S["exit_retries"] = 50
+    job = asyncio.create_task(t.desk.exit(t.key, t.S, "rule"))
+    await t.until(lambda: t.placed(":out"), 5)
+    t.desk.halt("you pressed Stop all orders")
+    at = time.time()
+    await asyncio.wait_for(job, 20)
+    late = [p for p in t.placed() if p["t"] > at + 0.3]
+    t.ok(not late, f"{len(late)} orders after Stop (0)")
+    t.end = "held"
+
+
+@ev("E60", "Control", "Stop all orders during an entry", "the open entry order is cancelled, nothing more is sent, nothing held",
+    "The owner's Stop works within seconds")
+async def e60(t):
+    t.ex.hook = lambda ex, o: ex.ltp.__setitem__(o.tsym, t.fav(5)) if ":in" in o.tag else None   # the entry never fills
+    t.S["entry_cancel_s"] = 2.0
+    job = asyncio.create_task(t.enter())
+    await t.until(lambda: t.placed(":in"), 5)
+    t.desk.halt("you pressed Stop all orders")
+    n, _, why = await asyncio.wait_for(job, 20)
+    first = t.ex.book.get(t.placed(":in")[0]["oid"])
+    t.ok(n == 0 and len(t.placed(":in")) == 1, f"filled {n}, {len(t.placed(':in'))} entry order (1)")
+    t.ok(first is not None and first.status == "cancelled", f"the open entry order cancelled ({first.status if first else None})")
+    t.end = "none"
+
+
+@ev("E61", "Control", "Resume orders after a stop", "nothing sent while stopped; after Resume the entry goes out and fills",
+    "Only the owner restarts orders")
+async def e61(t):
+    t.desk.halt("you pressed Stop all orders")
+    n, _, why = await t.enter()
+    t.ok(n == 0 and not t.placed(), f"while stopped: {n} filled, {len(t.placed())} orders ({why})")
+    t.desk.resume()
+    n2, _, _ = await t.enter()
+    t.ok(n2 == t.qty, f"after Resume: filled {n2}")
+    t.end = "held"
+
+
+@ev("E62", "Control", "Signed out in Lens (a pause), then signed in again", "orders wait while signed out and go out again after the sign-in",
+    "Nothing is sent without a session")
+async def e62(t):
+    t.desk.paused = "the broker account is signed out in Lens"
+    n, _, why = await t.enter()
+    t.ok(n == 0 and not t.placed(), f"while signed out: {n} filled ({why})")
+    t.desk.paused = None
+    n2, _, _ = await t.enter()
+    t.ok(n2 == t.qty, f"after the sign-in: filled {n2}")
+    t.end = "held"
+
+
+@ev("E63", "Limits", "More than the minute's order limit", "the account stops at the limit; later orders are never sent",
+    "Orders a minute capped (2026-12-14)")
+async def e63(t):
+    t.desk.max_min = 5
+    keys = [f"7:{k}:0" for k in range(8)]
+    t.total = 8 * t.qty
+    for k in keys:
+        await t.enter(key=k)
+    t.ok(len(t.placed(":in")) == 5, f"{len(t.placed(':in'))} entry orders (5 = the limit)")
+    t.ok(bool(t.desk.halted) and bool(t.alerts("new orders in one minute")), f"stopped: {t.desk.halted}")
+    t.end = "held"
+
+
+@ev("E64", "Limits", "The day's order limit", "the account stops at the limit", "Orders a day capped (2026-12-14)")
+async def e64(t):
+    t.desk.max_day = 3
+    t.total = 5 * t.qty
+    for k in range(5):
+        await t.enter(key=f"7:{k}:0")
+    t.ok(len(t.placed(":in")) == 3 and bool(t.desk.halted), f"{len(t.placed(':in'))} entry orders (3), stopped: {t.desk.halted}")
+    t.end = "held"
+
+
+@ev("E65", "Limits", "One leg's order limit (an exit that never fills)", "at most the leg's limit of orders, then Lens stops that leg",
+    "Orders a leg capped (2026-12-14)")
+async def e65(t):
+    t.desk.max_min = 10_000
+    t.desk.max_leg = 12
+    await t.filled_and_protected()
+    t.ex.halt = True
+    t.S.update(exit_retries=100, exit_every_s=0.02)
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 30)
+    mine = [p for p in t.placed() if p["tag"].startswith(t.key)]
+    t.ok(len(mine) <= 12, f"{len(mine)} orders for the leg (≤ 12)")
+    t.ok(bool(t.desk.legs[t.key].stuck) and bool(t.alerts("orders for one leg")), f"the leg stopped: {t.desk.legs[t.key].stuck}")
+    t.end = "held"
+
+
+@ev("E66", "Incident", "Refused for margin after being taken, again and again (no hand close)", "two refused exits, then Lens stops the leg; the "
+    "stop goes back only if it is accepted; nothing loops", "Never an endless loop of orders (2026-12-14)")
+async def e66(t):
+    await t.filled_and_protected()
+    t.ex.margin_d = t.d
+    t.ex.margin_text = "RED:Margin Shortfall:INR 99999.00 Available:INR 0.00"
+
+    def every_exit_refused(ex, o):
+        if ":out" in o.tag or (":sl" in o.tag and ex.placed and any(":out" in p["tag"] for p in ex.placed)):
+            o.status, o.reason = "rejected", "RED:Margin Shortfall:INR 99999.00 Available:INR 0.00"
+    t.ex.hook = every_exit_refused
+    await asyncio.wait_for(t.desk.exit(t.key, t.S, "rule"), 20)
+    per = len(slices(t.qty, t.c))
+    t.ok(len(t.placed(":out")) <= 2 * per, f"{len(t.placed(':out'))} exit orders (≤ {2 * per})")
+    t.ok(bool(t.desk.legs[t.key].stuck), f"the leg stopped: {t.desk.legs[t.key].stuck}")
+    n0 = len(t.placed())
+    await t.desk.exit(t.key, t.S, "rule")
+    t.ok(len(t.placed()) == n0, "a later exit call sends nothing")
+    t.end = "held"
+
+
+# ── 2026-12-14, found by the random regression (chaos.py) ──
+@ev("E67", "Incident", "A lost answer AND the order book cannot be read", "Lens stops for the account and the leg is in doubt (no new entry); when "
+    "the book answers, the order is found and its fill counted — Lens's count = the broker's, never doubled", "Never double a position")
+async def e67(t):
+    t.st.fails = [("PlaceOrder", "lost")] + [("OrderBook", "network")] * 3
+    n, avg, why = await t.enter()
+    L = t.desk.legs[t.key]
+    t.ok(n == 0 and "not sent" in why, f"the entry says not sent ({n}, {why})")
+    t.ok(bool(t.desk.halted) and bool(L.doubt) and bool(t.alerts("STOPPED sending orders")), f"stopped, in doubt ({t.desk.halted}; {L.doubt})")
+    await t.until(lambda: L.qty == t.qty, 5)
+    t.ok(L.qty == t.qty and bool(t.alerts("DID reach the broker")), f"found in the book and counted: Lens {L.qty}, broker {t.held()}")
+    t.desk.resume()
+    n2, _, why2 = await t.enter()
+    t.ok(n2 == t.qty and len(t.placed(":in")) == 1, f"a second entry signal is not sent ({len(t.placed(':in'))} entry orders; {why2})")
+    t.end = "held"
+
+
+@ev("E68", "Incident", "Part filled, then the next try gets no answer", "the entry returns what filled (no error) — Lens's count = the broker's",
+    "Partial fills counted exactly")
+async def e68(t):
+    t.ex.partial = {t.key + ":in0": 0.5}
+    t.st.fails = [("PlaceOrder", "ok"), ("PlaceOrder", "network")]
+    n, avg, why = await t.enter()
+    half = int(t.qty * 0.5)
+    t.ok(n == half and t.desk.legs[t.key].qty == half, f"held {n} ({half} expected) — {why}")
+    t.ok(t.held() == half, f"the broker holds {t.held()}")
+    t.end = "held"
+
+
+@ev("E69", "Incident", "Closed by hand, then the stop still resting at the broker fills", "the account is left holding it the other way: Lens "
+    "buys / sells back only what its stop closed, at once, and says so", "No position the quant did not ask for")
+async def e69(t):
+    t.S["tp_with_sl"] = False
+    await t.filled_and_protected()
+    t.ex.manual(t.c.tsym, -t.d * t.qty)
+    t.feed(t.sl)
+    await t.until(lambda: t.placed(":fix") and t.held() == 0 and not t.desk.legs[t.key].sl, 8)
+    t.ok(t.held() == 0, f"the account holds {t.held()} (0)")
+    t.ok(bool(t.placed(":fix")) and bool(t.alerts("other way")), f"{len(t.placed(':fix'))} order(s) closing the other way, said")
+    t.end = "flat"
+
+
+@ev("E70", "Incident", "Closed by hand, then the stop fills while Lens is stopped", "Lens sends nothing (stopped) — an alert names the "
+    "position held the other way", "Nothing sent after a stop; never left unsaid")
+async def e70(t):
+    t.S["tp_with_sl"] = False
+    await t.filled_and_protected()
+    t.ex.manual(t.c.tsym, -t.d * t.qty)
+    t.desk.halt("you pressed Stop all orders")
+    t.feed(t.sl)
+    await t.until(lambda: bool(t.alerts("other way")), 8)
+    t.ok(bool(t.alerts("other way")) and not t.placed(":fix"), f"said, nothing sent ({len(t.placed(':fix'))} fix orders)")
+    t.end = None

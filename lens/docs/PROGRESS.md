@@ -13,6 +13,23 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 (evening) **Every live trade under control** — Square off per leg and Square off all on the live page (lens-api →
+  `live_commands` → lens-live; the leg's stop cancelled first, bounded exit; the backtest of the day shows "squared off by you", core v22);
+  Brokers → **Close everything…** (reads positions + open orders, type CLOSE ALL → stops the account's deployments, holds the account,
+  cancels every order, closes with limit orders, shows what is left). Live page rebuilt: Overview / Indicators table ("–" when closed) /
+  Transactions table / Log with transaction numbers, dates, CSV / Orders at the broker; a log per leg. Two more chaos bugs fixed (20715,
+  20697). Tests: control_unit 27, written regression 1,400 / 1,400, livetest / exec_ticks / deploy_start units, kind-5 Rust = Python,
+  random regression 20,000 / 20,000 (seed 30001, 0 failed).
+- 2026-12-14 (evening) **Genetic search back on Rust (O1195)** — Python 3.12 `sum()` compensates plain floats only; `auto.J` adds in order
+  like Rust; the check now 0 of 300 different. Laptop engine restarted (core v22, Rust loaded).
+- 2026-12-14 (evening) **LIVE CHECK - Crude oil, 1 trade a day** (`deploy/live_check_crude.py`): CRUDEOILM call 2 strikes OTM (inside
+  the 5 strikes live streams), 1 trade a day, SL 10 % / TP 10 % / trail 5·3, out after 6 min, day SL ₹300.
+- 2026-12-14 **The runaway exit at Flattrade (~1,000 orders, 12:08 – 13:38) — fixed, not yet deployed.** Lens kept re-sending an exit for
+  a position the owner had closed by hand; nothing (kill switch, logout, removing the broker / quant, new secret) stopped it. New safety
+  layer in `live/orders.py`: account halt (3 refusals in a row, 30 orders a minute, 300 a day, session ended — never signs in again by
+  itself, account removed, Stop all orders), bounded exits that read the position first, lost answers looked up (never re-sent), the
+  "other way" check, every order checked again just before it leaves. Brokers page: Stop all orders / Resume orders…. Tests: written
+  regression 1,400 / 1,400; random (chaos) regression — see CLAUDE.md "the runaway exit". Details in CLAUDE.md (same title).
 - 2026-12-14 **Mid-session deployments start from their own minute** (`paper.from_deploy`): a fresh deployment replayed the whole day —
   Live would have sent orders for the morning's finished signals. `deploy_start_unit` + live regression 1,040 / 1,040 pass. Needs push +
   `lens/deploy/deploy.sh --live`. **LIVE CHECK quants** (`deploy/live_check_quants.py`): one buy-only quant for Paper + Live (₹6 cap, fits
@@ -105,26 +122,29 @@ _Last updated: 2026-12-14_
 - Storage format 2 (yearly packed files, bit-exact), incremental evening builds, disk alerts, housekeeping.
 
 ## Running now
-- O1188 (14 Dec 10:02) — Q636 genetic mutation, O1187's exact request, on the Rust search (core 21): ~1,900 settings a second
-  (O1187 on Python: ~13 a second). Laptop engine restarted 10:01 on the new image (idle; only lens-engine).
-- Nothing. Laptop day-file shrinking finished 13 Dec 13:28: 250 / 250 scripts in format 2, `data/blocks` = 5.8 GB.
+- Nothing on the server: **lens-live, lens-api and lens-login are STOPPED there since 14 Dec 13:38 IST** (the runaway exit). They come back
+  only with the fixed code (deploy steps in Pending 0). On the laptop `lens-lens-live-1` is stopped too (`docker start lens-lens-live-1`).
 
 ## Pending
-0. **Flattrade Live test PASSED 14 Dec 11:39** (server, after the quiet-contract deploy): 45 ✓ · 0 ✗ · 3 notes (no Algo ID — not
+0. **Deploy the runaway-exit fix (owner).** Until then the server's lens-live / lens-api / lens-login stay stopped. Steps: push from the PC →
+   on the server `cd ~/hyperplane && git pull && bash deploy/deploy.sh`, then `bash lens/deploy/deploy.sh --live` (type LIVE) → re-add the
+   Flattrade account → check Flattrade's positions / order book are clean → test Stop all orders / Resume on the Brokers page. Keep the
+   "LIVE CHECK - sell legs" quant in Paper only. The owner should confirm at Flattrade that no order came after 13:38 IST.
+1. **Flattrade Live test PASSED 14 Dec 11:39** (server, after the quiet-contract deploy): 45 ✓ · 0 ✗ · 3 notes (no Algo ID — not
    needed; stop-limit skipped — ₹875 free; trips −₹9.75). 3 real NIFTY CE buy trips: fill, broker position, stop resting, target watched by
    Lens, trail modified at the broker, exit, cleanup. Proves the wire for a 1-lot option BUY only. Not yet proven live: sell legs (margin),
    multi-leg / straddles, positional overnight, MCX / BFO / stock options, a stop actually triggered at the broker, a restart mid-trade.
    Advised: paper mode on the chosen quant first, then 1 lot live with enough funds; Shoonya Read only still to run.
-   **Today:** owner deploys the fix (--live), runs `deploy/live_check_quants.py`, deploys "LIVE CHECK - all exits" in Paper + Live
-   (Flattrade, 1 lot, day max loss ₹300) and the sell one in Paper; compare Paper vs Live trades; STOP all three afterwards.
-1. Owner: push the finder (both versions), improve one thing, the finder engine and the LENS Agent + deploy on the server (steps above).
-2. Owner follow-ups: real auto-login results on the server after the latest fixes; Telegram bot settings in the server's `lens/.env`.
-3. Aroon "equal = above" (strategy._aroon_equal): goes to the server with the owner's next push + deploy (lens-live too). Q550's run 1064 keeps
+   **After item 0 only:** "LIVE CHECK - all exits" in Paper + Live (Flattrade, 1 lot, day max loss ₹300), the sell one in Paper ONLY
+   (on 14 Dec it ran Live — that is where the runaway exit started); compare Paper vs Live trades; stop them afterwards.
+2. Owner: push the finder (both versions), improve one thing, the finder engine and the LENS Agent + deploy on the server (steps above).
+3. Owner follow-ups: real auto-login results on the server after the latest fixes; Telegram bot settings in the server's `lens/.env`.
+4. Aroon "equal = above" (strategy._aroon_equal): goes to the server with the owner's next push + deploy (lens-live too). Q550's run 1064 keeps
    its old result — Copy and edit to see the new one.
-4. Qubit: the owner's first fill with Copy for Claude v2 → paste Claude's reply (its "GUIDE UPDATE:") → merge into `Q_IND` / `qubit-qf.js` /
+5. Qubit: the owner's first fill with Copy for Claude v2 → paste Claude's reply (its "GUIDE UPDATE:") → merge into `Q_IND` / `qubit-qf.js` /
    `QM_GUIDE`, rebuild lens-web. Unconfirmed: Ichimoku outputs, Keltner / Aroon / Williams / FT / EMA-SMA-WMA-HMA option texts and field
    labels, Re-Entry, Positional, Transaction / Daily targets, Book Profit, the MANUAL indicator types.
-5. Offered, not accepted yet: a configurable deployment cap (MAX_DEPLOY = 20); a server speed test.
+6. Offered, not accepted yet: a configurable deployment cap (MAX_DEPLOY = 20); a server speed test.
 
 ## Standing rules (short — details in CLAUDE.md and memory)
 - Never print / commit secrets (`.env`, `lens/.env`, config.ini, broker keys, LENS_SECRET, LENS_ADMIN_KEY); edit `lens/.env` only by appending.

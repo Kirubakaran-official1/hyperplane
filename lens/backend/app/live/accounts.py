@@ -55,7 +55,7 @@ CREATE INDEX IF NOT EXISTS live_accounts_user ON live_accounts (user_id);
 -- every order Lens sends or the broker reports for an account (2026-12-11): placed / order (a status) / cancel / modify / entry / exit / alert / test
 CREATE TABLE IF NOT EXISTS live_orders (
   id bigserial PRIMARY KEY,
-  account_id bigint NOT NULL REFERENCES live_accounts(id) ON DELETE CASCADE,
+  account_id bigint REFERENCES live_accounts(id) ON DELETE SET NULL,
   dep_id bigint,
   at timestamptz NOT NULL DEFAULT now(),
   day date NOT NULL DEFAULT (now() AT TIME ZONE 'Asia/Kolkata')::date,
@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS live_orders (
   oid text,
   detail jsonb NOT NULL DEFAULT '{}'::jsonb);
 CREATE INDEX IF NOT EXISTS live_orders_acc ON live_orders (account_id, id DESC);
+-- 2026-12-14: removing an account deleted its whole order log (ON DELETE CASCADE) — the audit trail of a runaway exit was lost. The log is
+-- kept now (the account id set to NULL; the removal itself is logged with the broker and client id first)
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'live_orders_account_id_fkey' AND confdeltype = 'c') THEN
+    ALTER TABLE live_orders ALTER COLUMN account_id DROP NOT NULL;
+    ALTER TABLE live_orders DROP CONSTRAINT live_orders_account_id_fkey;
+    ALTER TABLE live_orders ADD CONSTRAINT live_orders_account_id_fkey FOREIGN KEY (account_id) REFERENCES live_accounts(id) ON DELETE SET NULL;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS live_orders_dep ON live_orders (dep_id, id DESC);
 -- the Live test of an account (2026-12-13, Brokers → Live test): its parts, every step in words, the outcome (brokercheck.py)
 CREATE TABLE IF NOT EXISTS live_checks (
@@ -101,10 +110,11 @@ def keep_session(c, aid, n, who=None, note=""):
         sealed["session"] = seal("session", n.token)
     else:
         sealed.pop("session", None)
-    public.update(actid=n.actid, session_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), note=note,
-                  **({"name": who.get("name")} if who and who.get("name") else {}))
-    c.execute("UPDATE live_accounts SET sealed = %s::jsonb, public = %s::jsonb, status = %s, updated_at = now() WHERE id = %s",
-              (to_json(sealed), to_json(public), "connected" if n.token else "error", aid))
+    new = dict(actid=n.actid, session_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), note=note,
+               **({"name": who.get("name")} if who and who.get("name") else {}))
+    # 2026-12-14: only these keys are written (public || new) — a "Stop all orders" flag written meanwhile by the live service is never lost
+    c.execute("UPDATE live_accounts SET sealed = %s::jsonb, public = public || %s::jsonb, status = %s, updated_at = now() WHERE id = %s",
+              (to_json(sealed), to_json(new), "connected" if n.token else "error", aid))
 
 
 

@@ -806,6 +806,8 @@ class Run:
                     self.close(L, px, u, "trailing stop loss" if L["trails"] else "stop loss")
                 elif kind == 4:
                     self.close(L, px, u, "take profit")
+                elif kind == 5:                                   # Lens Live: this leg squared off by you (never re-entered)
+                    self.close(L, px, u, "squared off by you")
 
     def close_plan(self, legs, di, end):
         """(the last minute today, held overnight?, why it closes then) — positional: held until the day N trading days before the

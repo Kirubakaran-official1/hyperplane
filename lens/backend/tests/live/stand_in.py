@@ -39,8 +39,12 @@ class Exchange(Sim):
         super().__init__()
         self.hist = []                 # (time, tsym, net position, how)
         self.halt = False
-        self.hook = None               # fn(exchange, order) — inside the lock: change self.ltp directly
+        self.hook = None               # fn(exchange, order) — inside the lock: change self.ltp / self.pos directly (never self.manual)
         self.placed = []               # dicts: the orders as the broker received them
+        self.margin_d = 0              # 2026-12-14 margin mode: +1 / −1 = the case's direction; an order that would open a position the OTHER
+        #                                way is taken, then REJECTED in the book for margin (what Flattrade did when the owner had closed by hand)
+        self.margin_text = "RED:Margin Shortfall:INR 1300.00 Available:INR 881.70"
+        self.margin_by = {}            # tsym → direction (several legs of both sides in one case: chaos.py)
 
     def _fill(self, o, n, px):
         super()._fill(o, n, px)
@@ -60,6 +64,10 @@ class Exchange(Sim):
             self.book[oid] = o
             if self.hook:
                 self.hook(self, o)
+            md = self.margin_by.get(c.tsym, self.margin_d)
+            if md and md * (self.pos.get(c.tsym, 0) + (int(qty) if side == "B" else -int(qty))) < 0:
+                o.status, o.reason = "rejected", self.margin_text
+                return oid
             self._match(c.tsym)
             return oid
 
@@ -80,6 +88,8 @@ class CaseState:
         self.cid, self.broker = cid, broker
         self.ex = Exchange()
         self.fails = []                # [(endpoint or "*", kind)] — used in order, each once
+        self.always = {}               # endpoint → kind, every call (a kill switch: {"PlaceOrder": "reject:…"}) — after the one-shot fails
+        self.after = []                # (time, endpoint) of every call made with a session the broker had ended (logout)
         self.tokens = set()
         self.wire = []                 # (time, endpoint, jData) of every signed-in call
         self.logins = 0
@@ -90,12 +100,12 @@ class CaseState:
             for i, (e, kind) in enumerate(self.fails):
                 if e in (ep, "*"):
                     return self.fails.pop(i)[1]
-        return None
+            return self.always.get(ep) or self.always.get("*")
 
 
 class StandIn:
     def __init__(self):
-        self.cases, self.tokens = {}, {}
+        self.cases, self.tokens, self.expired = {}, {}, {}
         self.lock = threading.Lock()
         self.n = itertools.count(1)
         me = self
@@ -132,11 +142,15 @@ class StandIn:
             if st:
                 for t in st.tokens:
                     self.tokens.pop(t, None)
+                for t in [k for k, v in self.expired.items() if v is st]:
+                    self.expired.pop(t, None)
 
     def expire(self, st):
+        """the session ended at the broker (the owner signed out there): every later call with it is refused — and counted (st.after)"""
         with self.lock:
             for t in st.tokens:
                 self.tokens.pop(t, None)
+                self.expired[t] = st
             st.tokens.clear()
 
     def _token(self, st):
@@ -184,6 +198,10 @@ class StandIn:
             return self._send(h, {"stat": "Ok", "susertoken": self._token(st), "uid": "SH_TEST", "actid": "SH_TEST"})
         st = self.tokens.get(key)
         if st is None:
+            gone = self.expired.get(key)
+            if gone is not None:
+                with gone.lock:
+                    gone.after.append((time.time(), ep))
             return self._send(h, {"stat": "Not_Ok", "emsg": "Session Expired :  Invalid Session Key"})
         if st.broker != broker:
             return self._send(h, {"stat": "Not_Ok", "emsg": "Invalid Input : wrong broker"})
@@ -249,7 +267,8 @@ class StandIn:
             pos = ex.positions()
             if not pos:
                 return {"stat": "Not_Ok", "emsg": "Error Occurred : 5 \"no data\""}
-            return [{"stat": "Ok", "tsym": k, "netqty": str(v)} for k, v in pos.items()]
+            return [{"stat": "Ok", "exch": "NFO", "tsym": k, "netqty": str(v), "prd": "M", "ti": "0.05",
+                     **({"lp": f"{ex.ltp[k]:.2f}"} if ex.ltp.get(k) is not None else {})} for k, v in pos.items()]
         if ep == "Limits":
             return {"stat": "Ok", "cash": "500000.00", "marginused": "0.00"}
         if ep == "Logout":

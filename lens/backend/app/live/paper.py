@@ -37,6 +37,63 @@ CREATE TABLE IF NOT EXISTS live_events (
 CREATE INDEX IF NOT EXISTS live_events_dep ON live_events (dep_id, id DESC);
 """
 
+# owner 2026-12-14 ("a square off button for each leg … no zombie triggers"): what the page asks the live service to do now — one row per
+# request, done once by lens-live within ~2 s (commands()), its answer in words; a request not picked up in 2 minutes expires (never acted on late)
+COMMANDS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_commands (
+  id bigserial PRIMARY KEY, dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, kind text NOT NULL,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb, status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'working', 'done', 'failed')),
+  result text NOT NULL DEFAULT '', at timestamptz NOT NULL DEFAULT now(), done_at timestamptz);
+CREATE INDEX IF NOT EXISTS live_commands_dep ON live_commands (dep_id, id DESC);
+CREATE INDEX IF NOT EXISTS live_commands_pending ON live_commands (id) WHERE status = 'pending';
+"""
+
+SCHEMA += COMMANDS_SCHEMA
+
+
+def derived_ops(raw):
+    """the quant's Math / Previous value / Signal items → the operands the engine reads (strategy._normalize's own conversion) — the live
+    indicators table shows their values too; an item that cannot be read gives None (shown as –)"""
+    from ..engine import strategy as S
+    from ..engine.indicators import CATALOGUE
+    tok = S._SES.set(S.session_of((raw or {}).get("index")))
+    ids, der = {}, {}
+    try:
+        for x in (raw or {}).get("indicators") or []:
+            i, t = x.get("id"), x.get("type")
+            if not i:
+                continue
+            try:
+                if t == "math":
+                    der[i] = S._expr(x["expr"], ids, i, der) if "expr" in x else {"math": [S._operand(x.get("left"), ids, i, der), x.get("op"),
+                                                                                          S._operand(x.get("right"), ids, i, der)]}
+                elif t == "signal":
+                    der[i] = {"cond": S._condition(x.get("cond"), ids, i, derived=der)}
+                elif t == "prev":
+                    der[i] = S._operand({"ind": x.get("of"), "out": x.get("out") or ids[x.get("of")][0], "ago": x.get("n", 1)}, ids, i)
+                elif t in CATALOGUE:
+                    ids[i] = tuple(CATALOGUE[t][1])
+                    continue
+                else:
+                    continue
+            except Exception:                                    # noqa: BLE001
+                der[i] = None
+            ids[i] = ("value",)
+    finally:
+        S._SES.reset(tok)
+    return der
+
+
+def _at(arr, i):
+    try:
+        if i < 0 or i >= len(arr):
+            return None
+        v = float(arr[i])
+    except (TypeError, ValueError, IndexError):
+        return None
+    return None if v != v else round(v, 4)
+
+
 # the execution settings (Qubit's "Deploy Strategy in Live" dialog) — Paper fills at the engine's own prices and keeps them for Live
 SETTINGS = {
     # the defaults (owner 2026-12-11, "keep this as the default"): NRML · entry buffer 1 % · cancel after 120 s · 3 retries every 3 s · exit buffer
@@ -521,9 +578,71 @@ class Deployment:
         for e in fix:
             self.seen[ekey(e)] = eprice(e)
         st["fix"] = [list(e) for e in fix]
+        try:                                                      # owner 2026-12-14: "the live indicators calculation in a table"
+            st["ind"] = self.ind_values(run, u)
+        except Exception:                                        # noqa: BLE001 — never stops a step
+            traceback.print_exc()
         if self.s["options"].get("positional"):
             st["carry"], st["carry_in"] = (None if stop else run.carry_out()), self.carry_in     # (stopped: what was held is squared off)
         return st
+
+    def ind_values(self, run, u):
+        """{indicator id: {output: [now, the candle before]}} at minute u — every output of every indicator, the Math / Previous value / Signal
+        items too (as the engine reads them); None = no value (shown as –)"""
+        out = {}
+        tfs = {x["id"]: int(x.get("tf") or 1) for x in self.s.get("indicators") or []}
+        for iid, vals in (getattr(run, "vals", None) or {}).items():
+            o = {}
+            for name, arr in (vals or {}).items():
+                if "@" in str(name) or str(name).startswith("_"):
+                    continue
+                o[name] = [_at(arr, u), _at(arr, u - tfs.get(iid, 1))]
+            out[iid] = o
+        if getattr(self, "_derived", None) is None:
+            self._derived = derived_ops(self.row.get("strategy"))
+        for iid, op in self._derived.items():
+            if op is None:
+                continue
+            try:
+                arr = run.operand(op)
+            except Exception:                                    # noqa: BLE001
+                continue
+            out[iid] = {"value": [_at(arr, u), _at(arr, u - 1)]}
+        return out
+
+    def square_leg(self, tno, k, px):
+        """owner 2026-12-14 ("a square off button for each leg"): one leg closed now at px — the engine closes it there on its next step (live
+        event kind 5, "squared off by you": never re-entered), its stop watcher row is dropped (nothing more fires for it) → the rows to store"""
+        from .hours import now_ist
+        n = now_ist()
+        u = n.hour * 60 + n.minute - self.open_min
+        a = self.armed.pop((tno, k), None)
+        run = getattr(self, "last_run", None)
+        L = run._trs[tno]["legs"][k] if run is not None and tno in run._trs and k < len(run._trs[tno]["legs"]) else {}
+        best, trails = float(L.get("best") or 0.0), int(L.get("trails") or 0)
+        if a is not None:
+            best, trails = float(a["row"][11]), int(a["row"][12])
+        d = int(L.get("dir") or (a or {}).get("dir") or 1)
+        self.ticks.setdefault((tno, k), []).append((u, 5, float(px), float("nan"), best, trails))
+        det = {"tno": tno, "k": k, "u": u, "kind": 5, "price": float(px), "sl": None, "best": best, "trails": trails, "ts": int(n.timestamp())}
+        e = ("out", tno, k, u, round(float(px) * (1 - d * self.slip), 4), "squared off by you")
+        self.seen[ekey(e)] = eprice(e)
+        rows = [("tick", det), ("paper_out", {"e": list(e), "tick": True, "by": "you"})]
+        self.hub.watch_put(self.id, [x["row"] for x in self.armed.values() if x.get("live", True) and x.get("row")])
+        return rows
+
+    def leg_price(self, tno, k):
+        """the open leg's last price now (the live feed), None when not streamed"""
+        run = getattr(self, "last_run", None)
+        if run is None or tno not in run._trs or k >= len(run._trs[tno]["legs"]):
+            return None
+        L = run._trs[tno]["legs"][k]
+        i = self.leg_inst(L.get("ref"), L.get("script"))
+        if i is None:
+            return None
+        with self.hub.lock:
+            v = self.hub.bars.last(2)[i][0]
+        return None if v != v else float(v)
 
     def checklist(self, run, u):
         check = []
@@ -738,6 +857,9 @@ async def run(hub, stop, pool):
                         save_rows(c, k, d.today, rows_)
                 if k not in want or want[k]["status"] not in ("running", "paused", "stopping"):
                     d.disarm()
+                    ex = getattr(d, "exec", None)
+                    if ex is not None:                            # 2026-12-14: stopped / deleted → its running exits end, nothing more sent
+                        ex.desk.forget(k)
                 elif d.today == today:
                     handed[k] = d.armed                           # rebuilt in the day (a pause …): the new one knows the watched legs
         for k, r in want.items():
@@ -854,20 +976,44 @@ async def run(hub, stop, pool):
                     from . import notify
                     notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}")
                 dep = int(tag.split(":")[0]) if tag.split(":")[0].isdigit() else None
+                row = (dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str))
                 try:
                     with pool.connection() as c3:
                         c3.execute("INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
-                                   (aid, dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str)))
-                except Exception:                                # noqa: BLE001
-                    pass
+                                   (aid,) + row)
+                except Exception:                                # noqa: BLE001 — 2026-12-14: the account removed → still logged (no account id)
+                    try:
+                        with pool.connection() as c3:
+                            c3.execute("INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (NULL, %s, %s, %s, %s, %s::jsonb)",
+                                       row)
+                    except Exception:                            # noqa: BLE001
+                        pass
 
-            desk = Desk(n, ltp, on_event=on_event, relogin=None if shadow else relogin)
+            desk = Desk(n, ltp, on_event=on_event, relogin=None)   # 2026-12-14: never signs in again by itself
+            desk.aid, desk.shadow = aid, shadow
+            desk.session_at = (acc.get("public") or {}).get("session_at")
+            if not shadow:
+                def on_halt(why, aid=aid):
+                    with pool.connection() as c5:
+                        c5.execute("UPDATE live_accounts SET public = public || %s::jsonb WHERE id = %s",
+                                   (json.dumps({"halted": {"why": why, "at": datetime.now(fy.IST).isoformat(timespec="seconds")}}), aid))
+                desk.on_halt = on_halt
+                h = (acc.get("public") or {}).get("halted")
+                if h:
+                    desk.halted = (h.get("why") if isinstance(h, dict) else str(h)) or "stopped"
+                    desk.flag_seen = True
 
             def on_protect(key, which, q, avg):
                 dd = deps.get(int(key.split(":")[0]))
                 if dd is not None and getattr(dd, "exec", None) is not None:
                     dd.exec.protect_filled(key, which, q, avg)
             desk.on_protect = on_protect
+
+            def on_adopted(key, q):
+                dd = deps.get(int(key.split(":")[0]))
+                if dd is not None and getattr(dd, "exec", None) is not None:
+                    dd.exec.adopted(key, q)
+            desk.on_adopted = on_adopted
             desk.start()
             desks[dkey] = desk
         return Exec(d, desks[dkey], pool, acc)
@@ -932,15 +1078,108 @@ async def run(hub, stop, pool):
                             ex.alert("The broker's positions differ from Lens's: " + ", ".join(f"{t}: Lens {a}, broker {b}" for t, (a, b) in diff.items()))
                 last[dk] = diff
 
+    async def guard_accounts(_accs):
+        """2026-12-14 (the owner removed the account, signed out, stopped and deleted the quant — and orders still went out): each real
+        account's order desk follows its row every 2 s — removed → stopped for good; signed out in Lens → stopped; "Stop all orders" →
+        stopped; "Resume orders" (the flag cleared) → sending again with the current session; a new sign-in → the new session used"""
+        real = {k: dk for k, dk in desks.items() if not getattr(dk, "shadow", False)}
+        if not real:
+            return
+        with pool.connection() as c:
+            rows = {r["id"]: r for r in c.execute("SELECT id, broker, client_id, status, sealed, public FROM live_accounts WHERE id = ANY(%s)",
+                                                  (list(real),)).fetchall()}
+        for aid, dk in real.items():
+            r = rows.get(aid)
+            if r is None:
+                dk.halt("the broker account was removed from Lens", persist=False)
+                continue
+            pub = r.get("public") or {}
+            if pub.get("halted"):
+                h = pub["halted"]
+                dk.halt((h.get("why") if isinstance(h, dict) else str(h)) or "Stop all orders", persist=False)
+                dk.flag_seen = True
+                continue
+            if dk.halted and not getattr(dk, "flag_seen", False):  # stopped here but not yet in the database: written now (never resumed
+                if dk.on_halt:                                     # by a failed write)
+                    dk.on_halt(dk.halted)
+                continue
+            signed = "session" in (r.get("sealed") or {}) and r.get("status") == "connected"
+            if not signed:                                        # no session in Lens: orders wait (nothing could go out anyway) and go
+                if not dk.paused:                                 # out again after the next sign-in — a pause, not a stop
+                    dk.paused = "the broker account is signed out in Lens"
+                    dk.ev("alert", text="Orders wait — the broker account is signed out in Lens. They can go out again after the next sign-in.")
+                continue
+            if dk.paused:                                         # signed in again: the new session
+                dk.paused = None
+                dk.b = await asyncio.to_thread(_accs.broker_of, r)
+                dk.session_at = pub.get("session_at")
+                dk.ev("alert", text="Signed in again — Lens can send orders for this account again.")
+            if dk.halted:                                         # the owner cleared the flag (Resume orders): sending again, a fresh session
+                dk.resume(await asyncio.to_thread(_accs.broker_of, r))
+                dk.flag_seen = False
+                dk.session_at = pub.get("session_at")
+                continue
+            if pub.get("session_at") != getattr(dk, "session_at", None):   # signed in again (Connect): the new session
+                dk.b = await asyncio.to_thread(_accs.broker_of, r)
+                dk.session_at = pub.get("session_at")
+
+    async def do_commands():
+        """the page's requests (live_commands, owner 2026-12-14): each done ONCE, now — a request older than 2 minutes is never acted on (it
+        expires with a note), one for a deployment this service is not running fails in words"""
+        with pool.connection() as c:
+            c.execute("UPDATE live_commands SET status = 'failed', done_at = now(), result = 'Not picked up within 2 minutes — nothing was done' "
+                      "WHERE status = 'pending' AND at < now() - interval '2 minutes'")
+            todo = c.execute("UPDATE live_commands SET status = 'working' WHERE id IN (SELECT id FROM live_commands WHERE status = 'pending' "
+                             "ORDER BY id LIMIT 20) RETURNING id, dep_id, kind, detail").fetchall()
+        for cmd in todo:
+            ok, words, rows = False, "", []
+            d = deps.get(cmd["dep_id"])
+            try:
+                if d is None:
+                    words = "This deployment is not running in Lens Live now — nothing was done"
+                elif cmd["kind"] == "square_leg":
+                    tno, k = int(cmd["detail"]["tno"]), int(cmd["detail"]["k"])
+                    ex = getattr(d, "exec", None)
+                    if ex is not None:
+                        ok, words, rows = await ex.square_leg(tno, k)
+                    else:
+                        px = d.leg_price(tno, k)
+                        if px is None:
+                            words = "No live price for this leg's contract right now — try again in a moment"
+                        else:
+                            rows = d.square_leg(tno, k, px)
+                            ok, words = True, f"Closed in Paper at ₹{px:,.2f}"
+                else:
+                    words = f"Unknown request '{cmd['kind']}'"
+            except Exception as e:                               # noqa: BLE001
+                traceback.print_exc()
+                words = f"Failed: {type(e).__name__}: {e}"[:300]
+            with pool.connection() as c:
+                if rows and d is not None:
+                    save_rows(c, d.id, d.today, rows)
+                c.execute("UPDATE live_commands SET status = %s, result = %s, done_at = now() WHERE id = %s",
+                          ("done" if ok else "failed", words, cmd["id"]))
+                c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'command', %s::jsonb)",
+                          (cmd["dep_id"], datetime.now(fy.IST).date(), json.dumps({"kind": cmd["kind"], **(cmd["detail"] or {}), "ok": ok, "result": words})))
+
     async def commands():
         """every 2 s (2026-12-12): a deployment set to Stop — one by one, or every one of an account by "Square off" — exits what it holds NOW,
         not at the next minute's step (that step still finishes the stop: nothing is sent twice); and from 08:50, while a market is open, a
         live deployment whose broker is not signed in today → a Telegram reminder (Shoonya / Flattrade sign in on their own page each day)"""
+        from . import accounts as _accs
         from . import hours, notify
         n = 0
         while not stop.is_set():
             await asyncio.sleep(2)
             n += 1
+            try:
+                await guard_accounts(_accs)
+            except Exception:                                    # noqa: BLE001
+                traceback.print_exc()
+            try:
+                await do_commands()
+            except Exception:                                    # noqa: BLE001
+                traceback.print_exc()
             try:
                 with pool.connection() as c:
                     rows = c.execute("SELECT id FROM live_deployments WHERE status = 'stopping' AND mode = 'live'").fetchall()

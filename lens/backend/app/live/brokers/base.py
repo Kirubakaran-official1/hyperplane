@@ -94,6 +94,10 @@ class Broker:
         """→ a dict of the broker's own numbers (a read-only check)"""
         return {}
 
+    def position_rows(self):
+        """→ the position book as rows {exch, tsym, netqty, prd, lp, ti} (Close everything at the broker reads these)"""
+        return [{"exch": "", "tsym": t, "netqty": str(q), "prd": "M"} for t, q in self.positions().items()]
+
 
 def round_tick(p, tick, up):
     """a price on the contract's step: up for a buy limit (pay at most this), down for a sell"""

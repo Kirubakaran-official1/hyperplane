@@ -53,9 +53,23 @@ export function Brokers() {
 // owner 2026-12-11 ("I want to test placing the order in Shoonya"): sign in (read-only) and a real test order that cannot fill, cancelled at once
 function Orders({ a, reload }) {
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
-  const [sq, setSq] = useState(null);                                     // the square-off pop-up: {text}
+  const [ca, setCa] = useState(false);                                    // Close everything at the broker (2026-12-14)
   const [out, setOut] = useState(false);                                  // the log-out pop-up
   const [lt, setLt] = useState(false);                                    // the Live test pop-up (2026-12-13)
+  const [res, setRes] = useState(null);                                   // the Resume orders pop-up: {text, err}
+  const stopAll = async () => {                                           // 2026-12-14 incident: one click, no question — stops every order at once
+    setBusy("halt"); setMsg(null);
+    try { await api(`/api/brokers/${a.id}/halt`, { method: "POST", json: { on: true } });
+      setMsg({ ok: true, lines: ["Stopped. Lens sends no new order and no change for this account within 2 seconds — until you press Resume orders.",
+        "Stop losses already resting at the broker stay there. Check your positions at the broker."] }); reload(); }
+    catch (e) { setMsg({ ok: false, lines: [e.message] }); } finally { setBusy(""); }
+  };
+  const resume = async () => {
+    setBusy("resume");
+    try { await api(`/api/brokers/${a.id}/halt`, { method: "POST", json: { on: false, confirm: res.text } }); setRes(null);
+      setMsg({ ok: true, lines: ["Orders resumed for this account."] }); reload(); }
+    catch (e) { setRes({ ...res, err: e.message }); } finally { setBusy(""); }
+  };
   const steps = async (path, word) => {                                   // Validate / Log out (owner 2026-12-12): every step in words
     setBusy(word); setMsg(null);
     try { const r = await api(`/api/brokers/${a.id}/${path}`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(x => `${x.ok ? "✓" : "✗"} ${x.text}`) }); reload(); }
@@ -66,12 +80,6 @@ function Orders({ a, reload }) {
     setBusy("auto"); setMsg({ ok: true, lines: ["Signing in on the broker's own page… (about 20 seconds)"] });
     try { const r = await api(`/api/brokers/${a.id}/autologin`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(x => `${x.ok ? "✓" : "✗"} ${x.text}`) }); reload(); }
     catch (e) { setMsg({ ok: false, lines: [e.message] }); reload(); } finally { setBusy(""); }
-  };
-  const squareOff = async () => {                                         // owner 2026-12-12: "broker-wise square off"
-    setBusy("sq");
-    try { const r = await api(`/api/brokers/${a.id}/squareoff`, { method: "POST", json: { confirm: sq.text } }); setSq(null);
-      setMsg({ ok: true, lines: [r.stopped ? `${r.stopped} live deployment(s) on this account are being squared off now — their positions exit and resting stops are cancelled.` : "No live deployment is running on this account."] }); reload(); }
-    catch (e) { setSq({ ...sq, err: e.message }); } finally { setBusy(""); }
   };
   const p = a.public || {};
   const web = a.broker === "flattrade" || a.broker === "shoonya";         // their sign-in is the broker's own page
@@ -111,8 +119,16 @@ function Orders({ a, reload }) {
         <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button>
         <button type="button" className="sm" id={`bk-lt-${a.id}`} disabled={!!busy} onClick={() => setLt(true)}
           title="The complete live test of this account: reads, orders that cannot fill, and (if you allow) small real trips">Live test</button>
-        <button type="button" className="sm bk-danger" id={`bk-sq-${a.id}`} disabled={!!busy} onClick={() => setSq({ text: "" })}>Square off all</button></span>
+        <button type="button" className="sm bk-danger" id={`bk-ca-${a.id}`} disabled={!!busy} onClick={() => setCa(true)}
+          title="See every position and open order at the broker, then close them all">Close everything…</button>
+        {!p.halted && <button type="button" className="sm primary bk-danger" id={`bk-halt-${a.id}`} disabled={busy === "halt"} onClick={stopAll}
+          title="Stop every order Lens sends for this account — at once, no question asked">{busy === "halt" ? "Stopping…" : "Stop all orders"}</button>}</span>
     </div>
+    {p.halted && <div className="err-box bk-halted" id={`bk-halted-${a.id}`}>
+      <div><b>Lens is not sending orders for this account.</b> Why: {typeof p.halted === "object" ? p.halted.why : String(p.halted)}{p.halted.at ? ` · since ${fmt(p.halted.at)}` : ""}.</div>
+      <div>No entry, exit or stop change leaves Lens until you resume (Close everything at the broker still works). Stop losses already resting at the broker stay there — check your positions at the broker.</div>
+      <button type="button" className="sm" id={`bk-resume-${a.id}`} disabled={!!busy} onClick={() => setRes({ text: "" })}>Resume orders…</button>
+    </div>}
     {web && !a.connected && <div className="bk-paste">
       <input id={`bk-paste-${a.id}`} value={paste} onChange={e => setPaste(e.target.value)} placeholder="Back from the sign-in but not signed in? Paste the whole address here (or the code)"
         aria-label="The address the broker's sign-in page ended on" autoComplete="off" spellCheck={false} maxLength={2000}/>
@@ -126,17 +142,18 @@ function Orders({ a, reload }) {
       <div className="modal-f"><button type="button" onClick={() => setOut(false)}>Cancel</button>
         <button type="button" className="primary bk-danger" id="bk-out-ok" disabled={busy === "logout"} onClick={() => steps("logout", "logout")}>Log out</button></div>
     </div></div>}
-    {sq && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setSq(null)}><div className="modal" id="bk-sq-ask" role="dialog" aria-modal="true">
-      <div className="modal-h"><h3>Square off everything on {a.name} {a.client_id}?</h3></div>
-      <div className="modal-b"><p>Every <b>live deployment</b> on this account stops now: Lens exits what each one holds (limit orders, retried until out) and cancels
-        their resting stop-loss and target orders. Positions you traded yourself are not touched.</p>
-        <label className="fld">Type SQUARE OFF to confirm<input id="bk-sq-text" value={sq.text} autoFocus onChange={e => setSq({ text: e.target.value })}/></label>
-        {sq.err && <div className="err-box">{sq.err}</div>}</div>
-      <div className="modal-f"><button type="button" onClick={() => setSq(null)}>Cancel</button>
-        <button type="button" className="primary bk-danger" id="bk-sq-ok" disabled={sq.text.trim().toUpperCase() !== "SQUARE OFF" || busy === "sq"} onClick={squareOff}>
-          {busy === "sq" ? "Squaring off…" : "Square off now"}</button></div>
+    {res && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setRes(null)}><div className="modal" id="bk-res-ask" role="dialog" aria-modal="true">
+      <div className="modal-h"><h3>Resume orders on {a.name} {a.client_id}?</h3></div>
+      <div className="modal-b"><p>Lens will place, exit and change orders for this account again. Before you resume, check at the broker that the positions and
+        open orders are what you expect — Lens re-reads them and only exits what it still holds.</p>
+        <label className="fld">Type RESUME to confirm<input id="bk-res-text" value={res.text} autoFocus onChange={e => setRes({ text: e.target.value })}/></label>
+        {res.err && <div className="err-box">{res.err}</div>}</div>
+      <div className="modal-f"><button type="button" onClick={() => setRes(null)}>Cancel</button>
+        <button type="button" className="primary" id="bk-res-ok" disabled={res.text.trim().toUpperCase() !== "RESUME" || busy === "resume"} onClick={resume}>
+          {busy === "resume" ? "Resuming…" : "Resume orders"}</button></div>
     </div></div>}
     {lt && <LiveTest a={a} onClose={() => { setLt(false); reload(); }}/>}
+    {ca && <CloseAll a={a} onClose={() => { setCa(false); reload(); }}/>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>
       <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option (after 15:30: a Crude Oil option on MCX) of the nearest expiry at <b>half its last price</b>,
@@ -145,6 +162,74 @@ function Orders({ a, reload }) {
       <div className="modal-f"><button type="button" onClick={() => setAsk(false)}>Cancel</button><button type="button" className="primary" id="bk-test-ok" onClick={test}>Place and cancel</button></div>
     </div></div>}
   </div>);
+}
+
+// owner 2026-12-14 ("Square off on the broker also not working … it needs to check how many are there, then ask me to close all"): Close
+// everything at the broker. 1. reads the broker's own position and order books (also what Lens did not place) and the live deployments on the
+// account, and shows them; 2. typing CLOSE ALL stops those deployments, holds the account (Stop all orders) and closes every position with
+// limit orders after cancelling every open order (bounded, the positions read before every round); 3. shows each step and what is still open.
+const nf = v => v == null ? "–" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const rs = v => v == null ? "–" : `${v < 0 ? "−" : ""}₹${Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+function PosTable({ rows, id }) {
+  return <div className="tw"><table className="t" id={id}><thead><tr><th>Exchange</th><th>Contract</th><th className="num">Holds</th><th className="num">Last price</th><th className="num">Open P&L</th></tr></thead>
+    <tbody>{rows.map((p, i) => <tr key={i}><td>{p.exch}</td><td><b>{p.tsym}</b></td>
+      <td className="num"><span className={`dp-side ${p.qty > 0 ? "b" : "s"}`}>{p.qty > 0 ? "LONG" : "SHORT"}</span> {Math.abs(p.qty)}</td>
+      <td className="num">{nf(p.ltp)}</td><td className={`num ${(p.pnl || 0) >= 0 ? "up" : "down"}`}>{rs(p.pnl)}</td></tr>)}</tbody></table></div>;
+}
+function OrdTable({ rows, id }) {
+  return <div className="tw"><table className="t" id={id}><thead><tr><th>Contract</th><th>Side</th><th className="num">Qty</th><th className="num">Filled</th><th>Type</th><th className="num">Price</th><th className="num">Trigger</th><th>Placed by</th></tr></thead>
+    <tbody>{rows.map(o => <tr key={o.oid}><td><b>{o.tsym}</b><small className="muted"> · {o.oid}</small></td><td><span className={`dp-side ${o.side === "B" ? "b" : "s"}`}>{o.side === "B" ? "BUY" : "SELL"}</span></td>
+      <td className="num">{o.qty}</td><td className="num">{o.filled || 0}</td><td>{o.kind}</td><td className="num">{nf(o.price)}</td><td className="num">{o.trigger ? nf(o.trigger) : "–"}</td>
+      <td>{o.by_lens ? "Lens" : "You / another app"}</td></tr>)}</tbody></table></div>;
+}
+function CloseAll({ a, onClose }) {
+  const [look, setLook] = useState(null), [err, setErr] = useState(""), [text, setText] = useState(""), [busy, setBusy] = useState(false), [done, setDone] = useState(null);
+  const read = () => { setErr(""); setLook(null); api(`/api/brokers/${a.id}/open`).then(setLook).catch(e => setErr(e.message)); };
+  useEffect(read, [a.id]);
+  useEffect(() => { const k = e => e.key === "Escape" && !busy && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [busy]);
+  const go = async () => {
+    setBusy(true); setErr("");
+    try { setDone(await api(`/api/brokers/${a.id}/closeall`, { method: "POST", json: { confirm: text } })); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const np = look ? look.positions.length : 0, no = look ? look.orders.length : 0, nd = look ? look.deployments.length : 0;
+  const any = np + no + nd > 0;
+  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && !busy && onClose()}><div className="modal wide" id="bk-ca" role="dialog" aria-modal="true" aria-label="Close everything at the broker">
+    <div className="modal-h"><h3>Close everything at the broker · {a.name} {a.client_id}</h3>{!busy && <button type="button" className="x" onClick={onClose} aria-label="Close">×</button>}</div>
+    <div className="modal-b">
+      {done ? <>
+        <div className={done.ok ? "note-box" : "err-box"} id="bk-ca-done" data-ok={String(!!done.ok)}>
+          <b>{done.ok ? "Everything is closed at the broker — no position, no open order." : "Not everything could be closed — see what is still open below and finish it at the broker."}</b>
+          {done.stopped ? <div>{done.stopped} live deployment{done.stopped === 1 ? "" : "s"} on this account stopped.</div> : null}
+          <div>Lens sends no order for this account until you press <b>Resume orders</b>.</div></div>
+        {(done.steps || []).length > 0 && <div className="bk-ca-steps" id="bk-ca-steps">{done.steps.map((s, i) => <div key={i} className={s.ok ? "" : "bk-bad"}>{s.ok ? "✓" : "✗"} {s.text}</div>)}</div>}
+        {(done.positions || []).length > 0 && <><h4 className="dp-h4">Still open at the broker</h4><PosTable rows={done.positions} id="bk-ca-left-p"/></>}
+        {(done.orders || []).length > 0 && <><h4 className="dp-h4">Orders still working</h4><OrdTable rows={done.orders} id="bk-ca-left-o"/></>}
+      </> : err && !look ? <div className="err-box" id="bk-ca-err">{err}</div>
+        : !look ? <p className="muted" id="bk-ca-reading"><i className="dp-spin" aria-hidden="true"/>Reading the broker's positions and orders…</p> : <>
+        <div className="tiles bk-ca-tiles" id="bk-ca-count">
+          <div className="tile"><span>Open positions</span><b>{np}</b><small>at the broker now</small></div>
+          <div className="tile"><span>Open orders</span><b>{no}</b><small>waiting at the broker</small></div>
+          <div className="tile"><span>Live deployments</span><b>{nd}</b><small>running on this account</small></div></div>
+        {!any && <div className="note-box" id="bk-ca-none">Nothing is open on this account at the broker and no live deployment is running — nothing to close.</div>}
+        {np > 0 && <><h4 className="dp-h4">Positions — each is closed with limit orders</h4><PosTable rows={look.positions} id="bk-ca-pos"/></>}
+        {no > 0 && <><h4 className="dp-h4">Open orders — each is cancelled first (also stop losses and targets)</h4><OrdTable rows={look.orders} id="bk-ca-ord"/></>}
+        {nd > 0 && <><h4 className="dp-h4">Live deployments — stopped, they send nothing more</h4>
+          <ul className="bk-ca-deps" id="bk-ca-deps">{look.deployments.map(d => <li key={d.id}><b>{d.name}</b> <small className="muted">· {d.status}</small></li>)}</ul></>}
+        <small className="muted">Read from the broker at {fmt(look.at)} — positions and orders you placed yourself are included. <button type="button" className="ghost sm" onClick={read} id="bk-ca-reread" disabled={busy}>Read again</button></small>
+        {any && <>
+          <p>Lens first stops every order it sends for this account, cancels every open order, then closes every position with limit orders — it reads the
+            position before every try, never sends more than is held, and gives up after a few rounds, telling you what is left. The account stays stopped until you press Resume orders.</p>
+          <label className="fld">Type CLOSE ALL to confirm<input id="bk-ca-text" value={text} autoFocus disabled={busy} onChange={e => setText(e.target.value)} autoComplete="off"/></label></>}
+        {err && <div className="err-box" id="bk-ca-err">{err}</div>}
+        {busy && <p className="muted" id="bk-ca-busy"><i className="dp-spin" aria-hidden="true"/>Closing at the broker… this can take up to a minute. Keep this window open.</p>}
+      </>}
+    </div>
+    <div className="modal-f">{done || !any || !look ? <button type="button" className="primary" onClick={onClose} id="bk-ca-close">Close</button> : <>
+      <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
+      <button type="button" className="primary bk-danger" id="bk-ca-ok" disabled={text.trim().toUpperCase() !== "CLOSE ALL" || busy} onClick={go}>
+        {busy ? "Closing…" : `Close everything (${np + no})`}</button></>}</div>
+  </div></div>);
 }
 
 // owner 2026-12-13 ("bring this as the Live test button in the broker section … if I click the button it starts the test … for every broker"):

@@ -3314,3 +3314,121 @@ connected, I need to refresh … need a validate button after login".
   ±20 strikes and the nearest was ₹30 – 58 (₹6,750 for two legs); "at or below" never exceeds the cap — no option that cheap = no trade.
   Backtest 1 – 11 Dec: 30 trades on 6 days, every path fired (SL 16, TP 20, trailing hit 5, re-entries 10, adjustment legs 13, Exit when,
   trade SL). After the test the owner must STOP both deployments, or they trade again the next day.
+
+## 2026-12-14: the runaway exit at Flattrade (~1,000 orders) — what happened, the safety layer, the random regression
+**What happened (server, 12:08 – 13:38 IST).** "LIVE CHECK - sell legs (paper only)" (deployment 58) was deployed LIVE on the Flattrade account.
+At 12:09 both sell legs entered on paper; one live sell was refused for margin → `squareoff_on_fail` → `desk.exit` on the leg that had filled.
+The owner had closed that position by hand at Flattrade, so each exit BUY opened a NEW long and was refused for margin ("RED:Margin Shortfall").
+The old `Desk.exit` (`while L.qty > 0`, the position read once, no limit on tries) sent a refused order every second for ~45 minutes. Nothing
+stopped it: the loop lived inside `_enter_trade`, so stopping / deleting the deployment did not end it; the desk kept the account's token in
+memory, so removing the account did not either; on the broker's logout the pacer signed in again by itself (`relogin`); a new API secret does
+not end a running session. I stopped lens-live, lens-api and lens-login on the server over SSH at 13:38 (owner's request) and set live
+deployment 57 to stopped. `live_orders.account_id` was `ON DELETE CASCADE`, so removing account 25 deleted its whole order log (later inserts
+failed the foreign key silently) — only Flattrade's own order book has the orders.
+
+**The safety layer (`live/orders.py`, header "SAFETY LIMITS"):**
+- Per account `halt` (kept in `live_accounts.public.halted`; only the owner's Resume clears it): the broker refused `MAX_REFUSED_IN_ROW` 3
+  orders in a row · more than `MAX_NEW_PER_MIN` 30 new orders a minute or `MAX_NEW_PER_DAY` 300 a day · the broker's session ended (never signs
+  in again by itself — `Desk(relogin=None)`) · the account removed / Stop all orders · an order's answer lost while the book cannot be read.
+  While halted no new order and no modify leaves (queued ones are dropped by the pacer); cancels still go; open entries are cancelled.
+- `paused` = signed out in Lens (lifts by itself on the next sign-in). `forget(dep)` = a stopped / deleted deployment's legs send nothing.
+  `guard_accounts` (paper.py, every 2 s) follows each account row: removed → halted, flag set / cleared → halt / resume, signed out → paused.
+- Per leg: at most `MAX_NEW_PER_LEG` 40 new orders an entry, then `stuck`. Exits are bounded: the position is read FIRST and before every
+  try (closed by hand → no order), ≤ exit_retries + 1 tries, two refusals → stop; when Lens stops for a leg it says so and puts the stop back
+  only for what the account still holds.
+- **Lost answers** (found by the random regression): a new order whose answer never came is looked for by its tag (3 reads ~0.4 s apart,
+  `_find_tag` — only that order is added, as placed, so the next refresh reports its fills). Read twice without it → it never reached the broker
+  ("not sent"). Book unreadable → the account halts and the leg is **in doubt** (`Leg.doubt`: no new entry for it); every later book read
+  resolves it (`_resolve_lost`): found → adopted (a stop / target joins the leg's protection, an entry / exit is cancelled if still working
+  and its fill counted into the leg — `adopt`, `_count_adopted`, `on_adopted` → `Exec.adopted`, which squares off an entry of a trade that was
+  not taken) — or not there twice → forgotten. Before the fix an entry whose answer was lost with the book unreadable raised out of `_enter`
+  and forgot what had already filled; the next entry signal then doubled the position (chaos seed 23: −130 for a 65 leg).
+- Every entry / exit / fix waits for and cancels the slices it placed even when a later slice failed (before, a failed slice left the earlier
+  ones working and uncounted); an order that cannot be cancelled is counted later (adopted) and blocks a new entry (entry) or a second exit
+  order beside it (exit). `_cancel` and `_cancel_entries` never raise (a background "Task exception was never retrieved" is gone).
+- **The account held the other way** after Lens's own stop / target / exit filled and the owner had closed by hand meanwhile:
+  `_check_other_way` reads the position and buys / sells back only what Lens closed (`_undo`, bounded) — unless another leg holds the same
+  contract; when Lens cannot (stopped, positions unreadable) an alert names the contract and "the other way".
+- **Checked again just before sending** (found by 5,000 random cases: 33 of 34 failures): a queued order, and every retry the pacer makes
+  after a rate-limit answer, passes `Desk._gate` right before it leaves (`call(..., gate=)`, evaluated after the pacing sleep): account
+  halted → `Halted`, deployment forgotten / leg dead → `Stopped`, plus the caller's own guard (a stop / target only while the leg still holds
+  and no exit is working). Before, a retry queued before Stop all orders / a stopped deployment still went out up to a second later.
+- **No stop / target while an exit works** (`protect` returns when `L.busy`, except the exit's own put-back): a repeated entry signal during
+  an exit placed a target that then filled against an already-closed position (seed 2956: the account ended long 500).
+- **One fix at a time per leg** (`_undo` under `L.fix_lock`, tags `fix{n}.{k}` unique per try): it reads the position first and buys / sells
+  back only what is really held the other way (`min(extra, -have)`; flat or the right way → nothing). Two fixes at once used to send the
+  same tag twice and overshoot.
+- **A new entry first clears the earlier entry's leftovers**: open stops / targets of the leg are cancelled and waited for; one that filled
+  meanwhile → the other-way check; one that cannot be cancelled → the entry is refused ("a stop / target of this leg's earlier entry is still
+  at the broker"). A new entry is also refused while a fix runs or while the leg is in doubt.
+- `live_orders.account_id` is nullable, `ON DELETE SET NULL` (a migration swaps the old CASCADE); removing an account stops its live
+  deployments and logs the removal first. `keep_session` writes only its own keys of `public` (the halted flag is never lost).
+- Brokers page: **Stop all orders** (`#bk-halt-{id}`, no confirmation) and, when stopped, a banner with **Resume orders…** (type RESUME).
+  API `POST /api/brokers/{id}/halt`; test order and Live test refuse a halted account (409).
+
+**Tests (`backend/tests/live/`):**
+- `run.py` (written scenarios × Shoonya / Flattrade × 5 segments × buy / sell). E11 / E28 / E31 changed (a session end halts, never signs in
+  again; an illiquid exit is bounded and the stop goes back). New E53 – E66 (the incident and every limit) and E67 – E70 (a lost answer with
+  the book unreadable; part filled then no answer; closed by hand, then the resting stop fills — bought back; the same while stopped — named).
+  E12 changed: a no-answer entry returns "not sent" (it used to raise). E45 / E46 changed: a halt / logout before the order leaves →
+  nothing sent, the account halted (they expected an error to be raised). Invariants added: nothing sent after the halt; orders bounded; an
+  opposite position is closed within 3 s or named in an alert when Lens cannot act.
+- `chaos.py` — random sequences (seeded, repeatable: `--seed N --n 1`, `DUMP=1` prints the timeline; failures keep theirs in the JSON).
+  6 – 40 events on 1 – 3 legs: entries, stops, trails, exits (two at once), price moves / gaps, closes by hand (also at the moment Lens's exit
+  arrives), refusals, rate limits, lost answers, kill switch, margin refusals, an illiquid market, unreadable positions, logout / sign-in,
+  Stop / Resume, a stopped deployment, position syncs, stop chases. Half the cases are "calm" (no account-wide stop) for longer stories.
+  Checks per case: limit / SL-LMT only, ticks, lots / freeze, Algo ID, one order per tag, ≤ 10 actions a second, never more than a leg's
+  quantity, the other-way rule above, nothing while halted (0.5 s grace) or after forget, ≤ one exit batch after a hand close, bounded, no hang.
+
+## 2026-12-14 (evening): control of every live trade — Square off per leg / all, Close everything at the broker, the live page rebuilt
+Owner: "no zombie triggers … all the workflow must be under control"; "square off on the broker also not working … check how many are
+there, then ask me to close all"; "logs against each quant and each leg, an overall log with transaction numbers, search by date … the live
+indicator calculations in a table … transactions a proper table".
+- **Commands to lens-live** (`live_commands`: dep_id, kind, detail, status pending / working / done / failed, result): lens-api only inserts;
+  lens-live's `commands()` (every 2 s, after `guard_accounts`) runs `do_commands`. `POST /api/live/deployments/{did}/square-leg` {txn, leg}
+  → `Exec.square_leg(tno, k)` → `(done, words, rows)`: the leg's resting stop / target cancelled first, then a bounded exit (`desk.exit`,
+  the position read first); paper = closed at the last price. The engine records the leg as event kind 5 "squared off by you" (core VERSION
+  22, Rust R_MAN = 10; `sim.Run(live={(trade no, leg): [(minute, 5, px, …)]})`, acting at `max(minute, entry minute)`) so the backtest of
+  the live day shows the same close. `GET …/commands/{cid}` = its state (the page polls it each second, ≤ 90 s).
+- **Square off all** = the deployment's Stop with `by: "square off all"` (DeployAct.by; the stop event names who); the header button reads
+  "Square off all (n)" when legs are open and its pop-up lists them.
+- **Close everything at the broker** (Brokers → account → "Close everything…", `CloseAll` in brokers.jsx; replaces the old Square off all
+  button — `/api/brokers/{aid}/squareoff` is still there, unused): `GET /api/brokers/{aid}/open` → positions, open orders, live deployments,
+  halted, read time (shown as tiles + tables + "Read again"); typing CLOSE ALL → `POST …/closeall` {confirm: "CLOSE ALL"}: stops the
+  account's live deployments, holds the account (halt), waits 3 s, then `live/flatten.py close_all`: cancels every open order first (a symbol
+  whose order cannot be cancelled is skipped — never closed into a resting order), closes each position with LIMIT orders only (buffers 2 / 3 /
+  5 % over 3 rounds, 8 s to fill, freeze-size slices), two refusals → that symbol is left, the session ending stops it; answer {steps,
+  positions, orders, ok, stopped, halted} → the dialog shows each step and what is still open. Works while the account is halted (the only
+  thing that does).
+- **Live page** (`deploy.jsx` RunPage): tabs Overview · Indicators · Transactions · Log · Orders at the broker (live only), `?tab=`.
+  Overview = price strip, tiles, Open positions table (Txn #, leg, instrument, side, qty, entry, since, last, stop now, target, open P&L, per
+  row Log + Square off), Conditions now. Indicators = a table of every indicator (settings, output, now, before, change; "–" while the market
+  is closed or not computed yet), searchable. Transactions = one row per leg (filters: #txn, dates, Open / Closed / Profit / Loss, order, CSV,
+  Show more), a row opens the leg (its orders + its own log). Log (`GET /api/live/deployments/{did}/log`, transaction numbers from `_txn_map`)
+  = search, From / To dates, kinds (Trades, Orders, Alerts, Controls), CSV; the same LogView per leg. Styles `.dp-*` in app.css.js.
+- **Found by the random regression after the incident fixes** (chaos 20,000 cases, seed 10001: 19,998 pass): seed 20715 — `_protect_fill`
+  looped over `self.legs` across awaits ("dictionary changed size during iteration"; now `list(...)`, the same in `execute.recover`'s
+  `run._trs`); seed 20697 — closed by hand while positions were unreadable, then the resting stop filled unseen after the session ended:
+  the exit's give-up alert now says the stop / target may still be at the broker or already filled, cancel it there first and check the
+  account does not hold it the other way.
+- **Tests:** `tests/live/control_unit.py` (new, 27 checks: `flatten.close_all` on the simulated exchange with a virtual clock — long / short,
+  cancel first, a stuck order, part fills, refusals, session ended, no last price, freeze 50, nothing open, 400 random books; `square_leg`'s
+  branches), written regression 1,400 / 1,400, `livetest_unit`, `exec_ticks_unit`, `deploy_start_unit`, Rust = Python for kind 5 on Q185
+  (36 trades), chaos 20,000 seed 30001 on all fixes: **20,000 passed, 0 failed** (459,950 events, 68,182 orders at the stand-in, the
+  account stopped in 4,184 cases, 13 opposite positions Lens could not close — each named in an alert).
+
+## 2026-12-14 (evening): the genetic search fell back to Python again (O1195) — Python 3.12's `sum()`
+O1195 (corrfind, Q639 BANKNIFTY) ran on Python: "check … found a difference (sample 5)". The rows were identical; the score J differed in the
+last bit. Python 3.12's builtin `sum()` adds plain Python floats with Neumaier compensation (exactly rounded-ish) but numpy float64s
+straight; goals capped at ±1 become plain floats, so a mixed list summed differently from Rust's straight addition. `auto.J` now adds in a
+plain loop (`j += w * x`, in order) like Rust. `gmplan.GmPlan.check` on O1195's seed: 0 of 40 and 0 of 300 differ. Never use the builtin
+`sum()` on numbers Rust must reproduce.
+
+## 2026-12-14 (evening): "LIVE CHECK - Crude oil, 1 trade a day" (`deploy/live_check_crude.py`)
+Owner: "I hit the kill switch only for the NSE F&O — create one more live run for the crude oil … per day 1 trade". Crude Oil Mini (CRUDEOILM,
+10 a lot), the near monthly CALL **2 strikes out of the money** (not by premium: live Lens streams MCX options only ATM ± `MCX_WIDTH` 5, and
+"≤ ₹60" was 7 – 21 strikes out in Dec 2026 — it would never have traded live), 1 lot buy, SL 10 % (rests at the broker), TP 10 % (Lens),
+trail 5 / 3, Exit 6 minutes after the entry, 1 trade a day, day SL ₹300, 09:05 – 23:15. Backtest 1 – 10 Dec 2026: 8 trades, one a day,
+entry ₹121 – 270 a barrel (₹1,210 – 2,700 a lot). The owner is found by the other LIVE CHECK quants (else Flattrade, else live deployments);
+`DRY=1` checks without adding; it queues its backtest. Run on the server:
+`cd ~/hyperplane/lens && docker compose exec -T lens-api python - < deploy/live_check_crude.py`.

@@ -12,16 +12,45 @@ of the entry"). One Desk per broker account, shared by every deployment on it.
     the target goes to the broker as a LIMIT only when no stop rests (or `tp_with_sl`). The trailing stop MODIFIES the stop order. When
     one of them fills the other is cancelled (one-cancels-other, by Lens). If the stop is touched but its limit is not filled (a fast fall)
     Lens chases it out with exit limits (`ensure_out`).
-  · Exit: the leg's stop / target orders are cancelled first, then a LIMIT at the last price ∓ the exit buffer, `exit_retries` times every
-    `exit_every_s` — and after that it keeps trying (a position is never left open) and says so.
+  · Exit: the leg's stop / target orders are cancelled first, then a LIMIT at the last price ∓ the exit buffer, at most `exit_retries` + 1
+    times every `exit_every_s`. Before EVERY try the broker's position is read again: nothing held (closed by hand) → no order; positions
+    that cannot be read → Lens stops. Two refusals, or the tries used up → Lens STOPS for that leg, says so, and (not filled only) puts the
+    stop back at the broker. It never keeps trying for ever.
+  · SAFETY LIMITS (2026-12-14, after an exit loop sent ~1,000 refused orders to Flattrade for a position the owner had closed by hand): Lens
+    STOPS sending new orders for the whole account (`halt`) — and never starts again by itself (Lens → Brokers → Resume orders) — when the
+    broker refuses `MAX_REFUSED_IN_ROW` orders in a row, when more than `MAX_NEW_PER_MIN` new orders a minute or `MAX_NEW_PER_DAY` a day would
+    go out, when the broker's session ends (signed out at the broker: Lens never signs in again by itself), when the account is removed /
+    signed out / stopped in Lens. A leg sends at most `MAX_NEW_PER_LEG` new orders. A stopped / deleted deployment's legs send nothing more
+    (`forget`). Cancels still go out (they only take risk away); resting stop losses stay at the broker.
+  · A LOST ANSWER (2026-12-14, the random regression): a new order whose answer never came is looked for in the order book by its tag (never
+    sent again blindly). Book read twice without it → it never reached the broker (treated as not sent). Book unreadable → Lens does not
+    know whether it is live: it STOPS for the account (`halt`) and the leg is "in doubt" (no new entry for it) until the book shows the order
+    (adopted: tracked, an entry's fill counted, an open entry cancelled) or shows it never arrived. Every order an entry / exit placed is
+    waited for and cancelled before the call returns, also when a later slice failed — no order is left working that Lens does not count.
+  · Lens's own closing order (exit, stop, target) that filled after the owner closed the position by hand leaves the account holding the
+    other way: only what Lens itself closed is bought / sold back at once (bounded) — or, when Lens cannot (stopped, positions unreadable),
+    an alert names it.
   · Every action and every status the broker reports goes to `on_event` (the deployment stores it in live_orders)."""
 import asyncio
 import itertools
 import time
 
-from .brokers.base import Network, RateLimited, Rejected, SessionExpired, round_tick
+from .brokers.base import BrokerError, Network, RateLimited, Rejected, SessionExpired, round_tick
 
 PRI_CANCEL, PRI_EXIT, PRI_STOP, PRI_ENTRY = 0, 1, 2, 3
+MAX_REFUSED_IN_ROW = 3          # refusals in a row at one account → no more orders for it
+MAX_NEW_PER_MIN = 30            # new orders a minute at one account (a normal trade needs a handful)
+MAX_NEW_PER_DAY = 300           # … a day
+MAX_NEW_PER_LEG = 40            # … for one leg (entries + stop + exits of one entry; a re-entry starts again)
+MAX_EXIT_REFUSALS = 2           # an exit refused twice → Lens stops trying that leg
+
+
+class Stopped(Rejected):
+    """Lens itself did not send the order — a safety limit, a stopped deployment (nothing reached the broker)"""
+
+
+class Halted(Stopped):
+    """Lens stopped sending orders for the whole account (a safety limit, the owner's Stop, the account removed / signed out)"""
 
 
 def slices(qty, c):
@@ -54,6 +83,17 @@ class Leg:
         self.entering = False           # an entry is working
         self.settled = {}               # protective order id → the fill already counted when the leg was settled
         self.gen = 0                    # the leg's entry number: a re-entry's orders get their own tags (".1", ".2" …)
+        self.sent = 0                   # new orders sent for this entry of the leg (MAX_NEW_PER_LEG)
+        self.stuck = None               # why Lens stopped working this leg (it sends nothing more for it)
+        self.dead = False               # its deployment was stopped / deleted
+        self.prot_n = 0                 # stop / target sets placed for this entry: each set gets its own tags (sl.0, sl1.0 …) — a tag is one order
+        self.doubt = None               # why Lens is not sure what the account holds for this leg (a lost order): no new ENTRY until cleared
+        self.found_in = []              # entry orders whose lost answer turned up while the entry was still working (counted by _enter)
+        self.doubt_found = False        # a lost order of this leg DID reach the broker (the doubt is cleared only by the owner's Resume)
+        self.fix_n = 0                  # close-back tries so far (each has its own tag: fix0.0, fix1.0 …)
+        self.fix_lock = None            # one close-back at a time for this leg (asyncio.Lock, made when first needed)
+        self.prot_lock = None           # one stop / target placing at a time for this leg (2026-12-14, chaos seed 24456: two protect calls
+        #                                 at once each saw no target resting yet and each placed one — three targets for one position)
 
     def tag(self, part):
         return f"{self.key}:{part}" + (f".r{self.gen}" if self.gen else "")
@@ -73,10 +113,24 @@ class Desk:
         self.legs = {}                  # key → Leg
         self.stamps = []                # the last second's actions (pacing)
         self.tasks = []
+        self.bg = set()                 # background checks / close-backs (kept referenced: asyncio keeps only weak references to tasks)
         self.on_protect = None          # (key, "sl" | "tp", qty, avg) — a protective order filled
+        self.on_adopted = None          # (key, qty held) — a lost / uncancelled order's later fill counted into its leg
         self.alive = True
         self.errors = []
         self.last_s = None              # the latest settings seen (the undo of an over-close uses its exit buffer)
+        self.halted = None              # why Lens stopped sending orders for this account (None = sending)
+        self.on_halt = None             # fn(why) — kept in the database, so a restart does not start sending again
+        self.new_times = []             # the last minute's new orders
+        self.day_n = ["", 0]            # [day, new orders that day]
+        self.refused_row = 0            # the broker's refusals in a row
+        self.dead = set()               # deployment ids stopped / deleted: their legs send nothing
+        self.paused = None              # why orders wait (the account signed out in Lens) — lifted by itself on the next sign-in
+        self.halted_at = None
+        self.lost = {}                  # tag → [leg key, successful book reads without it] — new orders whose answer was lost, fate unknown
+        self.adopt = {}                 # oid → [leg key, filled already counted]: an order Lens no longer waits for (a lost one found in the book,
+        #                                 one that could not be cancelled) — the rest of its fill is counted into its leg once it is finished
+        self.max_row, self.max_min, self.max_day, self.max_leg = MAX_REFUSED_IN_ROW, MAX_NEW_PER_MIN, MAX_NEW_PER_DAY, MAX_NEW_PER_LEG
 
     # ── start / stop ──
     def start(self):
@@ -84,8 +138,111 @@ class Desk:
 
     async def stop(self):
         self.alive = False
-        for t in self.tasks:
+        for t in self.tasks + list(self.bg):
             t.cancel()
+
+    def _spawn(self, coro):
+        """a background step (an opposite-position check, a close-back, cancels after a halt): kept referenced until it ends — a task
+        only weakly referenced can be collected while it waits (2026-12-14: "Task was destroyed but it is pending" in the random test)"""
+        try:
+            t = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return None
+        self.bg.add(t)
+        t.add_done_callback(self.bg.discard)
+        return t
+
+    # ── the safety stops ──
+    @property
+    def blocked(self):
+        """why no new order may leave now (None = sending)"""
+        return self.halted or self.paused
+
+    def halt(self, why, persist=True):
+        """no new order (or modify) leaves for this account from now on; open ENTRY orders are cancelled; resting stop losses stay"""
+        if self.halted:
+            return False
+        self.halted, self.halted_at = why, time.time()
+        self.ev("halted", why=why)
+        self.ev("alert", text=f"Lens STOPPED sending orders for this account — {why}. Resting stop losses stay at the broker. Check the "
+                              "broker; Lens → Brokers → Resume orders only when it is safe.")
+        if persist and self.on_halt:
+            try:
+                self.on_halt(why)
+            except Exception:                                    # noqa: BLE001
+                pass
+        self._spawn(self._cancel_entries())
+        return True
+
+    async def _cancel_entries(self):
+        try:
+            for o in list(self.book.values()):
+                if o.status == "open" and ":in" in (o.tag or ""):
+                    await self._cancel(o.oid)
+        except Exception as e:                                   # noqa: BLE001 — a background task: never an unhandled error
+            self.errors = (self.errors + [f"cancel entries: {e}"])[-20:]
+
+    def resume(self, broker=None):
+        """the owner's Resume orders (Lens → Brokers): sending again, with the account's current session. A leg in doubt (a lost order the
+        order book has not shown yet) stays in doubt — no new entry for it — until the book answers"""
+        if broker is not None:
+            self.b = broker
+        self.halted, self.halted_at, self.refused_row, self.new_times = None, None, 0, []
+        waiting = {k for k, _ in self.lost.values()}
+        for k, L in self.legs.items():
+            if L.doubt and k not in waiting:
+                L.doubt, L.doubt_found = None, False
+        self.ev("resumed")
+
+    def forget(self, dep_id):
+        """a deployment stopped / deleted: its legs send nothing more (a running exit loop ends at its next try)"""
+        dep = str(dep_id)
+        self.dead.add(dep)
+        for k, L in self.legs.items():
+            if k.split(":")[0] == dep:
+                L.dead = True
+
+    def _leg_of(self, tag):
+        return self.legs.get(":".join(str(tag).split(":")[:3]))
+
+    def _may_send(self, tag):
+        """before a NEW order: every safety limit (raises Stopped / Halted — nothing is sent)"""
+        if self.blocked:
+            raise Halted(self.blocked)
+        dep = str(tag).split(":")[0]
+        L = self._leg_of(tag)
+        if dep in self.dead or (L is not None and L.dead):
+            raise Stopped("its deployment was stopped or deleted — nothing more is sent for it")
+        if L is not None and L.stuck:
+            raise Stopped(f"Lens stopped working this leg ({L.stuck})")
+        if L is not None and L.doubt and str(tag).split(":")[3:4] and str(tag).split(":")[3].startswith("in"):
+            raise Stopped(f"no new entry for this leg — {L.doubt}")
+        now = time.monotonic()
+        self.new_times = [x for x in self.new_times if now - x < 60]
+        if len(self.new_times) >= self.max_min:
+            self.halt(f"more than {self.max_min} new orders in one minute (a safety limit)")
+            raise Halted(self.halted)
+        day = time.strftime("%Y-%m-%d")
+        if self.day_n[0] != day:
+            self.day_n = [day, 0]
+        if self.day_n[1] >= self.max_day:
+            self.halt(f"{self.max_day} new orders today (a safety limit)")
+            raise Halted(self.halted)
+        if L is not None and L.sent >= self.max_leg:
+            L.stuck = f"{self.max_leg} orders for one leg (a safety limit)"
+            self.ev("alert", key=L.key, text=f"{L.c.tsym}: Lens stopped working this leg — {L.stuck}. Check the broker.")
+            raise Stopped(L.stuck)
+        self.new_times.append(now)
+        self.day_n[1] += 1
+        if L is not None:
+            L.sent += 1
+
+    def _refused(self, tag, reason):
+        """the broker refused an order (at once, or in the order book after taking it)"""
+        self.refused_row += 1
+        if self.refused_row >= self.max_row:
+            self.halt(f"the broker refused {self.refused_row} orders in a row (last: {reason or 'no reason given'})")
 
     def ev(self, what, **d):
         try:
@@ -94,22 +251,33 @@ class Desk:
             pass
 
     # ── the pacer: every action through one queue, ≤ max_ops a second, exits first ──
-    async def call(self, pri, fn, *args, again=True):
+    async def call(self, pri, fn, *args, again=True, gate=None):
         """again = False for a new order: a lost answer is never sent again blindly (it may have reached the broker — _place looks for it by
-        its tag first); cancels and modifies are safe to repeat"""
+        its tag first); cancels and modifies are safe to repeat. gate() → an exception (nothing sent) or None — asked right before EVERY
+        attempt, also after a rate-limit wait (2026-12-14: an entry waiting out "too many requests" went out after Stop / a stopped deployment)"""
         fut = asyncio.get_running_loop().create_future()
-        await self.q.put((pri, next(self.seq), fn, args, fut, again))
+        await self.q.put((pri, next(self.seq), fn, args, fut, again, gate))
         return await fut
 
     async def _pacer(self):
         while self.alive:
-            pri, _, fn, args, fut, again = await self.q.get()
-            relogged = False
+            pri, _, fn, args, fut, again, gate = await self.q.get()
+            if self.blocked and getattr(fn, "__name__", "") == "place":
+                # 2026-12-14: new orders queued before the stop never leave after it (cancels, and the trim of a part-filled stop, go on —
+                # they only take risk away; a trailing move checks the stop itself)
+                if not fut.done():
+                    fut.set_exception(Halted(self.blocked))
+                continue
             for attempt in range(6):
                 now = time.monotonic()
                 self.stamps = [t for t in self.stamps if now - t < 1.0]
                 if len(self.stamps) >= self.b.max_ops:
                     await asyncio.sleep(1.0 - (now - self.stamps[0]) + 0.01)
+                no = gate() if gate is not None else None
+                if no is not None:                               # stopped / no longer wanted while it waited: never sent
+                    if not fut.done():
+                        fut.set_exception(no)
+                    break
                 self.stamps.append(time.monotonic())
                 try:
                     res = await asyncio.to_thread(fn, *args)
@@ -119,16 +287,12 @@ class Desk:
                 except RateLimited:
                     await asyncio.sleep(1.0 + attempt)
                 except SessionExpired as e:
-                    err = e
-                    if self.relogin and not relogged:                # signed in again once, then the same action again
-                        relogged = True
-                        try:
-                            await asyncio.to_thread(self.relogin)
-                            continue
-                        except Exception as e2:                  # noqa: BLE001
-                            err = e2
+                    # 2026-12-14: the owner signed out at the broker to stop a runaway exit, and Lens signed in again by itself and went on.
+                    # A session that ended = Lens stops sending orders for the account (never signs in again by itself); a cancel still
+                    # may go after the owner signs in again in Lens (Resume orders)
+                    self.halt(f"the broker's session ended ({e}) — signed out at the broker?")
                     if not fut.done():
-                        fut.set_exception(err)
+                        fut.set_exception(e)
                     break
                 except Network as e:
                     if attempt >= 2 or not again:
@@ -147,18 +311,23 @@ class Desk:
     # ── the order book: polled while anything is open ──
     async def _poller(self):
         while self.alive:
-            await asyncio.sleep(self.poll)
-            if not any(o.status == "open" for o in self.book.values()):
+            await asyncio.sleep(self.poll if not self.halted else max(self.poll, 10.0))   # stopped: the book is read every 10 s only
+            if not any(o.status == "open" for o in self.book.values()) and not self.lost:
                 continue
             await self.refresh()
 
     async def refresh(self):
         try:
             rows = await asyncio.to_thread(self.b.orders)
+        except SessionExpired as e:
+            self.halt(f"the broker's session ended ({e}) — signed out at the broker?")
+            return False
         except Exception as e:                                   # noqa: BLE001
             self.errors = (self.errors + [f"order book: {e}"])[-20:]
-            return
+            return False
         mine = {o.oid: o for o in rows}
+        if self.lost:
+            await self._resolve_lost(rows)
         changed = []
         for oid, o in mine.items():                              # 2026-12-13 (regression E51): the whole book first, then the actions —
             old = self.book.get(oid)                             # a stop and a target that changed in the same reading see each other
@@ -169,16 +338,94 @@ class Desk:
                 changed.append((oid, o))
         for oid, o in changed:
             self.ev("order", oid=oid, tag=o.tag, status=o.status, filled=o.filled, avg=o.avg, reason=o.reason)
+            if o.status == "rejected":
+                self._refused(o.tag, o.reason)
+            elif o.filled > 0:
+                self.refused_row = 0
             await self._protect_fill(oid, o)
+        for oid in [x for x in self.adopt if x in self.book and self.book[x].status != "open"]:
+            self._count_adopted(oid)
+        return True
+
+    async def _resolve_lost(self, rows):
+        """a successful read of the order book: each lost order is either in it (it reached the broker — adopted, so Lens counts and tracks
+        it) or, on two reads without it, it never arrived (forgotten). A leg whose lost orders are all resolved is no longer in doubt only if
+        none reached the broker (one that did: the owner checks, then Resume orders)."""
+        by_tag = {o.tag: o for o in rows if o.tag}
+        for tag, v in list(self.lost.items()):
+            key = v[0]
+            L = self.legs.get(key)
+            o = by_tag.get(tag)
+            if o is None:
+                v[1] += 1
+                if v[1] >= 2:
+                    del self.lost[tag]
+                    self.ev("lost_order", tag=tag, found=False, text=f"{tag}: the order whose answer was lost is not in the broker's order "
+                                                                    "book — it never reached the broker")
+                    if L is not None and L.doubt and not any(k == key for k, _ in self.lost.values()) and not L.found_in \
+                            and not any(v[0] == key for v in self.adopt.values()) and not L.doubt_found:
+                        L.doubt = None
+                continue
+            del self.lost[tag]
+            self.book[o.oid] = self._as_placed(o)                # this refresh then reports its fills as changes
+            part = tag.split(":")[3] if len(tag.split(":")) > 3 else ""
+            self.ev("lost_order", tag=tag, found=True, oid=o.oid, status=o.status, filled=o.filled)
+            self.ev("alert", key=key, text=f"{o.tsym or tag}: the order whose answer was lost DID reach the broker ({o.status}, {o.filled} of "
+                                           f"{o.qty} filled) — Lens now tracks it" + (" and cancels it" if o.status == "open" and not
+                                                                                      part.startswith(("sl", "tp")) else "")
+                                           + ". Check the broker before Resume orders.")
+            if L is None:
+                continue
+            L.doubt_found = True                                 # it reached the broker: only the owner's Resume clears the doubt
+            if part.startswith("sl"):
+                L.sl.append(o.oid)                               # a stop that rests: tracked as the leg's stop (an exit cancels it first)
+            elif part.startswith("tp"):
+                L.tp.append(o.oid)
+            else:                                                # an entry / exit / fix: cancelled if still working, counted when finished
+                self.adopt[o.oid] = [key, 0]
+                if o.status == "open":
+                    self._spawn(self._cancel(o.oid))
+                if part.startswith("in") and L.entering:
+                    L.found_in.append(o.oid)                     # the entry is still working: it counts this order itself
+                    del self.adopt[o.oid]
+
+    def _count_adopted(self, oid):
+        """a lost order that reached the broker has finished: its fill is counted into its leg (an entry adds, an exit / fix closes)"""
+        key, counted = self.adopt.pop(oid)
+        L, o = self.legs.get(key), self.book[oid]
+        if L is not None and L.doubt and not L.doubt_found and not any(v[0] == key for v in self.adopt.values()) \
+                and not any(k == key for k, _ in self.lost.values()):
+            L.doubt = None                                       # every such order finished and counted: Lens knows again what is held
+        more = o.filled - counted                                # what filled after Lens stopped waiting for it
+        if L is None or more <= 0:
+            return
+        part = o.tag.split(":")[3] if len(o.tag.split(":")) > 3 else ""
+        if part.startswith("in"):
+            tot = L.qty + more
+            L.avg = ((L.qty * (L.avg or 0)) + more * (o.avg or 0)) / tot if tot else None
+            L.qty = tot
+        elif part.startswith("out"):
+            L.qty = max(0, L.qty - more)
+            L.closed += more
+            if L.qty == 0:                                       # 2026-12-14 (chaos): closed by hand meanwhile → the account may hold it
+                self._spawn(self._check_other_way(L, more, "an exit order that finished after Lens stopped waiting for it"))   # the other way
+        self.ev("adopted", key=key, tag=o.tag, filled=more, qty=L.qty,
+                text=f"{o.tsym}: {more} more filled on {o.tag} after Lens stopped waiting for it — Lens now counts {L.qty} held for this leg")
+        if self.on_adopted:
+            try:
+                self.on_adopted(key, L.qty)
+            except Exception as e:                               # noqa: BLE001
+                self.errors = (self.errors + [f"adopted {key}: {e}"])[-20:]
 
     async def _protect_fill(self, oid, o):
         """a stop / target that filled: the other one is cancelled (one-cancels-other) and the deployment is told"""
-        for L in self.legs.values():
+        for L in list(self.legs.values()):                       # a copy: the awaits below let a new entry add a leg (2026-12-14, chaos
+                                                                 # seed 20715: "dictionary changed size during iteration")
             if oid in L.settled and o.filled > L.settled[oid]:   # a settled leg's protective order filled more afterwards: an over-close
                 extra = o.filled - L.settled[oid]
                 L.settled[oid] = o.filled
                 L.closed += extra
-                asyncio.create_task(self._undo(L, extra))
+                self._spawn(self._undo(L, extra))
                 continue
             which = "sl" if oid in L.sl else "tp" if oid in L.tp else None
             if not which or o.filled <= 0:
@@ -191,13 +438,17 @@ class Desk:
                 await self._cancel(x)
             mine = L.sl if which == "sl" else L.tp
             got = [self.book[x] for x in mine if x in self.book]
-            if all(g.status == "complete" for g in got):
+            # finished = none of this side's orders still open (2026-12-14, chaos seed 24456: an older target of the same side, cancelled,
+            # kept "all complete" false — the fill was never settled and the opposite position it made never checked)
+            if not any(g.status == "open" for g in got):
                 every = [self.book[x] for x in L.sl + L.tp if x in self.book]       # the other side's earlier part fills count too
                 n = sum(g.filled for g in every)
                 avg = sum(g.filled * (g.avg or 0) for g in every) / n if n else None
                 L.settled.update({g.oid: g.filled for g in every})   # watched on: a later fill of one of them is an over-close too
                 if n > L.qty:                                    # 2026-12-13 (regression E47): both sides filled before Lens could trim
-                    asyncio.create_task(self._undo(L, n - L.qty))    # — the extra opened an opposite position: closed at once
+                    self._spawn(self._undo(L, n - L.qty))        # — the extra opened an opposite position: closed at once
+                else:                                            # 2026-12-14: closed by hand at the broker, then this stop / target filled
+                    self._spawn(self._check_other_way(L, n, "its stop loss" if which == "sl" else "its target"))
                 L.closed += n
                 L.qty = max(0, L.qty - n)
                 L.exit_avg, L.why = avg, which
@@ -205,38 +456,100 @@ class Desk:
                 if self.on_protect:
                     self.on_protect(L.key, which, n, avg)
 
-    async def _undo(self, L, extra):
+    async def _undo(self, L, extra, why=None):
         """the leg's stop and target together closed more than it held (a part fill on one side, then the other side, before Lens read the
         book): the account now holds `extra` the opposite way, which no quant asked for — bought / sold back at once with exit limits, said
-        in an alert. Tags "<key>:fix<n>.<k>" (the restart recovery counts them)."""
+        in an alert. Tags "<key>:fix<n>.<k>" (the restart recovery counts them). One at a time per leg (2026-12-14, the random regression: the
+        target's check and the exit's check each started one, both bought back 500 with the same tag, and the account ended LONG 500) — the
+        second one reads the position again and finds nothing left to do."""
+        if L.fix_lock is None:
+            L.fix_lock = asyncio.Lock()
+        async with L.fix_lock:
+            await self._undo_one(L, extra, why)
+
+    async def _undo_one(self, L, extra, why=None):
         s = self.last_s or {"exit_buffer_pct": 2.0, "exit_every_s": 1.0, "exit_retries": 3}
         side, c = L.side, L.c
-        self.ev("alert", key=L.key, text=f"{c.tsym}: the stop and the target together closed {extra} more than was held — Lens closes that "
-                                         f"opposite position now")
+        have = await self.held(L)                                # done already (another close-back, a fill) → nothing to do, nothing said
+        if have is not None and have >= 0:
+            return
+        if have is not None:
+            extra = min(extra, -have)
+        if self.blocked or L.dead:
+            self.ev("alert", key=L.key, text=f"{c.tsym}: {why or 'the stop and the target together closed'} {extra} more than was held — the "
+                                             f"account now holds {extra} the other way, and Lens cannot send orders now "
+                                             f"({self.blocked or 'its deployment was stopped'}): close it at the broker")
+            self.ev("fix", key=L.key, qty=0, left=extra)
+            return
+        self.ev("alert", key=L.key, text=f"{c.tsym}: {why or 'the stop and the target together closed'} {extra} more than was held — the "
+                                         f"account holds it the other way; Lens closes that now")
         d = 1 if side == "B" else -1
-        left, tries = extra, 0
-        while left > 0 and tries < 60:
+        left, tries, refused, why_left, done_n = extra, 0, 0, None, 0
+        while left > 0 and tries < int(s.get("exit_retries", 3)) + 1:
+            if self.blocked or L.dead:
+                why_left = f"Lens stopped sending orders ({self.blocked or 'its deployment was stopped'})"
+                break
+            have = await self.held(L)                            # the leg's direction: the opposite position is negative
+            if have is None:
+                why_left = "the broker's positions could not be read"
+                break
+            left = min(left, max(0, -have))
+            if left <= 0:
+                break
             ltp = self.ltp(c)
             if ltp:
                 px = round_tick(ltp * (1 + d * s["exit_buffer_pct"] / 100), c.tick, up=side == "B")
-                now = []
+                now, err = [], None
                 try:
                     for k, part in enumerate(slices(left, c)):
-                        now.append(await self._place(PRI_EXIT, L.tag(f"fix{tries}.{k}"), c, side, part, "LMT", px, None, L.product))
-                except Rejected as e:
-                    self.ev("alert", key=L.key, text=f"Closing the opposite position was refused ({e}) — trying again; check the broker")
-                await self._wait(now, float(s["exit_every_s"]))
-                for o in now:
-                    await self._cancel(o)
-                await self._wait(now, 10)
-                left -= self._filled(now)[0]
+                        now.append(await self._place(PRI_EXIT, L.tag(f"fix{L.fix_n}.{k}"), c, side, part, "LMT", px, None, L.product))
+                except Stopped as e:
+                    err = ("stop", str(e))
+                except BrokerError as e:                         # refused, or no answer (it did not reach the broker)
+                    err = ("refused", str(e))
+                L.fix_n += 1
+                if now:
+                    await self._wait(now, float(s["exit_every_s"]))
+                    for o in now:
+                        await self._cancel(o)
+                    await self._wait(now, 10)
+                    got = self._filled(now)[0]
+                    left -= got
+                    done_n += got
+                if err and err[0] == "stop":
+                    why_left = err[1]
+                    break
+                if err:
+                    refused += 1
+                    self.ev("alert", key=L.key, text=f"{c.tsym}: closing the position held the other way was refused ({err[1]}) — check the broker")
+                    if refused >= MAX_EXIT_REFUSALS:
+                        why_left = f"refused {refused} times"
+                        break
             tries += 1
             if left > 0:
                 await asyncio.sleep(float(s["exit_every_s"]) if ltp else 1.0)
         L.why = (L.why or "") + " · an opposite part closed again"
-        self.ev("fix", key=L.key, qty=extra - left, left=left)
+        self.ev("fix", key=L.key, qty=done_n, left=left)
         if left > 0:
-            self.ev("alert", key=L.key, text=f"{c.tsym}: {left} still held the opposite way after {tries} tries — close it at the broker")
+            self.ev("alert", key=L.key, text=f"{c.tsym}: {left} may still be held the other way after {tries} tries"
+                                             + (f" ({why_left})" if why_left else "") + " — close it at the broker")
+
+    async def _check_other_way(self, L, n, what):
+        """2026-12-14: Lens's own closing order(s) for L filled `n` — if the owner had closed the position by hand meanwhile, the account now
+        holds the contract the OTHER way (no quant asked for it): only what Lens itself closed is bought / sold back (_undo, bounded). A
+        contract another of Lens's legs also holds is left alone (the account's net is theirs too). Positions unreadable → said in an alert."""
+        if any(o is not L and o.c.tsym == L.c.tsym and o.qty > 0 for o in self.legs.values()):
+            return
+        have = await self.held(L)
+        if have is None and not self.blocked:
+            await asyncio.sleep(1.0)
+            have = await self.held(L)
+        if have is None:
+            self.ev("alert", key=L.key, text=f"{L.c.tsym}: {what} filled and the broker's positions could not be read — check that the account "
+                                             "does not now hold it the other way (if it was closed by hand meanwhile)")
+            return
+        if have < 0:
+            await self._undo(L, min(-have, n), why=f"{what} filled after the position was closed at the broker (by hand?) — together they closed")
 
     async def _trim(self, L):
         """a stop or target filled in part: the open protective orders on each side are cut down (the last slices first) so that neither side
@@ -261,32 +574,89 @@ class Desk:
                         self.ev("modify", oid=o.oid, tag=o.tag, qty=o.qty - cut, why="part of the position already closed")
                         o.qty -= cut
                     excess -= cut
-                except Rejected as e:
-                    self.ev("alert", key=L.key, text=f"Reducing a protective order after a part fill was refused ({e}) — check the broker")
+                except BrokerError as e:
+                    self.ev("alert", key=L.key, text=f"Reducing a protective order after a part fill was refused or not answered ({e}) — check the broker")
 
     # ── small steps ──
-    async def _place(self, pri, tag, c, side, qty, kind, price, trigger, product):
+    def _gate(self, tag, guard=None):
+        """asked right before a new order leaves (also after a rate-limit wait): an exception (nothing is sent), or None"""
+        if self.blocked:
+            return Halted(self.blocked)
+        L = self._leg_of(tag)
+        if str(tag).split(":")[0] in self.dead or (L is not None and L.dead):
+            return Stopped("its deployment was stopped or deleted — nothing more is sent for it")
+        return guard() if guard is not None else None
+
+    async def _place(self, pri, tag, c, side, qty, kind, price, trigger, product, guard=None):
+        self._may_send(tag)
         try:
-            oid = await self.call(pri, self.b.place, c, side, qty, kind, price, trigger, product, tag, again=False)
-        except Network:
-            await self.refresh_all()
-            hit = next((o for o in self.book.values() if o.tag == tag), None)      # the answer was lost: found by its tag
-            if hit is None:
-                raise
-            return hit.oid
+            oid = await self.call(pri, self.b.place, c, side, qty, kind, price, trigger, product, tag, again=False,
+                                  gate=lambda: self._gate(tag, guard))
+        except Stopped:
+            raise
+        except Rejected as e:
+            self._refused(tag, str(e))
+            raise
+        except Network as e:
+            # the answer was lost: the order may or may not be at the broker — looked for by its tag, never sent again blindly (2026-12-14:
+            # before, a lost answer with the book unreadable raised out of the entry, which then forgot what it had already filled)
+            seen, hit = 0, None
+            for _ in range(3):
+                ok, hit = await self._find_tag(tag)
+                if ok:
+                    seen += 1
+                    if hit is not None or seen >= 2:
+                        break
+                await asyncio.sleep(0.4)
+            if hit is not None:
+                self.ev("placed", oid=hit.oid, tag=tag, side=side, qty=qty, kind=kind, price=price, trigger=trigger, tsym=c.tsym, found=True)
+                return hit.oid
+            if seen >= 2:                                        # the book was read twice without it: it never reached the broker
+                raise Network(f"{e} — not in the broker's order book: the order did not reach the broker")
+            L = self._leg_of(tag)
+            self.lost[tag] = [L.key if L is not None else "", 0]
+            if L is not None:
+                L.doubt = L.doubt or f"an order's answer was lost and the order book could not be read ({tag})"
+            self.halt(f"an order's answer was lost and the broker's order book could not be read — Lens does not know whether {tag} "
+                      "reached the broker")
+            raise Halted(self.halted or "an order's answer was lost")
         from .brokers.base import OrderState
         self.book[oid] = OrderState(oid=oid, tag=tag, status="open", qty=qty, price=price, trigger=trigger, kind=kind, side=side, tsym=c.tsym)
         self.ev("placed", oid=oid, tag=tag, side=side, qty=qty, kind=kind, price=price, trigger=trigger, tsym=c.tsym)
         return oid
 
+    async def _find_tag(self, tag):
+        """the broker's order book read for ONE tag (a lost answer) → (book read?, the order or None). Only that order is added to Lens's
+        book: the others keep their last known state, so the next refresh still sees their changes (a stop that filled meanwhile)"""
+        try:
+            rows = await asyncio.to_thread(self.b.orders)
+        except SessionExpired as e:
+            self.halt(f"the broker's session ended ({e}) — signed out at the broker?")
+            return False, None
+        except Exception:                                        # noqa: BLE001
+            return False, None
+        hit = next((o for o in rows if o.tag == tag), None)
+        if hit is not None and hit.oid not in self.book:
+            self.book[hit.oid] = self._as_placed(hit)            # the next refresh sees its fills / status as changes (a stop that filled)
+        return True, (self.book[hit.oid] if hit is not None else None)
+
+    @staticmethod
+    def _as_placed(o):
+        """a found order as it was when placed (open, nothing filled): the refresh that follows reports what happened to it since"""
+        from .brokers.base import OrderState
+        return OrderState(oid=o.oid, tag=o.tag, status="open", qty=o.qty, price=o.price, trigger=o.trigger, kind=o.kind, side=o.side,
+                          tsym=o.tsym)
+
     async def refresh_all(self):
+        """every tagged order in the broker's book into Lens's (a lost answer looked for) → True when the book was read"""
         try:
             rows = await asyncio.to_thread(self.b.orders)
         except Exception:                                        # noqa: BLE001
-            return
+            return False
         for o in rows:
             if o.tag:
                 self.book[o.oid] = o
+        return True
 
     async def _cancel(self, oid):
         o = self.book.get(oid)
@@ -297,6 +667,8 @@ class Desk:
             self.ev("cancel", oid=oid, tag=o.tag)
         except Rejected:                                         # already filled / cancelled: the book will say
             pass
+        except BrokerError as e:                                 # no answer / the session ended: the order's status comes from the book
+            self.errors = (self.errors + [f"cancel {oid}: {e}"])[-20:]
 
     async def _wait(self, oids, secs):
         """until every order is finished, or secs passed"""
@@ -324,13 +696,41 @@ class Desk:
             why = "this leg already holds its position — the repeated entry signal was not sent"
             self.ev("alert", key=key, text=f"{c.tsym}: {why}")
             return L.qty, L.avg, why
+        if L is not None and L.doubt:
+            # 2026-12-14: a lost order of this leg may be live at the broker — a new entry could double the position
+            why = f"not sent: Lens is not sure what the account holds for this leg ({L.doubt}) — check the broker, then Resume orders"
+            self.ev("alert", key=key, text=f"{c.tsym}: {why}")
+            return 0, None, why
+        if L is not None and L.fix_lock is not None and L.fix_lock.locked():
+            why = "not sent: Lens is closing a position held the other way for this leg right now"
+            self.ev("alert", key=key, text=f"{c.tsym}: {why}")
+            return 0, None, why
         if L is None:
             L = self.legs[key] = Leg(key, c, side, product)
-        else:                                                    # a re-entry of a closed leg: its own tags
-            L.gen += 1
-            L.c, L.side, L.product, L.sl, L.tp, L.sl_level, L.tp_level = c, side, product, [], [], None, None
+            fresh = True
+        else:
+            fresh = False
         L.entering = True
         try:
+            if not fresh:                                        # a re-entry of a closed leg: its own tags
+                # 2026-12-14 (the random regression): a stop / target of the earlier entry still resting at the broker was forgotten here —
+                # it then filled beside the new entry's own stop (two stops for one position: the account ended the other way). Cancelled
+                # first; one that cannot be cancelled → no re-entry
+                old = [x for x in L.sl + L.tp if self.book.get(x) is not None and self.book[x].status == "open"]
+                if old:
+                    for x in old:
+                        await self._cancel(x)
+                    await self._wait(old, 10)
+                    gone = sum(self.book[x].filled for x in old)
+                    if gone:                                     # it filled before the cancel: the account moved the other way
+                        await self._check_other_way(L, gone, "a stop / target left from the earlier entry")
+                    if any(self.book[x].status == "open" for x in old):
+                        why = "not sent: a stop / target of this leg's earlier entry is still at the broker and could not be cancelled"
+                        self.ev("alert", key=key, text=f"{c.tsym}: {why} — check the broker")
+                        return 0, None, why
+                L.gen += 1
+                L.c, L.side, L.product, L.sl, L.tp, L.sl_level, L.tp_level = c, side, product, [], [], None, None
+                L.sent, L.stuck, L.prot_n, L.found_in = 0, None, 0, []
             return await self._enter(L, key, c, side, qty, s, product)
         finally:
             L.entering = False
@@ -348,49 +748,92 @@ class Desk:
                 why = "no live price for the contract"
                 break
             px = round_tick(ltp * (1 + d * s["entry_buffer_pct"] / 100), c.tick, up=side == "B")
-            now = []
+            now, err = [], None
             try:
                 for k, part in enumerate(slices(rem, c)):
                     now.append(await self._place(PRI_ENTRY, L.tag(f"in{attempt}.{k}"), c, side, part, "LMT", px, None, product))
+            except Stopped as e:
+                err = f"not sent: {e}"
             except Rejected as e:
-                why = f"rejected: {e}"
-                oids += now
-                break
+                err = f"rejected: {e}"
+            except BrokerError as e:                             # 2026-12-14: no answer (it did not reach the broker) / still rate limited
+                err = f"not sent: {e}"
             oids += now
-            await self._wait(now, float(s["entry_cancel_s"]))
-            for o in now:
-                await self._cancel(o)
-            await self._wait(now, 10)
+            if now:                                              # the slices already placed: their time, then cancelled — counted below
+                await self._wait(now, float(s["entry_cancel_s"]))
+                for o in now:
+                    await self._cancel(o)
+                await self._wait(now, 10)
+            if err:
+                why = err
+                break
             if self._filled(oids)[0] >= qty or attempt == int(s["entry_retries"]):
                 break
             await asyncio.sleep(float(s["entry_every_s"]))
+        if L.found_in:                                           # a lost entry order that turned up meanwhile (cancelled when found)
+            await self._wait(L.found_in, 10)
+            oids += L.found_in
+            L.found_in = []
         n, avg = self._filled(oids)
         L.qty, L.avg = n, avg
+        still = [o for o in oids if o in self.book and self.book[o].status == "open"]
+        if still:                                                # an entry order that could not be cancelled may still fill
+            L.doubt = L.doubt or f"{len(still)} entry order(s) at the broker could not be cancelled"
+            self.ev("alert", key=key, text=f"{c.tsym}: {len(still)} entry order(s) at the broker could not be cancelled — they may still fill. "
+                                           "Lens sends no new entry for this leg; check the broker's order book.")
+            for o in still:
+                self.adopt[o] = [key, self.book[o].filled]       # what fills later is counted into the leg
         if n < qty and not why:
             why = f"only {n} of {qty} filled after {int(s['entry_retries']) + 1} tries"
+            # 2026-12-14 (owner's LIVE CHECK, "0 of 65 filled after 4 tries"): an order the broker took and then refused (funds, price band …)
+            # only counted as "not filled" — the broker's own reason is named now
+            rej = [self.book[o] for o in oids if o in self.book and self.book[o].status == "rejected"]
+            if rej:
+                why += f" — the broker refused {len(rej)} of {len(oids)} order(s): {rej[-1].reason or 'no reason given'}"
         self.ev("entry", key=key, qty=qty, filled=n, avg=avg, why=why)
         return n, avg, why
 
-    async def protect(self, key, sl, tp, s):
-        """the stop loss (SL-LIMIT) and the target (LIMIT) at the broker for what the leg holds"""
+    async def protect(self, key, sl, tp, s, put_back=False):
+        """the stop loss (SL-LIMIT) and the target (LIMIT) at the broker for what the leg holds. Never while the leg's exit works (2026-12-14,
+        the random regression: a repeated entry signal during an exit placed a new stop + target beside the exit — the target filled too and
+        the account went short), except the exit's own put-back (put_back=True); each order is checked again right before it leaves"""
         self.last_s = s
         L = self.legs.get(key)
-        if not L or L.qty <= 0:
+        if not L or L.qty <= 0 or (L.busy and not put_back):
             return
+        if L.prot_lock is None:
+            L.prot_lock = asyncio.Lock()
+        async with L.prot_lock:                                  # a second call waits, then sees the first one's orders resting
+            await self._protect(L, key, sl, tp, s, put_back)
+
+    async def _protect(self, L, key, sl, tp, s, put_back):
+        if L.qty <= 0 or (L.busy and not put_back):
+            return
+        guard = lambda: (Stopped("the leg is being closed or holds nothing now — no stop / target for it")      # noqa: E731
+                         if L.qty <= 0 or (L.busy and not put_back) else None)
         cs, c = L.close_side, L.c
         buf = s["sll_buffer_pct"] / 100
+        n = L.prot_n or ""                                       # a stop put back after an exit stopped: new tags (never the same tag twice)
         live = lambda ids: [x for x in ids if self.book.get(x) is not None and self.book[x].status == "open"]   # noqa: E731
         if sl is not None and live(L.sl):                        # 2026-12-13: already resting — never a second stop for the same quantity
             sl = None
         if tp is not None and live(L.tp):
             tp = None
+        if sl is not None or tp is not None:
+            L.prot_n += 1
         if sl is not None:
             lim = round_tick(sl * (1 - buf), c.tick, up=False) if cs == "S" else round_tick(sl * (1 + buf), c.tick, up=True)
             for k, part in enumerate(slices(L.qty, c)):
                 try:
-                    L.sl.append(await self._place(PRI_STOP, L.tag(f"sl.{k}"), c, cs, part, "SL-LMT", lim, round_tick(sl, c.tick, up=cs == "B"), L.product))
+                    L.sl.append(await self._place(PRI_STOP, L.tag(f"sl{n}.{k}"), c, cs, part, "SL-LMT", lim, round_tick(sl, c.tick, up=cs == "B"),
+                                                  L.product, guard=guard))
+                except Stopped as e:
+                    self.ev("alert", key=key, text=f"{c.tsym}: the stop loss order was NOT placed — {e}. Protect the position at the broker.")
+                    break
                 except Rejected as e:
                     self.ev("alert", key=key, text=f"The stop loss order was refused ({e}) — Lens watches the stop itself")
+                except BrokerError as e:                         # no answer (it did not reach the broker) / still rate limited
+                    self.ev("alert", key=key, text=f"{c.tsym}: the stop loss order could not be placed ({e}) — Lens watches the stop itself")
             L.sl_level = sl
         if tp is not None and live(L.sl) and not s.get("tp_with_sl", False):
             # 2026-12-14, the first real Flattrade round trip: a target SELL beside the resting stop SELL for the same quantity is a NEW
@@ -402,9 +845,14 @@ class Desk:
         if tp is not None:
             for k, part in enumerate(slices(L.qty, c)):
                 try:
-                    L.tp.append(await self._place(PRI_STOP, L.tag(f"tp.{k}"), c, cs, part, "LMT", round_tick(tp, c.tick, up=cs == "B"), None, L.product))
+                    L.tp.append(await self._place(PRI_STOP, L.tag(f"tp{n}.{k}"), c, cs, part, "LMT", round_tick(tp, c.tick, up=cs == "B"), None,
+                                                  L.product, guard=guard))
+                except Stopped:
+                    break
                 except Rejected as e:
                     self.ev("alert", key=key, text=f"The target order was refused ({e}) — Lens watches the target itself")
+                except BrokerError as e:
+                    self.ev("alert", key=key, text=f"{c.tsym}: the target order could not be placed ({e}) — Lens watches the target itself")
             L.tp_level = tp
 
     def protected(self, key):
@@ -418,7 +866,7 @@ class Desk:
     async def move_sl(self, key, sl, s):
         """the trailing stop moved: the stop order modified (never back)"""
         L = self.legs.get(key)
-        if not L or not L.sl or L.sl_level is None:
+        if not L or not L.sl or L.sl_level is None or self.blocked or L.dead or L.stuck:
             return
         cs, c = L.close_side, L.c
         if (cs == "S" and sl <= L.sl_level) or (cs == "B" and sl >= L.sl_level):
@@ -434,66 +882,185 @@ class Desk:
                 await self.call(PRI_STOP, self.b.modify, oid, c, o.qty - o.filled, "SL-LMT", lim, trig)
                 o.price, o.trigger = lim, trig
                 self.ev("modify", oid=oid, tag=o.tag, price=lim, trigger=trig)
-            except Rejected as e:
-                self.ev("alert", key=key, text=f"Moving the stop to ₹{sl:,.2f} was refused ({e})")
+            except BrokerError as e:                             # refused / no answer: the stop rests where it was
+                self.ev("alert", key=key, text=f"Moving the stop to ₹{sl:,.2f} was refused or not answered ({e})")
         L.sl_level = sl
 
     async def exit(self, key, s, why, max_tries=None):
-        """close what the leg holds: its stop / target cancelled first, then exit limits until it is out → (closed quantity, average)"""
+        """close what the leg holds → (closed quantity, average). Never loops for ever (2026-12-14, after an exit loop sent ~1,000 refused
+        orders for a position the owner had closed by hand):
+          1. the broker's position is read FIRST — unreadable twice → nothing is touched (the stop keeps resting), Lens stops for this leg;
+          2. its stop / target are cancelled; one that cannot be cancelled → no exit order is sent beside it (both could fill);
+          3. exit limits, at most exit_retries + 1 tries, the position read again before EVERY try — nothing held (closed by hand) → no
+             order; two refusals (at once, or in the book after being taken) → stop; Lens stopped for the account / the deployment → stop;
+             the tries used up / no price for a minute → stop and the stop loss is put back for what is still held (read again first)."""
         L = self.legs.get(key)
         if not L:
             return 0, None
         if L.busy:
             return 0, None
+        if L.stuck or L.dead:                                    # Lens already stopped for this leg: nothing is touched again (its stop
+            self.ev("exit", key=key, closed=0, avg=None, why=why, left=L.qty, stopped=L.stuck or "its deployment was stopped or deleted")
+            return 0, None                                       # stays at the broker)
         L.busy = True
         try:
-            for oid in L.sl + L.tp:
-                await self._cancel(oid)
-            await self._wait(L.sl + L.tp, 10)
-            n_prot, avg_prot = self._filled(L.sl + L.tp)                # a protective order that filled meanwhile counts
-            L.qty = max(0, L.qty - n_prot)
-            L.sl, L.tp = [], []
-            # 2026-12-12 (owner: "if I closed it by hand, do not place the exit again"): never more than the account holds in this contract
-            # in the leg's direction — an exit can never turn into a new (short) position
-            have = await self.held(L)
-            if have is not None and have < L.qty:
-                gone = L.qty - max(0, have)
-                L.qty = max(0, have)
-                self.ev("manual_close", key=key, qty=gone, text=f"{gone} of {L.c.tsym} already closed at the broker (by hand?) — not sold again")
             cs, c = L.close_side, L.c
+            gave_up, put_back, oids, n_prot, avg_prot = None, False, [], 0, None
+            if L.qty > 0:                                        # 1. what the account holds, before anything is touched
+                have = await self.held(L)
+                if have is None and not self.blocked:
+                    await asyncio.sleep(1.0)
+                    have = await self.held(L)
+                if have is None:
+                    gave_up = "the broker's positions could not be read, so Lens does not know what is still held (its stop stays at the broker)"
+            if gave_up is None:
+                # 2. its stop / target cancelled (a cancel only takes risk away). 2026-12-14 (chaos seed 24456): a target whose placing had
+                # already passed its last check when the exit began arrived a moment later — it was dropped from the leg uncancelled, then
+                # filled with the position closed by hand: the account went the other way. Whatever appears meanwhile is cancelled too
+                ids = []
+                for _ in range(3):
+                    new = [x for x in L.sl + L.tp if x not in ids]
+                    if not new:
+                        break
+                    ids += new
+                    for oid in new:
+                        try:
+                            await self._cancel(oid)
+                        except Exception as e:                   # noqa: BLE001 — the session ended / no answer: checked below
+                            self.errors = (self.errors + [f"cancel {oid}: {e}"])[-20:]
+                    await self._wait(ids, 10)
+                n_prot, avg_prot = self._filled(ids)             # a protective order that filled meanwhile counts
+                L.qty = max(0, L.qty - n_prot)
+                still = [x for x in ids if self.book.get(x) is not None and self.book[x].status == "open"]
+                L.sl = [x for x in L.sl if x in still or x not in ids]
+                L.tp = [x for x in L.tp if x in still or x not in ids]
+                if (still or [x for x in L.sl + L.tp if x not in ids]) and L.qty > 0:
+                    gave_up = "its stop / target order at the broker could not be cancelled, so no exit order is sent beside it"
             d = 1 if cs == "B" else -1
-            oids, tries, warned = [], 0, False
-            while L.qty > 0:
+            limit = int(s["exit_retries"]) + 1 if max_tries is None else int(max_tries)
+            tries, unread, refused, noprice = 0, 0, 0, 0
+            while L.qty > 0 and gave_up is None:                 # 3. exit limits
+                if self.blocked:
+                    gave_up = f"Lens stopped sending orders for this account ({self.blocked})"
+                    break
+                if L.dead or L.stuck:
+                    gave_up = "its deployment was stopped or deleted" if L.dead else L.stuck
+                    break
+                # never more than the account holds in this contract in the leg's direction — read again before every try (the owner may close
+                # it by hand at any moment; an exit with nothing held is a NEW short / long sale)
+                have = await self.held(L)
+                if have is None:
+                    unread += 1
+                    if unread >= 2:
+                        gave_up, put_back = "the broker's positions could not be read, so Lens does not know what is still held", True
+                        break
+                    await asyncio.sleep(1.0)
+                    continue
+                unread = 0
+                if have < L.qty:
+                    gone = L.qty - max(0, have)
+                    L.qty = max(0, have)
+                    self.ev("manual_close", key=key, qty=gone, text=f"{gone} of {c.tsym} already closed at the broker (by hand?) — not sold again")
+                    if L.qty <= 0:
+                        break
+                if tries >= limit:
+                    gave_up, put_back = f"the exit was not filled after {tries} tries", True
+                    break
                 ltp = self.ltp(c)
-                if ltp:
-                    px = round_tick(ltp * (1 + d * s["exit_buffer_pct"] / 100), c.tick, up=cs == "B")
-                    now = []
-                    try:
-                        for k, part in enumerate(slices(L.qty, c)):
-                            now.append(await self._place(PRI_EXIT, L.tag(f"out{tries}.{k}"), c, cs, part, "LMT", px, None, L.product))
-                    except Rejected as e:
-                        self.ev("alert", key=key, text=f"An exit order was refused ({e}) — trying again")
-                    oids += now
+                if not ltp:
+                    noprice += 1
+                    if noprice > 60:
+                        gave_up, put_back = "no live price for the contract for a minute", True
+                        break
+                    await asyncio.sleep(1.0)
+                    continue
+                px = round_tick(ltp * (1 + d * s["exit_buffer_pct"] / 100), c.tick, up=cs == "B")
+                now, err = [], None
+                try:
+                    for k, part in enumerate(slices(L.qty, c)):
+                        now.append(await self._place(PRI_EXIT, L.tag(f"out{tries}.{k}"), c, cs, part, "LMT", px, None, L.product))
+                except Stopped as e:
+                    err = ("stop", str(e))
+                except Rejected as e:
+                    err = ("refused", str(e))
+                except BrokerError as e:                         # 2026-12-14: no answer (it did not reach the broker) / still rate limited
+                    err = ("failed", str(e))
+                oids += now
+                if now:                                          # the slices placed (also when a later one failed): their time, then cancelled
                     await self._wait(now, float(s["exit_every_s"]))
                     for o in now:
                         await self._cancel(o)
                     await self._wait(now, 10)
                     n, _ = self._filled(now)
                     L.qty = max(0, L.qty - n)
-                tries += 1
-                if L.qty > 0 and tries > int(s["exit_retries"]) and not warned:
-                    warned = True
-                    self.ev("alert", key=key, text=f"The exit is not filled after {tries} tries — Lens keeps trying; check the broker")
-                if max_tries is not None and tries >= max_tries:
+                    left_open = [o for o in now if o in self.book and self.book[o].status == "open"]
+                    if left_open and L.qty > 0:                  # an exit order that could not be cancelled: never a second one beside it
+                        gave_up = "an exit order at the broker could not be cancelled, so no second exit order is sent beside it"
+                        for o in left_open:
+                            self.adopt[o] = [key, self.book[o].filled]   # what fills later is counted into the leg
+                        break
+                if err and err[0] == "stop":
+                    gave_up = err[1]
                     break
+                if err:
+                    refused += 1
+                    self.ev("alert", key=key, text=f"An exit order was {'refused' if err[0] == 'refused' else 'not sent'} ({err[1]})")
+                    if refused >= MAX_EXIT_REFUSALS:
+                        gave_up, put_back = f"the broker refused the exit {refused} times (last: {err[1]})", True
+                        break
+                else:
+                    rej = [self.book[o] for o in now if o in self.book and self.book[o].status == "rejected"]
+                    if rej and L.qty > 0:                        # taken by the broker, then refused (margin, price band …)
+                        refused += 1
+                        self.ev("alert", key=key, text=f"An exit order was refused by the broker ({rej[-1].reason or 'no reason given'})")
+                        if refused >= MAX_EXIT_REFUSALS:
+                            gave_up, put_back = f"the broker refused the exit {refused} times (last: {rej[-1].reason or 'no reason given'})", True
+                            break
+                tries += 1
                 if L.qty > 0:
-                    await asyncio.sleep(float(s["exit_every_s"]) if ltp else 1.0)
+                    await asyncio.sleep(float(s["exit_every_s"]))
+            n_lens = self._filled(oids)[0]
+            if L.qty == 0 and n_lens + n_prot > 0:
+                # the owner closed by hand at the very moment Lens's exit (or its stop / target, while the exit worked — chaos seed 24456)
+                # filled (a race no software prevents): the account now holds the other way — only what Lens itself sold / bought is closed
+                # again (bounded, _undo); when Lens cannot, an alert says so
+                await self._check_other_way(L, n_lens + n_prot, "the exit" if n_lens else "its stop / target (during the exit)")
+            if gave_up and L.qty > 0:
+                L.stuck = gave_up
+                unsure = [o for o in oids if o in self.book and self.book[o].status == "open"]
+                # 2026-12-14 (chaos seeds 15608, 17565, 19113): the session ended with an exit order out — Lens cannot see whether it filled.
+                # Closed by hand as well, the account would hold it the other way: said in the alert
+                extra = (f" Lens's exit order ({', '.join(self.book[o].tag for o in unsure)}) may still be at the broker or may have filled: "
+                         "cancel it there BEFORE closing by hand, and check the account does not now hold it the other way (opposite)."
+                         if unsure else "")
+                # 2026-12-14 (chaos seed 20697): closed by hand while the positions could not be read, then the stop loss filled while the
+                # session had ended — Lens saw neither, its cancel of that (already filled) stop "failed", and the account held it the other
+                # way. A stop / target Lens still counts as resting may have filled unseen: said in the alert
+                prot = [o for o in L.sl + L.tp if o in self.book and self.book[o].status == "open"]
+                extra += (f" Its stop / target order ({', '.join(self.book[o].tag for o in prot)}) is still at the broker as far as Lens knows, "
+                          "and may already have filled: cancel it there BEFORE closing by hand, and check the account does not now hold it the "
+                          "other way (opposite)." if prot else "")
+                self.ev("alert", key=key, text=f"{c.tsym}: Lens STOPPED trying to exit — {gave_up}. Lens still counts {L.qty} held: check the "
+                                               f"broker and close it there if it is still open.{extra}")
+                if put_back and L.sl_level is not None and not L.sl and not self.blocked and not L.dead:
+                    have = await self.held(L)                    # the stop goes back only for what the account still holds
+                    if have is not None and have < L.qty:
+                        L.qty = max(0, have)
+                    if have is not None and L.qty > 0:
+                        L.stuck = None                           # (only to place the stop back — then stuck again)
+                        try:
+                            await self.protect(key, L.sl_level, None, s, put_back=True)
+                        finally:
+                            L.stuck = gave_up
+                    elif have is None:
+                        self.ev("alert", key=key, text=f"{c.tsym}: the stop loss was NOT put back (the positions could not be read) — protect "
+                                                       "the position at the broker.")
             n, avg = self._filled(oids)
             tot = n + n_prot
             avg_all = ((n * (avg or 0)) + n_prot * (avg_prot or 0)) / tot if tot else None
             L.closed += tot
             L.exit_avg, L.why = avg_all, why
-            self.ev("exit", key=key, closed=tot, avg=avg_all, why=why, left=L.qty)
+            self.ev("exit", key=key, closed=tot, avg=avg_all, why=why, left=L.qty, stopped=gave_up)
             return tot, avg_all
         finally:
             L.busy = False
@@ -510,9 +1077,12 @@ class Desk:
 
     async def held(self, L):
         """what the account holds now in L's contract, in L's direction (a buy leg: the long quantity; a sell leg: the short one) — None when
-        the broker cannot be read (then nothing is capped: the old way)"""
+        the broker cannot be read (the exit then stops after two such reads: Lens never sells what it cannot see)"""
         try:
             got = await asyncio.to_thread(self.b.positions)
+        except SessionExpired as e:
+            self.halt(f"the broker's session ended ({e}) — signed out at the broker?")
+            return None
         except Exception:                                        # noqa: BLE001
             return None
         net = int(got.get(L.c.tsym, 0))
