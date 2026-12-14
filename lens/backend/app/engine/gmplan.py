@@ -23,7 +23,7 @@ import numpy as np
 
 from . import auto as A, core, genmut as G, optimise as O, sweep
 from .sim import Run, reads_legs
-from .strategy import Invalid, normalize
+from .strategy import Invalid, _clock_seconds, normalize
 
 OPS = ("above", "below")
 FLIP = {"above": "below", "below": "above"}
@@ -172,7 +172,13 @@ class GmPlan:
                     fl = None
                     if t.get("op") in FLIP:
                         td = P._td[path + ("terms", ti)].copy()
-                        td[0] = core.OPS[FLIP[t["op"]]]
+                        # the flipped term as normalize would read it: in Exit when a time of day is read to the second
+                        # (strategy._clock_seconds: "below 14:15" flipped = "above" → "at_or_above"); 2026-12-14 Q636: the raw op made
+                        # the Rust check differ from the Python engine and the search fell back to Python (~800 a second)
+                        ft = copy.deepcopy({"left": t.get("left"), "op": FLIP[t["op"]], "right": t.get("right")})
+                        if side == "exit":
+                            _clock_seconds({"terms": [ft]})
+                        td[0] = core.OPS[ft["op"]]
                         self.keep.append(td)
                         fid = L.lc_sw_term(P.h, _a(td), len(td))
                         if fid < 0:
@@ -623,8 +629,12 @@ class GmPlan:
             ky = self.kpath.get(("cases", ci, "legs", li, "trail", "y"))
             o = self.gm.orig_trails.get((ci, li), (None, None))
             v += [-1 if kx is None else kx, -1 if ky is None else ky]
+            # the realism rule's own numbers (auto.Smart.realistic: Y ≤ REAL_RATIO × X; on an option leg X ≥ REAL_X, Y ≥ REAL_Y) — passed,
+            # so Rust never keeps an older copy (2026-12-14: gmsearch.rs still had 0.75 and no floors after the 13 Dec rule)
+            opt = (self.base["cases"][ci]["legs"][li].get("segment") == "option")
             tr += [float("nan") if x is None else float(x), float("nan") if y is None else float(y),
-                   float("nan") if o[0] is None else float(o[0]), float("nan") if o[1] is None else float(o[1])]
+                   float("nan") if o[0] is None else float(o[0]), float("nan") if o[1] is None else float(o[1]),
+                   float(A.REAL_RATIO), float(A.REAL_X) if opt else 0.0, float(A.REAL_Y) if opt else 0.0]
         v += [G.MAX_ENTRY, G.MAX_EXIT, G.MAX_INDS]
         return np.array(v, np.int64), np.array(tr or [0.0], np.float64), len(tr)
 

@@ -70,7 +70,7 @@ pub struct Cat {
     nbase: usize,
     fixed: Vec<u16>,
     tweak: Vec<usize>,
-    trails: Vec<(i64, i64, f64, f64, f64, f64)>, // (X knob | −1, Y knob | −1, fixed X, fixed Y, the owner's X, Y)
+    trails: Vec<(i64, i64, f64, f64, f64, f64, [f64; 3])>, // (X knob | −1, Y knob | −1, fixed X, fixed Y, the owner's X, Y, [Y ≤ r·X, X ≥, Y ≥])
     max_entry: usize,
     max_exit: usize,
     max_inds: usize,
@@ -142,8 +142,8 @@ fn read_cat(v: &[i64], tr: &[f64]) -> Result<Cat, i32> {
     let mut trails = Vec::with_capacity(ntr);
     for k in 0..ntr {
         let (kx, ky) = (g()?, g()?);
-        let t = |j: usize| tr.get(4 * k + j).copied().ok_or(-3);
-        trails.push((kx, ky, t(0)?, t(1)?, t(2)?, t(3)?));
+        let t = |j: usize| tr.get(7 * k + j).copied().ok_or(-3);
+        trails.push((kx, ky, t(0)?, t(1)?, t(2)?, t(3)?, [t(4)?, t(5)?, t(6)?]));
     }
     let (max_entry, max_exit, max_inds) = (g()? as usize, g()? as usize, g()? as usize);
     Ok(Cat { ncases, own, time, own_of, time_of, nlev, gitems, usable, nbase, fixed, tweak, trails, max_entry, max_exit, max_inds })
@@ -647,10 +647,11 @@ impl<'a> Br<'a> {
         if n > self.cat.max_inds {
             return false;
         }
-        for &(kx, ky, fx, fy, ox, oy) in &self.cat.trails {
+        // = auto.Smart.realistic (its numbers come from Python): the owner's own pair always passes; NaN (no X / Y) passes
+        for &(kx, ky, fx, fy, ox, oy, [ratio, min_x, min_y]) in &self.cat.trails {
             let x = if kx >= 0 { self.vals[kx as usize][g.knobs[kx as usize]] } else { fx };
             let y = if ky >= 0 { self.vals[ky as usize][g.knobs[ky as usize]] } else { fy };
-            if y > 0.75 * x + 1e-9 && !(x == ox && y == oy) {
+            if !(x == ox && y == oy) && (y > ratio * x + 1e-9 || x < min_x - 1e-9 || y < min_y - 1e-9) {
                 return false;
             }
         }

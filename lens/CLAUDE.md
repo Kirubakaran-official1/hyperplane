@@ -3226,3 +3226,44 @@ connected, I need to refresh … need a validate button after login".
 - Tests (scratchpad, rolled back inside lens-api): `fy_newapp_unit.py`, `fy_check_unit.py`, `fy_off_unit.py` (4); `fy_connect_ui.py`
   (the admin page: waits, turns Connected by itself in ~1.3 s, checks once, Check button, focus reload). Laptop lens-api, lens-worker and
   Hyperplane api + web rebuilt.
+
+## 2026-12-14: genetic mutation fell back to Python on Q636 — a flipped Exit time term (fixed)
+- Owner (O1187, Q636 genetic mutation at ~800 a minute instead of thousands a second): "why my mutation slowed down … close that one, investigate
+  and rerun with the rust". The engine log: "the Python search runs — the Rust search its check … found a difference (sample 0)".
+- Cause (`gmplan.py` term catalogue): the mutation offers each of the owner's own terms as it is and FLIPPED. The flipped term's Rust program
+  took the raw word (`FLIP["below"]` = "above") into the NORMALIZED program — but in Exit when, normalize reads a time of day to the second
+  (`strategy._clock_seconds`: "above T" → "at_or_above", acts from minute T). Q636's Exit has "time of day is below 14:15"; flipped, Rust read
+  "above 14:15" (from 14:16) while the Python engine read "at or above" (from 14:15). One of the 40 check samples carried it → the whole
+  search ran on Python. Proved by running the term both ways: Rust = Python with op "above" exactly (₹14,812.5, 4,026 trades).
+- Fix: the flipped term goes through `_clock_seconds` on the Exit side before its op is packed (a deep copy; the template is untouched). The
+  decode (`to_quant`) already flips the raw word and normalizes, so both sides now read the same.
+- Found by the same gate: the Rust search's own limits (`gmsearch.rs ok`) still had the old trailing rule (Y ≤ 0.75 X, no floors) after the
+  13 Dec rule (auto `REAL_RATIO` 0.6, option legs X ≥ `REAL_X` 15, Y ≥ `REAL_Y` 5) — Python refused such quants, Rust kept them in the hall
+  ("hall n: unrealistic trailing" in gm_search.py), so a result could break the owner's live rule. Now gmplan passes the rule's numbers per
+  trailing pair (7 floats a pair: X, Y, the owner's X, Y, ratio, min X, min Y — 0 floors on a non-option leg); the owner's own pair always
+  passes, as in Python. Core VERSION 21 (an image before it → the Python engine).
+- And the one O1187 actually hit (its own request: aim "remove the fade", seed 29 — `gm_o1187.py` runs the live path's `P.check(40, 29)`): the
+  rows were identical but the fitness differed by 0.002 / 0.004 on 7 of 40. Q636 came from an earlier mutation, so two of its own Math items
+  are still marked `built` (nf17150 1 operation, nf20600 2). Python's `built_ops` charged them 0.002 an operation; Rust charges only the
+  formulas THIS search makes (kind-2 terms). Python now skips the quant's own ids (`GenMut.own_ids`, `built_ops(s, own)`) — the rule is
+  "a formula the search built", and the owner's own formulas should not be pushed out. New formulas never take an own id (gmplan `have`).
+  After: `gm_o1187.py` CHECK True, 0 of 40 differ.
+- Checked: scratchpad `gm_q636.py` 40 / 40 and 200 / 200 (another seed) random genomes Rust = Python bit for bit (was 39 / 40);
+  `gm_q636b.py` / `gm_q636c.py` (the bisect and the op-by-op proof); `gm_gate7.sh` (gm_gate6 on the image's own core v20).
+
+## 2026-12-14: the first real Flattrade Live test (server, 09:45) — what failed and the fixes (`live/brokercheck.py`)
+- Owner's run: read ✓, the far BUY placed / read back / price + quantity modified / cancelled ✓, refusals ✓, burst ✓ (8 a second), flat at the
+  end ✓. Four ✗ and a stop — none of them a fault in placing or cancelling orders:
+  1. **N11 / N12** "a second cancel / a modify of the cancelled order was accepted": real Flattrade answers "Ok" to the request (the stand-in
+     and the test expected a refusal). Now judged by the book read back: still cancelled, same quantity and price = ✓ ("taken by the broker,
+     but nothing changed"); changed = ✗ + guard. The modify is now 1 lot at another price (was 2 lots).
+  2. **N14 – N16** the BUY stop-limit REJECTED: its limit ₹20.80 × 65 = ₹1,352 against ₹881.70 free (a BUY's limit × quantity is blocked when
+     placed; the plain far buy needed ₹322). N15 / N16 only followed from it. Now: not enough free → a note "Stop-limit skipped — needs about ₹…"
+     (nothing sent); a rejection shows the broker's reason (`rejreason`) on the line and the trigger move / cancel lines are left out (an
+     open stop-limit with another trigger is cancelled).
+  3. **Real part stopped**: the picker took the dearest contract under ₹800 a lot (₹799.50) and the check wants 15 % room (₹919.42 > ₹881.70).
+     Now the picker is asked for at most min(₹800, free ÷ 1.15) a lot (`contract(hi=)`, `main._lt_run`).
+  - Still to do by the owner: the Algo ID (Brokers → Edit → Algo ID) before real trading — a note, not a failure.
+- Test: `backend/tests/live/livetest_unit.py` ALL PASSED, + case 6 (a broker that takes a second cancel / modify with "Ok"; ₹881.70 → stop-limit
+  skipped, no failure) and case 7 (₹881.70 → the contract asked for ≤ ₹766.70 a lot, real part done). Laptop only — the server runs it after
+  the owner's next deploy (lens-api).

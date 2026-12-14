@@ -186,10 +186,12 @@ def n_terms(s):
     return sum(len(_terms(s, ci, side)) for ci in range(len(s["cases"])) for side in ("entry", "exit"))
 
 
-def built_ops(s):
+def built_ops(s, own=()):
     """the operations of the formulas the search built (Math items marked built) its conditions read — each costs a little fitness
-    (round 67: simpler wins; core/src/gm.rs counts the same)"""
-    by = {x["id"]: x for x in s.get("indicators") or [] if x.get("built")}
+    (round 67: simpler wins; core/src/gm.rs counts the same: only formulas THIS search made). own = the quant's own indicator ids: a
+    quant that came from an earlier mutation keeps its Math items marked built (2026-12-14, Q636: nf17150, nf20600) — they are the
+    owner's now and cost nothing (Python charged them, Rust did not → the Rust check failed and O1187 ran on Python)"""
+    by = {x["id"]: x for x in s.get("indicators") or [] if x.get("built") and x["id"] not in own}
     n = 0
     for c in s["cases"]:
         for side in ("entry", "exit"):
@@ -481,6 +483,7 @@ class GenMut(A.Smart):
 
     def __init__(self, job, market, lot, progress, seconds, cores, keep, say):
         self.seed = int(job.get("seed") or 29)
+        self.own_ids = frozenset(x["id"] for x in (job.get("base") or {}).get("indicators") or [])   # (built_ops: the quant's own formulas cost nothing)
         self.rng = np.random.default_rng(self.seed)
         # the non-correlated finder (owner 2026-12-13: "scaling's greatest enemy — every NF CE quant is correlated … find a good, steady quant
         # in the same segment and type that is NOT correlated"): each candidate's daily P&L correlation with the reference quants (the
@@ -535,7 +538,7 @@ class GenMut(A.Smart):
         if self.new_fade(r, self.cur):
             f -= 0.25                                              # a fade inside the ranked days costs heavily
         f -= 0.004 * max(0, n_terms(s) - self.n0)                 # simpler wins a tie
-        f -= 0.002 * built_ops(s)                                  # … and a formula the search built costs a little per operation
+        f -= 0.002 * built_ops(s, self.own_ids)                    # … and a formula the search built costs a little per operation
         if self.corr_on:                                           # lower is better; above the target it costs heavily
             cr = float(r[self.W + 2])
             f -= 0.1 * max(0.0, cr)

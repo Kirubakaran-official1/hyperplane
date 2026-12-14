@@ -13,6 +13,13 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 **Flattrade Live test, first real run** — 4 ✗ + a stop explained and fixed in `live/brokercheck.py`: Flattrade takes a
+  second cancel with "Ok" (now judged by the book: stays cancelled = ✓); the stop-limit needed ₹1,352 against ₹881.70 free (now skipped with
+  a note, broker's reason shown); the real part's contract now fits the free money. `livetest_unit` ALL PASSED (+2 cases). Needs a deploy.
+- 2026-12-14 **Genetic mutation back on Rust (O1187 slow)** — a flipped Exit "time of day" term skipped the to-the-second rule, so
+  the Rust check differed from Python on 1 of 40 samples and Q636's whole search fell back to Python (~800/min). Fixed in `gmplan.py`;
+  240 / 240 samples now identical. Also: Q636's own "built" Math items were charged by Python's score but not by Rust's (the
+  real O1187 failure, aim fade — `genmut.built_ops` now skips the quant's own) and Rust's trailing rule was the pre-13-Dec one (core v21). O1187 cancelled at the owner's request; rerun on Rust (see CLAUDE.md 2026-12-14 genetic mutation).
 - 2026-12-14 **Copy for Claude: the owner's third Qubit run** — adjustment Close now picks the leg (Qubit redraws the row; it was left empty),
   one-instrument Fields "Future" / "Equity", PV's Indicator Name = the indicator ("Macd"), the trailing button "Add", the dates menu in the help;
   QF.check reports legs to close not chosen. Stand-in page reproduces each; BN 3N / Q550 / Q185 fill; `qm_claude_ui2.py` pass; lens-web rebuilt.
@@ -90,6 +97,8 @@ _Last updated: 2026-12-14_
 - Storage format 2 (yearly packed files, bit-exact), incremental evening builds, disk alerts, housekeeping.
 
 ## Running now
+- O1188 (14 Dec 10:02) — Q636 genetic mutation, O1187's exact request, on the Rust search (core 21): ~1,900 settings a second
+  (O1187 on Python: ~13 a second). Laptop engine restarted 10:01 on the new image (idle; only lens-engine).
 - Nothing. Laptop day-file shrinking finished 13 Dec 13:28: 250 / 250 scripts in format 2, `data/blocks` = 5.8 GB.
 
 ## Pending

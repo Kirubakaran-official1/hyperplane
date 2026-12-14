@@ -25,6 +25,10 @@ S = {"entry_buffer_pct": 1.0, "entry_cancel_s": 10, "entry_retries": 2, "entry_e
      "exit_buffer_pct": 2.0, "exit_retries": 5, "exit_every_s": 3, "sll_buffer_pct": 0.0}       # entry cancel after 10 s instead of 120
 
 
+class _Skip(Exception):
+    """a part of the test left out (a note on the page, or nothing more to say)"""
+
+
 class Stopped(Exception):
     """the owner pressed Stop, or something filled in the part that must never fill"""
 
@@ -226,29 +230,46 @@ class LiveTest:
         time.sleep(self.settle)
         o = self.book(oid)
         self.step("N10", bool(o and o.status == "cancelled"), f"Cancelled — the book shows {o.status if o else 'not found'}", oid=oid)
-        try:
-            self.act(self.n.cancel, oid)
-            self.step("N11", False, "A second cancel of the same order was accepted (it should be refused)")
-        except Rejected as e:
-            self.step("N11", True, f"A second cancel is refused: {e}")
-        try:
-            self.act(self.n.modify, oid, c, c.lot, "LMT", px1)
-            self.step("N12", False, "A modify of the cancelled order was accepted (it should be refused)")
-        except Rejected as e:
-            self.step("N12", True, f"A modify of the cancelled order is refused: {e}")
+        # a second cancel / a modify of the cancelled order: some brokers refuse it at once, others (real Flattrade, 2026-12-14) answer
+        # "Ok" to the request and refuse it afterwards — what matters is that the order stays cancelled, unchanged (read back)
+        q0, pr0 = (o.qty, o.price) if o else (c.lot, px1)
+        for case, what, call in (("N11", "A second cancel of the same order", lambda: self.act(self.n.cancel, oid)),
+                                 ("N12", "A modify of the cancelled order", lambda: self.act(self.n.modify, oid, c, c.lot, "LMT", px0))):
+            try:
+                call()
+            except Rejected as e:
+                self.step(case, True, f"{what} is refused: {e}")
+                continue
+            time.sleep(self.settle)
+            o = self.book(oid)
+            same = bool(o and o.status == "cancelled" and o.qty == q0 and abs((o.price or 0) - (pr0 or 0)) < 1e-6)
+            self.step(case, same, f"{what} was taken by the broker, but nothing changed — the order stays cancelled" if same else
+                      f"{what} was taken and the order changed — the book shows {o.status if o else 'not found'} · {o.qty if o else '—'} at {money(o.price or 0) if o else '—'}", oid=oid)
+            if not same:
+                self.guard(c)
         self.check_stop()
         # the stop-limit: a BUY whose trigger is twice the price (the protective orders are stop-limits too)
         trg = round_tick(p * 2.0, c.tick, up=True)
         lim = round_tick(trg * 1.05, c.tick, up=True)
+        need = lim * c.lot
         try:
+            if avail is not None and avail < need * 1.02:
+                # the broker blocks a BUY's limit × quantity when it is placed (2026-12-14: ₹20.80 × 65 = ₹1,352 against ₹881.70 free →
+                # REJECTED) — skipped, said so, not a failure
+                raise _Skip(f"Stop-limit skipped — its limit {money(lim)} × {c.lot} needs about {money(need)} free, the account has {money(avail)}")
             sid, tg = self.place(c, c.lot, "SL-LMT", lim, trg, what="stop")
             self.step("N13", True, f"BUY stop-limit trigger {money(trg)} / limit {money(lim)} placed — order {sid}", oid=sid, tag=tg)
             time.sleep(self.settle)
             o = self.book(sid)
-            self.step("N14", bool(o and o.status == "open" and abs((o.trigger or 0) - trg) < 1e-6),
-                      f"Waiting for its trigger: {(o.raw or {}).get('status') or o.status if o else 'not found'} · trigger {money(o.trigger or 0) if o else '—'}",
-                      raw=o.raw if o else None, oid=sid)
+            waiting = bool(o and o.status == "open" and abs((o.trigger or 0) - trg) < 1e-6)
+            self.step("N14", waiting,
+                      f"Waiting for its trigger: {(o.raw or {}).get('status') or o.status if o else 'not found'} · trigger {money(o.trigger or 0) if o else '—'}"
+                      + (f" — the broker's reason: {o.reason}" if o and o.reason else ""), raw=o.raw if o else None, oid=sid)
             self.guard(c)
+            if not waiting:
+                if o and o.status == "open":                     # open with another trigger: never left resting
+                    self.act(self.n.cancel, sid)
+                raise _Skip("")
             trg2 = round_tick(p * 2.2, c.tick, up=True)
             lim2 = round_tick(trg2 * 1.05, c.tick, up=True)
             self.act(self.n.modify, sid, c, c.lot, "SL-LMT", lim2, trg2)
@@ -262,6 +283,9 @@ class LiveTest:
             self.step("N16", bool(o and o.status == "cancelled"), f"Stop-limit cancelled — the book shows {o.status if o else 'not found'}")
         except Rejected as e:
             self.step("N13", False, f"The stop-limit order was refused: {e}")
+        except _Skip as e:
+            if str(e):
+                self.step("N13", None, str(e))
         self.guard(c)
         self.check_stop()
         # refusals on purpose
@@ -356,7 +380,8 @@ class LiveTest:
 
     async def _real(self, trips, avail):
         from .orders import Desk
-        c, label = self.contract()
+        # a contract the free money carries with room (2026-12-14: the dearest under ₹800 was ₹799.50 against ₹881.70 free → stopped)
+        c, label = self.contract(hi=min(CAP_RS, avail / 1.15) if avail is not None else CAP_RS)
         p = self.ltp(c)
         if not p:
             raise Stopped(f"No live price for {label} — are the price feeds running?")

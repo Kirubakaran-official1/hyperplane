@@ -2201,10 +2201,10 @@ def _lt_run(cid, aid, parts, trips):
             row = c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone()
         n = _acc.broker_of(row)
 
-        def contract():
+        def contract(hi=CAP_RS):
             with pool.connection() as c:
                 try:
-                    return _lt_contract(c, row, 100.0, CAP_RS)
+                    return _lt_contract(c, row, 100.0, hi)
                 except RuntimeError as e:
                     raise bc.Stopped(str(e))
         t = bc.LiveTest(n, contract, _lt_ltp, save, log, stopped, algo=(row["public"] or {}).get("algo_id") or "")

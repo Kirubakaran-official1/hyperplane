@@ -37,7 +37,7 @@ def run(si, cid, parts, trips=1, hook=None, stop_after=None, broker="flattrade")
     if hook:
         st.ex.hook = hook
     saves = []
-    t = LiveTest(n, lambda: (c, c.label), lambda cc: st.ex.ltp.get(cc.tsym), save=lambda s: saves.append(len(s)),
+    t = LiveTest(n, lambda hi=None: (c, c.label), lambda cc: st.ex.ltp.get(cc.tsym), save=lambda s: saves.append(len(s)),
                  stopped=(lambda: stop_after is not None and len(saves) >= stop_after), settle=0.15, algo=ALGO_ID)
     out, summ = t.run(parts, trips)
     return st, t, out, summ, c
@@ -87,10 +87,43 @@ def main():
 
     # 5. real part: funds too small → refused in words, nothing sent
     st, n, c = setup(si, "LT5", price=20.0)
-    t = LiveTest(n, lambda: (c, c.label), lambda cc: st.ex.ltp.get(cc.tsym), settle=0.1)
+    t = LiveTest(n, lambda hi=None: (c, c.label), lambda cc: st.ex.ltp.get(cc.tsym), settle=0.1)
     t.funds = lambda: ({}, 500.0)
     out, summ = t.run(["read", "real"])
     ok(out == "stopped" and not st.ex.placed and "add funds" in t.steps[-1]["text"], f"low funds → stopped before any order ({t.steps[-1]['text']})")
+
+    # 6. like real Flattrade (2026-12-14): a second cancel / a modify of a cancelled order answered "Ok" (nothing changes); funds ₹880
+    st, n, c = setup(si, "LT6", price=9.9)
+    real_cancel, real_modify = n.cancel, n.modify
+    def cancel(oid):
+        if any(o.oid == oid and o.status == "cancelled" for o in n.orders()):
+            return None                                          # "Ok", and nothing happens
+        return real_cancel(oid)
+    def modify(oid, *a, **k):
+        if any(o.oid == oid and o.status == "cancelled" for o in n.orders()):
+            return None
+        return real_modify(oid, *a, **k)
+    n.cancel, n.modify = cancel, modify
+    t = LiveTest(n, lambda hi=None: (c, c.label), lambda cc: st.ex.ltp.get(cc.tsym), settle=0.1)
+    t.funds = lambda: ({}, 881.70)
+    out, summ = t.run(["read", "never"])
+    for s_ in t.steps:
+        print(f"   {'✓' if s_['ok'] is True else '✗' if s_['ok'] is False else '•'} {s_['case']:6} {s_['text']}")
+    by = {s_["case"]: s_ for s_ in t.steps}
+    ok(by["N11"]["ok"] is True and "stays cancelled" in by["N11"]["text"], f"second cancel taken, nothing changed → pass ({by['N11']['text']})")
+    ok(by["N12"]["ok"] is True and "stays cancelled" in by["N12"]["text"], f"modify of a cancelled order taken, nothing changed → pass ({by['N12']['text']})")
+    ok(by["N13"]["ok"] is None and "skipped" in by["N13"]["text"] and "N14" not in by, f"stop-limit skipped for the funds ({by['N13']['text']})")
+    ok(not any(p["kind"] == "SL-LMT" for p in st.ex.placed), "no stop-limit sent")
+    ok(summ["failed"] == 0 and out == "done", f"no failure ({out}, {summ})")
+
+    # 7. the real part picks a contract the funds carry: ₹881.70 free → asks for at most ₹766.70 a lot
+    asked = []
+    st, n, c = setup(si, "LT7", price=11.0)
+    t = LiveTest(n, lambda hi=None: (asked.append(hi), (c, c.label))[1], lambda cc: st.ex.ltp.get(cc.tsym), settle=0.1)
+    t.funds = lambda: ({}, 881.70)
+    out, summ = t.run(["read", "real"])
+    ok(asked and abs(asked[0] - 881.70 / 1.15) < 0.01, f"the contract asked for ≤ ₹{asked[0] if asked else 0:,.2f} a lot")
+    ok(out == "done", f"real part done with ₹715 a lot ({out}, {summ})")
 
     print("ALL PASSED" if not FAILS else f"{len(FAILS)} FAILED: {FAILS}", flush=True)
     raise SystemExit(1 if FAILS else 0)
