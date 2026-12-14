@@ -24,7 +24,7 @@ FORMS = {
             ("api_secret", "API secret", True, True, "Paste the API secret", "Shown with the API key when you create it (Secret Key)."),
             ("password", "Password (automatic sign-in)", True, False, "Your broker password", "Optional: with the TOTP key, Lens signs this account in by itself at 08:30 each weekday (and on Auto login). Kept sealed, never shown again."),
             ("totp_secret", "TOTP key (automatic sign-in)", True, False, "The text key under the QR code", "Optional: the key shown under the QR code when you switch on TOTP at the broker — Lens makes the 6-digit code from it."),
-            ("algo_id", "Algo ID", False, False, "e.g. given by Flattrade", "SEBI: every API order must carry the Algo ID Flattrade gives you after you register. Needed before real orders."),
+            ("algo_id", "Algo ID", False, False, "e.g. given by Flattrade", "Optional. Only for an algo registered with the exchange (above SEBI's 10 orders a second); Lens stays at 8 a second, so leave it empty unless Flattrade gives you one."),
         ]},
     "shoonya": {
         "name": "Shoonya (Finvasia)", "role": "orders", "about": "Places Lens's orders (Noren OMS).",
@@ -34,7 +34,7 @@ FORMS = {
             ("api_key", "Secret code", True, True, "Paste the API secret code", "Shoonya → Profile → API Key: the Secret Code. Set the Redirect URL there to the address shown below; Connect opens Shoonya's sign-in each morning (SEBI's daily 2-factor rule)."),
             ("password", "Password (automatic sign-in)", True, False, "Your broker password", "Optional: with the TOTP key, Lens signs this account in by itself at 08:30 each weekday (and on Auto login). Kept sealed, never shown again."),
             ("totp_secret", "TOTP key (automatic sign-in)", True, False, "The text key under the QR code", "Optional: the key shown under the QR code when you switch on TOTP at the broker — Lens makes the 6-digit code from it."),
-            ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "SEBI: every API order must carry the Algo ID Shoonya gives you after you register. Needed before real orders."),
+            ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "Optional. Only for an algo registered with the exchange (above SEBI's 10 orders a second); Lens stays at 8 a second, so leave it empty unless Shoonya gives you one."),
         ]},
 }
 

@@ -116,7 +116,7 @@ class LiveTest:
         pos = {k: v for k, v in self.n.positions().items() if v}
         self.step("R4", True, f"Positions read — {len(pos)} open position(s)" + (f": {', '.join(f'{k} {v:+d}' for k, v in pos.items())}" if pos else ""))
         self.step("R5", True if self.algo else None, f"Algo ID saved ({self.algo})" if self.algo else
-                  "No Algo ID saved for this account — SEBI needs it on every API order before real trading (Edit → Algo ID)")
+                  "No Algo ID saved — not needed: Lens sends at most 8 orders a second, under SEBI's 10 a second for a registered algo; the broker tags API orders itself")
         return avail
 
     # ── part 2: orders that cannot fill ──

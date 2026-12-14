@@ -3263,7 +3263,10 @@ connected, I need to refresh … need a validate button after login".
      open stop-limit with another trigger is cancelled).
   3. **Real part stopped**: the picker took the dearest contract under ₹800 a lot (₹799.50) and the check wants 15 % room (₹919.42 > ₹881.70).
      Now the picker is asked for at most min(₹800, free ÷ 1.15) a lot (`contract(hi=)`, `main._lt_run`).
-  - Still to do by the owner: the Algo ID (Brokers → Edit → Algo ID) before real trading — a note, not a failure.
+  - Algo ID (owner, same day: "I don't have the algo id … it is only for above 10 orders"): SEBI's retail-algo framework needs an
+    exchange-registered algo (and its ID) only above 10 orders a second; Lens keeps to 8 (`OPS`), and nothing in Lens ever required it
+    (noren sends `algo_id` only when saved; today's orders went through without one). The test note (R5) and the Brokers form's help
+    (`accounts.py`) now say it is optional — leave it empty unless the broker issues one. To confirm with Flattrade if they ever ask.
 - Test: `backend/tests/live/livetest_unit.py` ALL PASSED, + case 6 (a broker that takes a second cancel / modify with "Ok"; ₹881.70 → stop-limit
   skipped, no failure) and case 7 (₹881.70 → the contract asked for ≤ ₹766.70 a lot, real part done). Laptop only — the server runs it after
   the owner's next deploy (lens-api).
