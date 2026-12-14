@@ -130,6 +130,7 @@ class Desk:
         self.halted_at = None
         self.lost = {}                  # tag → [leg key, successful book reads without it] — new orders whose answer was lost, fate unknown
         self.waiting = {}               # leg key → a coroutine factory: exits that wait for Resume / the next sign-in (kick_waiting)
+        self.cx = set()                 # oids Lens itself asked the broker to cancel — any other cancel of a stop / target = done at the broker
         self.adopt = {}                 # oid → [leg key, filled already counted]: an order Lens no longer waits for (a lost one found in the book,
         #                                 one that could not be cancelled) — the rest of its fill is counted into its leg once it is finished
         self.max_row, self.max_min, self.max_day, self.max_leg = MAX_REFUSED_IN_ROW, MAX_NEW_PER_MIN, MAX_NEW_PER_DAY, MAX_NEW_PER_LEG
@@ -354,6 +355,8 @@ class Desk:
             self.ev("order", oid=oid, tag=o.tag, status=o.status, filled=o.filled, avg=o.avg, reason=o.reason)
             if o.status == "rejected":
                 self._refused(o.tag, o.reason)
+            elif o.status == "cancelled" and oid not in self.cx and not o.filled:
+                self._cancelled_outside(oid, o)
             elif o.filled > 0:
                 self.refused_row = 0
             await self._protect_fill(oid, o)
@@ -430,6 +433,16 @@ class Desk:
                 self.on_adopted(key, L.qty)
             except Exception as e:                               # noqa: BLE001
                 self.errors = (self.errors + [f"adopted {key}: {e}"])[-20:]
+
+    def _cancelled_outside(self, oid, o):
+        """owner 2026-12-14 (live test, deployment 69): a resting stop loss / target cancelled at the broker, not by Lens — said plainly. The leg
+        is still watched: with no stop at the broker (`protected`) a touched stop / target makes Lens send the exit itself"""
+        for L in self.legs.values():
+            which = "stop loss" if oid in L.sl else "target" if oid in L.tp else None
+            if which and L.qty > 0:
+                self.ev("alert", key=L.key, text=f"{o.tsym or L.c.tsym}: its {which} order was cancelled at the broker (not by Lens). "
+                        f"Lens now watches the {which} on live prices and sends the exit itself when it is reached.")
+                return
 
     async def _protect_fill(self, oid, o):
         """a stop / target that filled: the other one is cancelled (one-cancels-other) and the deployment is told"""
@@ -581,6 +594,7 @@ class Desk:
                 cut = min(o.qty, excess)
                 try:
                     if cut >= o.qty:
+                        self.cx.add(o.oid)
                         await self.call(PRI_STOP, self.b.cancel, o.oid)
                         self.ev("cancel", oid=o.oid, tag=o.tag, why="part of the position already closed")
                     else:
@@ -676,6 +690,7 @@ class Desk:
         o = self.book.get(oid)
         if o is None or o.status != "open":
             return
+        self.cx.add(oid)
         try:
             await self.call(PRI_CANCEL, self.b.cancel, oid)
             self.ev("cancel", oid=oid, tag=o.tag)

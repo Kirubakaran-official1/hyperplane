@@ -969,3 +969,21 @@ async def e72(t):
         t.desk.paused = None
         t.desk.kick_waiting()
     await _exit_on_hold(t, lambda: setattr(t.desk, "paused", "the broker account is signed out in Lens"), back)
+
+
+@ev("E73", "Control", "The stop loss cancelled at the broker by hand, the position kept", "an alert says so; Lens counts the stop as not at "
+    "the broker (so a touched stop sends Lens's own exit) and does not place it again", "Never silent about a missing stop (live test "
+    "2026-12-14, deployment 69)")
+async def e73(t):
+    await t.filled_and_protected()
+    sl = [p["oid"] for p in t.placed(":sl")]
+    for oid in sl:
+        t.ex.cancel(oid)
+    await t.until(lambda: bool(t.alerts("not by Lens")), 8)
+    t.ok(bool(t.alerts("not by Lens")) and bool(t.alerts("watches the stop loss")), "the alert says the stop was cancelled at the broker")
+    t.ok(not t.desk.protected(t.key)[0], "Lens counts the stop as not at the broker (its own exit on a touch)")
+    t.ok(len(t.placed(":sl")) == len(sl), f"no stop placed again ({len(t.placed(':sl'))} stop orders)")
+    n, _ = await t.desk.exit(t.key, t.S, "stop loss")                    # (Exec: a touched stop with none at the broker → exit_leg)
+    t.ok(n == t.qty and t.held() == 0, f"the stop reached: Lens's own exit closed {n}, held {t.held()}")
+    t.end = "flat"
+
