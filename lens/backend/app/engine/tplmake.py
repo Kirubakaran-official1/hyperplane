@@ -703,10 +703,10 @@ def block_out(b, st, P):
 
 
 def make(idx, kind, style, *, days_avail, lot, grp="index", source="default", kb=None, avoid_days=None, d_to=None, threads=4, topn=6,
-         log=lambda m: None, backtest=True):
+         log=lambda m: None, backtest=True, months=None, unseen=None):
     """→ {"templates": [...best first], "profile": {...}} — see the file's notes"""
     t0 = time.monotonic()
-    P = Profile(idx, kind, style, d_to=d_to, grp=grp, log=log, days_avail=days_avail)
+    P = Profile(idx, kind, style, d_to=d_to, grp=grp, log=log, days_avail=days_avail, months=months, unseen=unseen)   # (months / unseen: the LENS Agent's period)
     S, mk = P.S, P.mk
     P.use("train")
     b = base(P)

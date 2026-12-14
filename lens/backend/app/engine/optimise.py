@@ -58,6 +58,27 @@ GOALS = {"smooth": ("smooth", 1), "drawdown": ("max_dd", -1), "profit": ("profit
          "trades": ("trades", -1), "win": ("win_pct", 1), "ratio": ("ratio", 1)}
 
 
+FOCUS = ("trades", "drawdown", "profit", "kelly")                  # the one number to improve (job["focus"])
+FOCUS_TOL = 0.02                                                   # … while profit, Kelly and the worst fall each stay within 2 % of now
+
+
+def beat(focus, P, K, D, T, c):
+    """better than now: the plain rule (more profit, Kelly as good, worst fall as small) or, with a focus, that one number better and the
+    others kept within FOCUS_TOL (c = the quant now's (profit, kelly, max_dd, trades)); works on numbers and on numpy arrays alike"""
+    cP, cK, cD, cT = c
+    if not focus:
+        return (P > cP) & (K >= cK) & (D <= cD)
+    t = FOCUS_TOL
+    kP, kK, kD = P >= cP - t * abs(cP), K >= cK - t * abs(cK), D <= cD + t * abs(cD)
+    if focus == "profit":
+        return (P > cP) & kK & kD
+    if focus == "kelly":
+        return (K > cK) & kP & kD
+    if focus == "drawdown":
+        return (D < cD) & kP & kK
+    return (T < cT) & kP & kK & kD
+
+
 def weights(goals):
     n = len(goals)
     return [(n - k) / (n * (n + 1) / 2) for k in range(n)]
@@ -546,6 +567,10 @@ class Search:
         self.rpct = int(job.get("recent_pct") or 20)
         self.rs = max(1, min(D - 1, int(round(D * (1 - self.rpct / 100)))))
         self.only_better = bool(job.get("only_better"))
+        # "improve one thing" (owner 2026-12-13: "reduce the trade count without affecting the profit … the same for drawdown … everything is
+        # good, increase the profit … only increase the Kelly"): that number better than now, the others kept within FOCUS_TOL
+        self.focus = job.get("focus") if job.get("focus") in FOCUS else None
+        self.refd = job.get("_refd")                              # the finder: the reference quants' daily P&L (each ranking line's correlation)
         self.cur = None                                                   # the current quant's own row (run() works it out)
         self.bedges = np.linspace(0, self.split, self.S + 1).astype(int) if self.S else None
 
@@ -637,8 +662,9 @@ class Search:
             late, early = float(b[-q:].mean()), float(b[:-q].mean())
             fade = bool(late <= 0 or (early > 0 and late < 0.5 * early))
             c, f = self.cur, FIELDS.index
-            beats = bool(c is not None and not fade and r[f("profit")] > c[f("profit")] and r[f("kelly")] >= c[f("kelly")]
-                         and r[f("max_dd")] <= c[f("max_dd")])
+            g = lambda x, k: x[f(k)]                                                     # noqa: E731
+            beats = bool(c is not None and not fade and beat(self.focus, *(g(r, k) for k in ("profit", "kelly", "max_dd", "trades")),
+                                                             tuple(g(c, k) for k in ("profit", "kelly", "max_dd", "trades"))))
             return fade, beats
         D, ro = len(self.days), self.ro
         pf, ix = FIELDS.index("profit"), lambda k: 2 * NF + FIELDS.index(k)
@@ -646,8 +672,8 @@ class Search:
         pace0, pace1 = prev / self.rs, rec / (D - self.rs)
         fade = bool(rec <= 0 or (pace0 > 0 and pace1 < 0.5 * pace0))
         c = self.cur
-        beats = bool(c is not None and not fade and r[ix("profit")] > c[ix("profit")] and r[ix("kelly")] >= c[ix("kelly")]
-                     and r[ix("max_dd")] <= c[ix("max_dd")])
+        beats = bool(c is not None and not fade and beat(self.focus, *(r[ix(k)] for k in ("profit", "kelly", "max_dd", "trades")),
+                                                         tuple(c[ix(k)] for k in ("profit", "kelly", "max_dd", "trades"))))
         return fade, beats
 
     # ── "remove the fade" (owner 2026-11-27: "a specific option in the smart optimizer only to remove the fade — its ultimate goal to remove the
@@ -704,7 +730,7 @@ class Search:
             if c is None:
                 beats = np.zeros(len(fade), bool)
             else:
-                beats = ~fade & (M[:, f("profit")] > c[f("profit")]) & (M[:, f("kelly")] >= c[f("kelly")]) & (M[:, f("max_dd")] <= c[f("max_dd")])
+                beats = ~fade & beat(self.focus, *(M[:, f(k)] for k in ("profit", "kelly", "max_dd", "trades")), tuple(c[f(k)] for k in ("profit", "kelly", "max_dd", "trades")))
             return np.asarray(fade, bool), np.asarray(beats, bool)
         D, ro = len(self.days), self.ro
         pf, ix = FIELDS.index("profit"), lambda k: 2 * NF + FIELDS.index(k)
@@ -715,7 +741,7 @@ class Search:
         if c is None:
             beats = np.zeros(len(fade), bool)
         else:
-            beats = ~fade & (M[:, ix("profit")] > c[ix("profit")]) & (M[:, ix("kelly")] >= c[ix("kelly")]) & (M[:, ix("max_dd")] <= c[ix("max_dd")])
+            beats = ~fade & beat(self.focus, *(M[:, ix(k)] for k in ("profit", "kelly", "max_dd", "trades")), tuple(c[ix(k)] for k in ("profit", "kelly", "max_dd", "trades")))
         return np.asarray(fade, bool), np.asarray(beats, bool)
 
     def items(self):
@@ -1144,6 +1170,17 @@ class Search:
                            else np.full(len(combos), float(q[1])))
             xs, ys = v(rr["x"]), v(rr["y"])
             ok = ok & ((ys <= rr.get("ratio", 0.75) * xs + 1e-9) | ((xs == rr["orig"][0]) & (ys == rr["orig"][1])))
+        band = self.job.get("trades_band")                      # the LENS Agent's "around N trades" (owner 2026-12-13: ±10 %, never past ±20 %)
+        if band and len(items):                                   # whole-period trades inside the band; none → those nearer to it than the
+            tt = M[:, 2 * NF + ni]                                # quant the search began from (a step on the way); none of those → as before
+            inb = ok & (tt >= band[0]) & (tt <= band[1])
+            if inb.any():
+                ok = inb
+            elif self.cur is not None:
+                mid = (band[0] + band[1]) / 2
+                near = ok & (np.abs(tt - mid) < abs(float(self.cur[2 * NF + ni]) - mid))
+                if near.any():
+                    ok = near
         fade_aim = self.job.get("aim") == "fade"
         n_gone = 0
         if fade_aim and len(items) and self.cur is not None:      # remove the fade: no deeper worst fall than the quant now (whole period)
@@ -1265,7 +1302,7 @@ class Search:
         out = {
             "summary": {"tested": self.tested(), "valid": int(ok.sum()), "planned": self.planned, "total": self.total, "seconds": round(seconds, 1),
                         "stopped": self.stopped, "best": best and {"combo": best["combo"], "is": best["is"], "oos": best["oos"], "holds": best["holds"]},
-                        "held": sum(1 for x in top[:10] if x["ok"] and x["holds"]), "better": n_better, "only_better": self.only_better, "no_fade": bool(self.job.get("no_fade")),
+                        "held": sum(1 for x in top[:10] if x["ok"] and x["holds"]), "better": n_better, "focus": self.focus, "only_better": self.only_better, "no_fade": bool(self.job.get("no_fade")),
                         **({"aim": "fade", "fade_gone": n_gone} if fade_aim else {}),
                         "engine": getattr(self, "engine", None), **({"engine_note": self.sweep_off} if getattr(self, "sweep_off", None) else {})},
             "recent_pct": self.rpct, "recent_day": self.days[self.rs],
@@ -1287,6 +1324,8 @@ class Search:
         }
         if lines:
             out["top_lines"] = lines
+        if self.refd:                                              # the finder: the references' cumulative profit per day (the together chart)
+            out["corr_refs"] = np.cumsum(np.sum(self.refd, axis=0)).round(2).tolist()
         out["summary"]["robust"] = robust
         _trace("importance, walk-forward, robust top")
         if best and not lean_rep:
@@ -1340,7 +1379,13 @@ class Search:
                 v = cm[ix]
                 keep = np.unique(np.concatenate([np.linspace(0, len(ix) - 1, LINE_POINTS - 2).round().astype(int), [int(np.argmax(v)), int(np.argmin(v))]]))
                 ix = ix[keep]
-            out.append({"combo": list(c), "curve": [[int(i), round(float(cm[i]), 2)] for i in ix]})
+            ln = {"combo": list(c), "curve": [[int(i), round(float(cm[i]), 2)] for i in ix]}
+            if self.refd:                                          # the finder: its correlation with the references (ranked days, as the
+                from .auto import corr_exact                       # search measures it) and over the whole period
+                dl, sp = np.bincount(d_, weights=p_, minlength=D).astype(np.float64), self.split
+                ln["corr"] = round(max(corr_exact(dl[:sp], rd[:sp]) for rd in self.refd), 3)
+                ln["corr_all"] = round(max(corr_exact(dl, rd) for rd in self.refd), 3)
+            out.append(ln)
         return out
 
     def _tc(self, combo):

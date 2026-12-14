@@ -315,6 +315,26 @@ def _clock_seconds(cond):
         inner(r)
 
 
+def _aroon_equal(cond, aroon):
+    """a condition's terms (Signals inside them too) that compare an Aroon output directly: "Is Above" also passes on an equal value (see
+    normalize) — an already rewritten term is left as it is"""
+    if not cond:
+        return
+
+    def inner(o):
+        if isinstance(o, dict) and "cond" in o:
+            _aroon_equal(o["cond"], aroon)
+        if isinstance(o, dict) and "math" in o:
+            inner(o["math"][0])
+            inner(o["math"][2])
+    for t in cond.get("terms") or []:
+        l, r = t.get("left") or {}, t.get("right") or {}
+        if t["op"] == "above" and (l.get("ind") in aroon or r.get("ind") in aroon):
+            t["op"] = "at_or_above"
+        inner(l)
+        inner(r)
+
+
 def normalize(s):
     """the quant checked and completed (_normalize) on its own market's hours (round 58: a commodity's day 09:00 – 23:55)"""
     tok = _SES.set(session_of((s or {}).get("index") if isinstance(s, dict) else None))
@@ -528,6 +548,17 @@ def _normalize(s):
         for a in c["adjustments"]:
             a["when"] = copy.deepcopy(a["when"])
             _clock_seconds(a["when"])
+    # Aroon moves in round steps (100 ÷ its period), and Quantman lets an Aroon value EQUAL to the other side pass "Is Above" (owner 2026-12-13,
+    # Q550 "NIFTY CE Buy … RSI 7 5 Min": 14 of Quantman's entries had Lens's Aroon oscillator exactly 50 against "Is Above 50"; with = counted,
+    # 12 of the 14 new entries are Quantman's). Only Aroon: for every other indicator an equal value stays NOT above (banknifty copy-1 / copy-2:
+    # a close exactly on the Bollinger upper band — Quantman stayed out), and only "Is Above" ("Is Below" stays strict)
+    aroon = {x["id"] for x in inds if x.get("type") == "aroon"}
+    if aroon:
+        for c in out_cases:
+            _aroon_equal(c["entry"], aroon)
+            _aroon_equal(c["exit"], aroon)
+            for a in c["adjustments"]:
+                _aroon_equal(a["when"], aroon)
     # the history the indicators need before the first trade (the longest one decides)
     warm = max([(warmup_days(x, ses["n"]), x["id"], x["tf"]) for x in inds] or [(1, "", 1)])
     return {"name": str(s.get("name") or "Backtest")[:80], "index": idx, "from": d_from.isoformat(), "to": d_to.isoformat(),

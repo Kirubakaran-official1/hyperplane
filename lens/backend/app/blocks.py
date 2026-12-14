@@ -681,7 +681,8 @@ if __name__ == "__main__":                                        # docker compo
             from psycopg.rows import dict_row
             _c.row_factory = dict_row
             fy.load_scripts(_c)
-        names = sys.argv[2:] or sorted(n for n in os.listdir(BLOCKS) if os.path.isfile(os.path.join(BLOCKS, n, "summary.json")))
+        names = sys.argv[2:] or sorted(n for n in os.listdir(BLOCKS) if os.path.isfile(os.path.join(BLOCKS, n, "summary.json"))
+                                       and ".v" not in n and not n.endswith((".building", ".old")))     # (old copies are deleted, not converted)
         for r_ in [BLOCKS] + ([FAST] if FAST and os.path.isdir(FAST) else []):
             for n in names:
                 if os.path.isdir(os.path.join(r_, n)):

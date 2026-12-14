@@ -180,7 +180,7 @@ export function Report({ trades: raw, runDays, strategy, rid, name, top, extraNo
 }
 
 export function Result({ quant, run, me }) {
-  const [dep, setDep] = useState(false), [q, setQ] = useState(null), [r, setR] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [det, setDet] = useState(false), [qmg, setQmg] = useState(false), [copied, setCopied] = useState("");
+  const [dep, setDep] = useState(false), [q, setQ] = useState(null), [r, setR] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [det, setDet] = useState(false), [ask, setAsk] = useState(false), [qmg, setQmg] = useState(false), [copied, setCopied] = useState("");
   const load = async () => {
     try {
       let rid = run, qq = null;
@@ -207,6 +207,8 @@ export function Result({ quant, run, me }) {
         {qid && <>
           <button type="button" className={`star ${q.favourite ? "on" : ""}`} aria-label="Favourite" onClick={() => act(`/api/quants/${qid}`, { favourite: !q.favourite })}>{q.favourite ? "★" : "☆"}</button>
           {r && r.status === "done" && <button type="button" className="ghost sm" id="r-opt" onClick={() => go(`/quants/${qid}/optimise`)}>Optimizer{q.optimizations ? ` · ${q.optimizations} run${q.optimizations === 1 ? "" : "s"}${q.optimizations_starred ? ` · ★${q.optimizations_starred}` : ""}` : ""}</button>}
+          {r && r.status === "done" && <button type="button" className="ghost sm" id="r-corr" title="Find a good, steady quant of the same instrument and type whose days do not move with this one — so the two together fall less"
+            onClick={() => setAsk(true)}>Find a non-correlated quant</button>}
           <button type="button" className="ghost sm" id="r-details" onClick={() => setDet(true)}>View details</button>
           <button type="button" className="ghost sm" id="r-qm" title="The quant as numbered steps to build it in Quantman — Math split one sign at a time, every step with Copy"
             onClick={() => setQmg(true)}>Build in Quantman</button>
@@ -215,8 +217,9 @@ export function Result({ quant, run, me }) {
           <button type="button" className="primary sm" id="r-copy" onClick={() => go(`/quants/new?from=${qid}`)}>Copy and edit</button>
           {me && me.live_on && r && r.status === "done" && <button type="button" className="ghost sm" id="r-deploy" title="Run this quant on the live market — Paper, or later a broker account" onClick={() => setDep(true)}>Deploy</button>}</>}</div>
       {dep && <DeployDialog quant={qid} name={q.name} positional={!!(st.options || {}).positional} onClose={() => setDep(false)}/>}
+      {ask && <CorrAsk st={st} qid={qid} onClose={() => setAsk(false)}/>}
       {det && st.cases && <QuantDetails strategy={st} name={(q && q.name) || (r && r.name)} folder={q && q.folder_name} onClose={() => setDet(false)}/>}
-      {qmg && st.cases && <QuantmanGuide strategy={st} name={(q && q.name) || (r && r.name)} onClose={() => setQmg(false)}/>}
+      {qmg && st.cases && <QuantmanGuide strategy={st} name={(q && q.name) || (r && r.name)} lens={res.metrics} onClose={() => setQmg(false)}/>}
       <small className="muted">{st.index} · {fmtD(st.from)} → {fmtD(st.to)} · trades {o.start || "09:15"} – {o.end || "15:15"} ·
         a quant keeps its one result; to change it, Copy and edit makes a new quant.</small>
     </div>
@@ -235,4 +238,42 @@ export function Result({ quant, run, me }) {
             {tile("Status", "Completed", "up", `in ${res.seconds} s`)}
           </div>}/>}
   </div>);
+}
+
+
+// the non-correlated finder's questions before its page (owner 2026-12-13: "after the button ask a few questions — the period, then a check
+// box to use the Math or not, default off")
+function CorrAsk({ st, qid, onClose }) {
+  const [pf, setPf] = useState(st.from || ""), [pt, setPt] = useState(st.to || ""), [math, setMath] = useState(false), [same, setSame] = useState(true);
+  // the budget (owner 2026-12-13: "bring the budget for the non correlate"): the chips wait for the admin's limit, 1 L picked
+  const [cap, setCap] = useState(null), [sb, setSb] = useState(100000);
+  useEffect(() => { api("/api/bt/info").then(i => setCap(i.opt_limits ? i.opt_limits.combos : 100000)).catch(() => setCap(100000)); }, []);
+  const ok = same || (pf && pt && pf < pt);
+  const goOn = () => go(`/quants/${qid}/optimise?corr=1&pf=${same ? st.from : pf}&pt=${same ? st.to : pt}&math=${math ? 1 : 0}&sb=${sb}`);
+  return <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div className="modal" role="dialog" aria-modal="true" aria-label="Find a non-correlated quant" id="corr-ask">
+      <div className="modal-h"><h3>Find a non-correlated quant</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+      <div className="modal-b">
+        <p className="muted small" style={{ marginTop: 0 }}>A new quant of {st.index} of the same type (the same legs, strike and expiry) whose good and bad days
+          do not follow this one — the two together fall less.</p>
+        <div className="fld"><span>Period to search on <Info label="The period">The days the search uses. The last part stays unseen and checks the result. The same
+          period as your quant is the default (the two are compared day by day); a shorter, recent period finishes sooner.</Info></span>
+          <label className="chk"><input type="checkbox" id="corr-ask-same" checked={same} onChange={e => { setSame(e.target.checked); if (e.target.checked) { setPf(st.from || ""); setPt(st.to || ""); } }}/>
+            <span>Same period as this quant <span className="muted">({st.from} → {st.to})</span></span></label>
+          {!same && <span className="row" id="corr-ask-dates" style={{ gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+            <input type="date" id="corr-ask-from" value={pf} onChange={e => setPf(e.target.value)} aria-label="From" style={{ width: 170 }}/>→
+            <input type="date" id="corr-ask-to" value={pt} onChange={e => setPt(e.target.value)} aria-label="To" style={{ width: 170 }}/></span>}</div>
+        <div className="fld" style={{ marginTop: 10 }}><span>Budget <Info label="The budget">How many settings the search may test. More looks deeper and
+          takes longer; it moves step by step and stops early when nothing better is left.</Info></span>
+          <span className="row" id="corr-ask-sb" style={{ gap: 6, flexWrap: "wrap" }}>{cap == null ? <small className="muted">Getting your limit…</small> :
+            [[100000, "1 L"], [500000, "5 L"], [1000000, "10 L"], [2000000, "20 L"], [5000000, "50 L"], [10000000, "1 Cr"]].filter(([v]) => v <= cap)
+              .map(([v, l]) => <button key={v} type="button" data-sb={v} className={`fchip ${sb === v ? "on" : ""}`} onClick={() => setSb(v)}>{l}</button>)}</span></div>
+        <label className="chk" style={{ marginTop: 10 }}><input type="checkbox" id="corr-ask-math" checked={math} onChange={e => setMath(e.target.checked)}/>
+          <span>Use Math formulas too</span></label>
+        <small className="muted" style={{ display: "block" }}>Off: plain indicators only (RSI, Super Trend, ADX, CPR …). On: also ready-made and new formulas built from them.</small>
+        {!ok && <div className="err-box">The start must be before the end.</div>}
+      </div>
+      <div className="modal-f"><button type="button" className="ghost sm" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary sm" id="corr-ask-go" disabled={!ok || cap == null} onClick={goOn}>Continue</button></div>
+    </div></div>;
 }

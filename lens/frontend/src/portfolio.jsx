@@ -7,6 +7,7 @@ import { api, inr, QuantName } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { Report } from "./results.jsx";
 import { summarize } from "./stats.js";
+import { CorrCard } from "./portfolio-corr.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 
@@ -56,6 +57,7 @@ export function Portfolio({ ids }) {
             <td className="num">{s.sharpe}</td><td className="num down">{inr(-s.max_drawdown)}</td></tr>)}</tbody></table></div>
         {skipped.length > 0 && <small className="muted">Left out (not finished): {skipped.map(x => x.q.name).join(", ")}.</small>}
       </div>
+      <CorrCard quants={ready.map(({ q, r }) => ({ id: q.id, name: q.name, trades: shown.filter(t => t._rid === r.id), runDays: (r.result && r.result.run_days) || [] }))}/>
     </>);
   };
   return (<div className="res" id="portfolio">

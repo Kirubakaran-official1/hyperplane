@@ -137,7 +137,8 @@ class Exec:
         held, finish = [], []
         for (tno, k), xs in sorted(by.items()):
             ins = [o for r, o in xs if r.startswith("in")]
-            outs = [o for r, o in xs if not r.startswith("in")]
+            fixes = [o for r, o in xs if r.startswith("fix")]          # 2026-12-13: an over-close bought / sold back (orders._undo)
+            outs = [o for r, o in xs if not r.startswith("in") and not r.startswith("fix")]
             for o in ins + [o for r, o in xs if r.startswith("out")]:
                 if o.status == "open":                           # interrupted entries / exits: cancelled; an exit is done again below
                     await self.desk._cancel(o.oid)
@@ -145,11 +146,12 @@ class Exec:
             n_in = sum(self.desk.book[o.oid].filled for o in ins)
             if not n_in:
                 continue
-            n_out = sum(self.desk.book[o.oid].filled for o in outs)
+            n_out = sum(self.desk.book[o.oid].filled for o in outs) - sum(self.desk.book[o.oid].filled for o in fixes)
             avg = sum(self.desk.book[o.oid].filled * (self.desk.book[o.oid].avg or 0) for o in ins) / n_in
             key = self.key(tno, k)
             L = Leg(key, self.contract_of(ins[0].tsym), ins[0].side, self.product)
             L.qty, L.avg = max(0, n_in - n_out), avg
+            L.gen = max([int(r.rsplit(".r", 1)[1]) for r, o in xs if ".r" in r and r.rsplit(".r", 1)[1].isdigit()] or [0])   # re-entries' tags
             L.sl = [o.oid for r, o in xs if r.startswith("sl") and self.desk.book[o.oid].status == "open"]
             L.tp = [o.oid for r, o in xs if r.startswith("tp") and self.desk.book[o.oid].status == "open"]
             if L.sl:

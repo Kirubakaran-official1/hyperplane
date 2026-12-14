@@ -174,31 +174,42 @@ def knobs_of(s, with_tp=False):
             def add(sub, label, v, kind="pct"):
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     k = {"path": ["cases", ci, "legs", li, *sub], "label": f"{lp} · {label}", "kind": kind, "cur": v}
-                    fl = {("sl", "value"): 5, ("trail", "x"): 5, ("trail", "y"): 2}.get(tuple(sub))     # realistic: no stop a tick away
-                    if fl and (sub[0] != "sl" or (g.get("sl") or {}).get("unit", "pct") == "pct"):
-                        k["floor"] = min(fl, v)
+                    if g.get("segment") == "option":              # the owner's live-trading rules (REAL_*): never a smaller stop / trail / target
+                        k["floor"] = {("sl", "value"): REAL_SL, ("tp", "value"): REAL_TP, ("trail", "x"): REAL_X, ("trail", "y"): REAL_Y}[tuple(sub)]
+                    else:                                         # a futures leg moves less: its own floors (no stop a tick away)
+                        fl = {("sl", "value"): 5, ("trail", "x"): 5, ("trail", "y"): 2}.get(tuple(sub))
+                        if fl:
+                            k["floor"] = min(fl, v)
                     if peer >= 0:
                         k["also"] = [["cases", ci, "legs", peer, *sub]]
                     out.append(k)
-            if g.get("sl"):
+            if g.get("sl") and (g["sl"].get("unit") or "pct") == "pct":   # (a fixed ₹ / points stop is never tuned — REAL rules)
                 add(["sl", "value"], f"stop loss ({ {'pct': '%', 'pts': 'points', 'rs': '₹'}.get(g['sl'].get('unit'), '%') })", g["sl"].get("value"))
             if g.get("trail"):
                 add(["trail", "x"], "trailing: every X % move", g["trail"].get("x"))
                 add(["trail", "y"], "trailing: stop moves Y %", g["trail"].get("y"))
-            if g.get("tp"):                                       # the quant's own target is tuned; a new one only in step 4
+            if g.get("tp") and (g["tp"].get("unit") or "pct") == "pct":   # the quant's own % target is tuned; a new one only in step 4
                 add(["tp", "value"], f"take profit ({ {'pct': '%', 'pts': 'points', 'rs': '₹'}.get(g['tp'].get('unit'), '%') })", g["tp"].get("value"))
         tg = c.get("targets") or {}                              # the whole trade's stop loss / target (a straddle, strangle, iron condor …)
         for kk in ("sl", "tp"):
             t_ = tg.get(kk) or {}
-            if isinstance(t_.get("value"), (int, float)) and not isinstance(t_.get("value"), bool):
-                u_ = t_.get("unit", "pct")
-                out.append({"path": ["cases", ci, "targets", kk, "value"], "kind": "pct" if u_ == "pct" else "level", "cur": t_["value"],
-                            "label": f"{pre}Trade {'stop loss' if kk == 'sl' else 'take profit'} ({ {'pct': '%', 'pts': 'points', 'rs': '₹'}.get(u_, '%') })"})
-    dl = (s.get("options") or {}).get("daily") or {}
-    for kk in ("sl", "tp"):                                        # the day's stop loss / target (₹)
-        if isinstance(dl.get(kk), (int, float)) and not isinstance(dl.get(kk), bool):
-            out.append({"path": ["options", "daily", kk], "kind": "level", "cur": dl[kk], "label": f"Daily {'stop loss' if kk == 'sl' else 'take profit'} (₹)"})
+            if isinstance(t_.get("value"), (int, float)) and not isinstance(t_.get("value"), bool) and (t_.get("unit") or "pct") == "pct":
+                out.append({"path": ["cases", ci, "targets", kk, "value"], "kind": "pct", "cur": t_["value"], "floor": REAL_SL if kk == "sl" else REAL_TP,
+                            "label": f"{pre}Trade {'stop loss' if kk == 'sl' else 'take profit'} (%)"})
+    # (the day's ₹ stop loss / target and any ₹ / points stop are never tuned: a fixed amount found on the past does not hold live — REAL rules)
     return out
+
+
+# the owner's live-trading rules for every automatic search — the smart optimizer, the genetic mutation and the LENS Agent (owner
+# 2026-12-13: "a stop loss under 10 % gives attractive results but won't work in real life … TSL 20 / 10 or 20 / 8 works, trailing X is
+# more important than Y … a specific number like 1000 does not work — remove it for any optimization, mutation or research … a strong
+# condition for the SL and TP"): an option leg's new values never go below these (the quant's own value stays a choice), ₹ / points amounts
+# are never tuned or added, a trailing stop moves at most REAL_RATIO of the move it follows. Numbers chosen by Claude — the owner may tune.
+REAL_SL = 10                     # stop loss ≥ 10 % (a leg's, and a whole trade's in %)
+REAL_TP = 10                     # take profit ≥ 10 %
+REAL_X = 15                      # trailing: every X % move, X ≥ 15
+REAL_Y = 5                       # … the stop moves Y %, Y ≥ 5
+REAL_RATIO = 0.6                 # … and Y ≤ 0.6 X (20 / 10, 20 / 8, 40 / 24 pass; 20 / 15 does not)
 
 
 def _r(x):
@@ -602,6 +613,25 @@ def cap_of(k):
     return len(TIMEFRAMES) if k["kind"] == "tf" else 41
 
 
+# "improve one thing" (optimise.beat): the words for the aim reached
+FOCUS_SAY = {"trades": "fewer trades, profit · Kelly · worst fall kept", "drawdown": "a smaller worst fall, profit · Kelly kept",
+             "profit": "more profit, Kelly · worst fall kept", "kelly": "a higher Kelly, profit · worst fall kept"}
+
+def corr_exact(a, b):
+    """Pearson correlation of two daily P&L series with exactly rounded sums (math.fsum) — the Rust core (gm.rs corr_exact) works it out the
+    same way, so the search's numbers are the same everywhere (the non-correlated finder, 2026-12-13). 0 when either series is flat."""
+    n = len(a)
+    if n < 3:
+        return 0.0
+    ma, mb = math.fsum(a) / n, math.fsum(b) / n
+    da, db = a - ma, b - mb
+    saa, sbb, sab = math.fsum(da * da), math.fsum(db * db), math.fsum(da * db)
+    if not (saa > 0.0 and sbb > 0.0):
+        return 0.0
+    r = sab / math.sqrt(saa) / math.sqrt(sbb)
+    return 1.0 if r > 1.0 else -1.0 if r < -1.0 else float(r)
+
+
 class Smart:
     """the smart optimizer, v2 (owner 2026-11-27: "from good to great … the most regression to identify the best algorithm … any number of
     steps … quality is important"). Rounds of stepwise selection (backward removal + floating re-adding, the classic stepwise regression) and
@@ -615,6 +645,10 @@ class Smart:
 
     def __init__(self, job, market, lot, progress, seconds, cores, keep, say):
         self.job, self.mk, self.lot, self.cores, self.keep = job, market, lot, cores, keep
+        # the non-correlated finder (2026-12-13): each row's highest daily-P&L correlation with the reference quants (ranked days) is one more
+        # number after the drawdown cycles — the genetic mutation (genmut) and the genetic optimization (here) both read it
+        cj = job.get("corr") or {}
+        self.corr_on, self.corr_t, self.refd = bool(cj.get("refs")), float(cj.get("target", 0.3)), None
         self.progress, self._say = progress, (say or (lambda *a: True))
         self.t0, self.seconds = time.monotonic(), seconds
         # pause (2026-12-05): this run's journal (every row and grid report it receives) and a paused run's, replayed on Resume
@@ -666,13 +700,88 @@ class Smart:
         daily = np.bincount(di, weights=pnl, minlength=D)
         c_is = np.concatenate([[0.0], np.cumsum(daily[:sp])])
         c_all = np.concatenate([[0.0], np.cumsum(daily)])
-        return np.concatenate([r, [M.dd_cycles(c_is, 0, thr=self.thr), M.dd_cycles(c_all, 0, thr=self.thr)]])
+        out = np.concatenate([r, [M.dd_cycles(c_is, 0, thr=self.thr), M.dd_cycles(c_all, 0, thr=self.thr)]])
+        if not self.corr_on:
+            return out
+        if self.refd is None:
+            self.refd = self._refs()
+        return np.concatenate([out, [max(corr_exact(daily[:sp], rd[:sp]) for rd in self.refd)]])
+
+    def _refs(self):
+        """the reference quants' daily P&L on this search's days (each a plain backtest on the same market)"""
+        b, out = self.job["base"], []
+        for st in self.job["corr"]["refs"]:
+            q = {**st, "from": b["from"], "to": b["to"]}
+            t = self.S.counted(Run(normalize(q), self.mk, self.lot, cache=self.S.cache, lean=True).run())
+            out.append(np.bincount(t[0], weights=t[1], minlength=len(self.S.days)).astype(np.float64))
+        return out
+
+    def corr_of(self, r):
+        return float(r[self.W + 2]) if self.corr_on else None
+
+    def corr_pick(self, rep):
+        """the finder: the final grid's pick must stay under the correlation limit — the best-ranked setting that does (its correlation from the
+        report's P&L lines, the same measure as corr_of); the stage's start above the target (the reference itself) → the target, else the start's
+        own correlation is the limit; none under it from the reference → the closest"""
+        lines = {tuple(x["combo"]): x.get("corr") for x in rep.get("top_lines") or [] if x.get("corr") is not None}
+        if not lines:
+            return
+        bc = self.corr_of(self.cur)
+        lim = self.corr_t if bc is None or bc >= 0.999 else max(self.corr_t, bc)
+        sm = rep["summary"]
+        b = sm.get("robust") or sm.get("best")
+        if b and lines.get(tuple(b["combo"]), 9) <= lim + 1e-9:
+            return
+        only = sm.get("only_better")
+        cand = [x for x in rep.get("top") or [] if x.get("ok") and (not only or x.get("beats")) and tuple(x["combo"]) in lines]
+        hit = next((x for x in cand if lines[tuple(x["combo"])] <= lim + 1e-9), None)
+        if hit is None and cand and (bc is None or bc >= 0.999):
+            hit = min(cand, key=lambda x: lines[tuple(x["combo"])])
+        sm["robust"] = None
+        sm["best"] = hit and {"combo": hit["combo"], "is": hit["is"], "oos": hit["oos"], "holds": hit["holds"]}
+        sm["corr_pick"] = {"corr": hit and lines[tuple(hit["combo"])], "limit": round(lim, 3)}
+
+    def corr_block(self, rep, pick):
+        """the non-correlated finder: the pick against the references (each one and together) — rep["corr"]"""
+        t = self.S.counted(Run(normalize(pick), self.mk, self.lot, cache=self.S.cache, lean=True).run())
+        dn = np.bincount(t[0], weights=t[1], minlength=len(self.S.days)).astype(np.float64)
+        refd = np.atleast_2d(np.asarray(self.refd, dtype=np.float64))
+        rf = np.sum(refd, axis=0)
+        sp = self.S.split
+
+        def stats(d):
+            cum = np.cumsum(d)
+            dd = float((cum - np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]).min()) if len(d) else 0.0
+            sd = float(d.std())
+            return {"profit": round(float(d.sum()), 2), "max_dd": round(dd, 2), "sharpe": round(float(d.mean()) / sd * math.sqrt(252), 2) if sd > 0 else 0.0,
+                    "days": int((d != 0).sum())}
+        rp = self.row(pick)
+        names = self.job["corr"].get("names") or []
+        k = max(1, len(self.S.days) // 400)
+        rep["corr"] = {"target": self.corr_t, "names": names, "base": round(self.corr_of(self.cur), 3),
+                       "picked": round(self.corr_of(rp), 3) if rp is not None else None, "whole": round(corr_exact(dn, rf), 3),
+                       "per": [{"name": names[i] if i < len(names) else f"Quant {i + 1}", "ranked": round(corr_exact(dn[:sp], refd[i][:sp]), 3),
+                                "whole": round(corr_exact(dn, refd[i]), 3)} for i in range(len(refd))],
+                       "both_days": int(((dn != 0) & (rf != 0)).sum()),
+                       "refs": stats(rf), "pick": stats(dn), "together": stats(rf + dn),
+                       "curve": {"days": [str(x) for x in self.S.days[::k]], "refs": np.cumsum(rf)[::k].round(2).tolist(),
+                                 "pick": np.cumsum(dn)[::k].round(2).tolist(), "together": np.cumsum(rf + dn)[::k].round(2).tolist()}}
+        return rep["corr"]
+
+    def corr_ok(self, r, ref):
+        """the finder: a step never lifts the correlation above the target (or above where it already was, when that is higher)"""
+        if not self.corr_on or r is None:
+            return True
+        return self.corr_of(r) <= max(self.corr_t, self.corr_of(ref)) + 1e-9
 
     def realistic(self, s):
-        """realistic only (owner 2026-11-27: "no unrealistic trading like a 1:1 trailing stop"): a trailing stop moves at most 75 % of the
-        move it follows (Y ≤ 0.75 X) — the quant's own pair is always allowed"""
+        """realistic only (owner 2026-11-27 / 2026-12-13, REAL_*): a trailing stop moves at most REAL_RATIO of the move it follows, X ≥ REAL_X,
+        Y ≥ REAL_Y on an option leg — the quant's own pair is always allowed"""
         for ci, li, x, y in trail_pairs(s):
-            if x is not None and y is not None and y > 0.75 * x + 1e-9 and self.orig_trails.get((ci, li)) != (x, y):
+            if x is None or y is None or self.orig_trails.get((ci, li)) == (x, y):
+                continue
+            opt = s["cases"][ci]["legs"][li].get("segment") == "option"
+            if y > REAL_RATIO * x + 1e-9 or (opt and (x < REAL_X - 1e-9 or y < REAL_Y - 1e-9)):
                 return False
         return True
 
@@ -904,6 +1013,9 @@ class Smart:
         return self.fades_in(r) and not self.fades_in(ref)
 
     def keeps_better(self, r, ref0):
+        return self._keeps_better(r, ref0) and self.corr_ok(r, ref0)
+
+    def _keeps_better(self, r, ref0):
         """not a lower Kelly nor a deeper worst fall than the quant as it was (ranked days): "better than now in every way" stays in reach"""
         k, d = O.FIELDS.index("kelly"), O.FIELDS.index("max_dd")
         w = 2 * O.NF
@@ -1042,7 +1154,8 @@ class Smart:
         job = {**self.job, "base": s, "knobs": knobs, "method": "grid", "budget": total, "target": "score", "goals": self.goals,
                "only_better": False if self.fade_aim else True if not final else bool(self.job.get("only_better")), "realism": self._realism(s, knobs),
                **({"no_fade": False} if self.fade_aim else {}),
-               **({} if final else {"lean_report": True, "check_n": 12})}
+               **({} if final else {"lean_report": True, "check_n": 12}),
+               **({"_refd": self.refd} if self.corr_on and self.refd is not None else {})}
         self._ready()
         self.say(f"{label} · ")
         # progress of the WHOLE smart run (owner 2026-11-27: "it shows completed but actually not"): a grid's own count added to what the
@@ -1076,7 +1189,7 @@ class Smart:
             if kx is None and ky is None:
                 continue
             o = self.orig_trails.get((ci, li), (None, None))
-            out.append({"x": [kx, x], "y": [ky, y], "ratio": 0.75, "orig": [o[0] if o[0] is not None else -1, o[1] if o[1] is not None else -1]})
+            out.append({"x": [kx, x], "y": [ky, y], "ratio": REAL_RATIO, "orig": [o[0] if o[0] is not None else -1, o[1] if o[1] is not None else -1]})
         return out
 
     def _accept(self, rep, last, ref):
@@ -1094,7 +1207,7 @@ class Smart:
             if os.environ.get("AUTO_DEBUG") and r2 is not None:
                 print(f"DEBUG  cand J {self.J(r2, ref):+.4f} rel {[round(x, 3) for x in self.rel(r2, ref).values()]} oos_ok {self.oos_ok(r2, ref, TOL_OOS)} "
                       f"new_fade {self.new_fade(r2, ref)} cyc {r2[self.W]} vs {ref[self.W]} rec {self.recency(r2):.0f} vs {self.recency(ref):.0f}", flush=True)
-            if r2 is None or not self.oos_ok(r2, ref, TOL_OOS) or self.new_fade(r2, ref):
+            if r2 is None or not self.oos_ok(r2, ref, TOL_OOS) or self.new_fade(r2, ref) or not self.corr_ok(r2, ref):
                 continue
             j = self.J(r2, ref)
             reach = self.goal_met(r2) and not self.goal_met(ref)       # it reaches the aim (better in every way / the fade gone), the quant had not
@@ -1375,7 +1488,7 @@ class Smart:
         self.steps, self.journey, self.tabu, self.exits_done, self.exits_added = win["steps"], win["journey"], win["tabu"], win["exits_done"], win["exits_added"]
         removed_all, back_all, rnd, built = win["removed_all"], win["back_all"], win["rounds"], win["built"]
         if len(ends) > 1:
-            f = lambda p: f"{p['name']}: ₹{p['ref'][2 * O.NF]:,.0f} whole period, {('the fade gone' if self.fade_aim else 'better than now in every way') if self.goal_met(p['ref']) else ('still fading' if self.fade_aim else 'not better in every way')}"   # noqa: E731
+            f = lambda p: f"{p['name']}: ₹{p['ref'][2 * O.NF]:,.0f} whole period, {('the fade gone' if self.fade_aim else FOCUS_SAY.get(self.job.get('focus'), 'better than now in every way')) if self.goal_met(p['ref']) else ('still fading' if self.fade_aim else 'not there yet')}"   # noqa: E731
             self.steps.insert(0, {"step": "paths", "text": f"Walked {len(ends)} paths and kept the better one — {win['name'].lower()}",
                                   "items": [f(p) for p in ends]})
         # only if still not better than now in every way: a filter, then a target (each re-tuned by the final grid)
@@ -1401,11 +1514,15 @@ class Smart:
         if dropped:
             self.note("drop", f"Left out {len(dropped)} indicator{'s' if len(dropped) > 1 else ''} nothing reads any more", items=dropped)
         rep, last = self._final(s, imp, extra)
+        if self.corr_on:
+            self.corr_pick(rep)
         b = rep["summary"].get("robust") or rep["summary"].get("best")
         if b:
             self.snap("Recommended", O.apply(last["base"], last["knobs"], b["combo"]), self.row(O.apply(last["base"], last["knobs"], b["combo"])))
         self.say("Checking the pick as an ordinary backtest")
         ver = self._verify(rep, last)
+        if self.corr_on:
+            self.corr_block(rep, O.apply(last["base"], last["knobs"], b["combo"]) if b else last["base"])
         for k in last["knobs"]:
             k["orig"] = _orig_of(base0, last["base"], k["path"])
         removed_final = [x["text"] for x in removed_all if x not in back_all]
@@ -1423,6 +1540,7 @@ class Smart:
         rep["auto"]["direction"] = direction(base0)
         rep["auto"]["kind"], rep["auto"]["kind_text"], rep["auto"]["built"] = kind, KIND_TXT.get(kind, kind), built
         rep["auto"]["aim"] = "fade" if self.fade_aim else "better"
+        rep["auto"]["focus"] = self.job.get("focus")
         rep["summary"]["auto_phases"] = {"load": round(self.load_s, 1), "total": round(time.monotonic() - self.t0, 1), "budget": self.budget,
                                          **{k: round(v, 1) for k, v in self.tm.items()}, "quick_n": self.tested}
         rep["summary"]["tested_all"] = self.used

@@ -1,5 +1,7 @@
 # Hyperplane LENS: notes for Claude
 
+> **Read `docs/PROGRESS.md` first** (where the work stands: done, running, pending, the owner's to-dos). Owner 2026-12-13: every change and every important fact goes into this file (its own section) AND `docs/PROGRESS.md` is updated — sessions now have a 400k context, so these two files are the memory between sessions.
+
 ## What it is
 - QuantFriday's back-testing lab, a **separate application** living in the `lens/` folder of the Hyperplane repo (owner 2026-11-21: "use
   the same Hyperplane git, but different docker … if Lens stops it must not affect Hyperplane").
@@ -2748,3 +2750,479 @@ live … Lens its own docker … a smooth go-live". Server facts: Oracle Always 
   (StaleElementReference — the first real Flattrade failure) is no longer a failure: the waiting loop ignores WebDriver errors and keeps
   watching the address bar. More time on the pages (2 s for Vuetify / 1.5 s Shoonya, 0.4 s per field, 0.8 s before the press).
   `autologin_unit.py` (7: both sign-ins, stop on a refusal / no password, retry on an unreachable page, the schedule on a made-up clock).
+
+## The non-correlated finder (2026-12-13) — first version; the engine and pages below were replaced the same day (next section)
+Owner: "a button to bring the non-correlated strategy against the quant … one more page … the same budget, 1 L, 2 L, 1 Cr … remove the
+unwanted indicator and add others by the mutation … a good steady strategy, the most non-correlated, in the same segment and type".
+- **Engine** = the genetic mutation with the reference quants' daily P&L in its number (`job["corr"]` = {refs: strategies, names, target}).
+  `genmut.corr_exact` (Pearson with `math.fsum`; 0 when n < 3 or a series is flat) = Rust `gm.rs corr_exact` (`stats::fsum`). Each row
+  gets one more number (`Smart._ext` → the max correlation with any reference on the ranked days; `corr_of(r)` = `r[W + 2]`; gmplan width
+  +3; `Fit::extra()`; flags | 8). Fit: −0.1 × corr, and above the target −(corr − t) ÷ (1 − t); the short-trades penalty halved (a different
+  quant trades differently). Finalists: under the target first. Hall rows carry `corr`; `rep["corr"]` = target, names, base (the quant's
+  own, 1.0 against itself), picked, whole (all days), both_days, refs / pick / together (profit, max_dd, sharpe, days), curve (days, refs,
+  together, ≤ 400 points). Legs, strike, premium, expiry never change → the same instrument and type. Core VERSION 20.
+- **API**: `OptIn.corr_refs` (≤ 10, own quants of the same index, else 404 / 422) + `corr_target` (0 – 0.9, default 0.3); genetic mutation
+  only (422 otherwise); job name "Non-correlated: …"; the list returns `corr` (names).
+- **Pages**: result page `#r-corr` "Find a non-correlated quant" → `/quants/:id/optimise?corr=1` — title "Non-correlated finder", card
+  `#opt-corr-set` (this instrument's quants, this one ticked, search, `#opt-corr-t` 0.2 / 0.3 / 0.5), then the genetic mutation's card (the
+  budget chips), Start "Find a non-correlated quant". Report `CorrCard` (`#opt-corr`: verdict, correlation was → now, days both traded,
+  profit / worst fall / Sharpe together vs alone, `VsChart nowName=` alone vs together), the hall's Correlation column, the list's
+  "Non-correlated finder · against …", Edit fills the references and target.
+- **Measured** (copy-38 from 2024, the quant itself as reference, target 0.3): 20,000 → 0.31 (just above); 60,000 in 47 s → 0.24, the pick
+  ₹1.51 L alone (quant ₹1.41 L), together ₹2.91 L, Sharpe 3.96 vs 2.79, worst fall together ₹4,956 vs ₹8,187 added up. A small budget can
+  pick a quant that is weak on the unseen days — use 1 L or more. Live engine, 1 L budget, copy-38 2021 – 2026, target 0.2: 85 s, correlation 0.19, Sharpe together 3.74 vs 2.97, worst fall together ₹5,818 vs ₹11,418 added up. The chart's names stay ≤ 16 characters (VsChart shortens longer ones to "Optimized"). Tests: scratchpad `corr_try.py` (engine, one-off container), `corr_ui.py` (33: button, page, references, refusals 422 / 404, a real 1-lakh job on the live engine, card, chart, hall, list, Edit, phone, console).
+
+## Improve one thing (2026-12-13)
+Owner: "reduce the trade count without affecting the profit … the same for drawdown … everything is good, increase the profit … only increase
+the Kelly". `OptIn.focus` ∈ trades / drawdown / profit / kelly (genetic mutation and genetic optimization) → `job["focus"]`, goals = [focus],
+aim "better". `optimise.beat(focus, P, K, D, T, c)` replaces the plain "better than now" everywhere `Search.tags` / `tags_all` are used (only-better
+masks, goal_met, finalists, the report's better count): that number better than now AND profit, Kelly and the worst fall each within
+`FOCUS_TOL` 2 % of now (fewer trades: profit / Kelly / worst fall kept; profit: Kelly / worst fall kept …); no fade as before. The Rust fitness
+is unchanged (its goals = [focus]; its shortfall penalty already guards profit / worst fall / Kelly). Report: `summary.focus`,
+`auto.focus`; page: the aim picker (`#opt-gm-aim`, `#opt-aim`) has Better in every way · Fewer trades · Less drawdown · More profit · Higher
+Kelly · Remove the fade (`data-aim` "f:<focus>"), a note `[data-focus-note]`, chip `#opt-focus-chip`, hall / journey column "Aim reached";
+Edit refills it. Measured (copy-38 2021 – 2026, 1 L): fewer trades 297 → 268, profit −1.7 %, worst fall ₹4,116 → ₹3,476, Kelly 2.41 → 2.53;
+less drawdown ₹4,116 → ₹4,030 with profit +2 %. On 2024 – 2026 with 60,000 nothing passed (no recommended setting — said so on the page).
+Tests: scratchpad `focus_try.py` (engine), `focus_ui.py` (15).
+
+## The whole non-correlated finder engine (2026-12-13, later)
+Owner: "build the whole non correlation finder engine … the correlation difference between my quant and the system's … Math or not (default
+off) … any row of the table → see it against the original in the top graph with the stats … remove the top-10 table, add the correlation and
+its rank to the ranking … remove 'What the genetic mutation did' … use BOTH the genetic mutation and the genetic optimization … ask the period
+and Math after the button … like a car's headlights: see 20 m, move, see the next 20 m … bad unseen days → remove the fade; too many trades
+or a low Kelly → those options … within the budget, a few % more only to finish … a long CE stays a long CE".
+- **Engine `engine/corrfind.py`** (job method `corrfind`; the API turns a genetic-mutation request with `corr_refs` into it): stages, each a
+  whole search starting from the previous stage's pick, with `job["corr"]` kept. Stage 1 = the genetic mutation (~55 % of the budget,
+  `only_better` off — a different quant need not beat the reference). After each stage `diagnose` (first that applies, not tried yet):
+  correlation above target + 0.02 → the mutation again (at most twice) · `_weak` (unseen profit ≤ 0, a recent fade, or the unseen pace under
+  half the ranked pace) → the genetic optimization, aim fade · trades > 1.2 × the reference's → focus trades · Kelly below the reference's →
+  focus kelly · nothing wrong → "polish" (the genetic optimization, better in every way; owner: "utilize both"). A later stage is kept only
+  when `better()` says so over the whole period vs the step before (polish: `optimise.beat` plain; trades / kelly: `beat(focus)`; fade: no
+  longer weak, ≥ 80 % of the profit, worst fall ≤ 105 %; corr: lower by > 0.01 and ≥ 80 % profit) and the correlation never rises above
+  max(target, before). Budget: the plain budget shared by what is left; a needed stage below its minimum (genetic optimization 6,000,
+  mutation 4,000) takes up to `EXTRA` 10 % more; at most 4 stages. The legs (segment, CE/PE, buy/sell, expiry, script) are compared at the
+  end (`same_type`); neither search changes them. Not pausable (Stop only; `PAUSABLE` leaves it out); the runner gives it no knowledge-base
+  lesson.
+- **Correlation in both searches** (`auto.Smart`): `corr_exact` (module level; genmut aliases it), `_refs`, `_ext`, `corr_of`, `corr_ok`
+  (gates `keeps_better` and `_accept`), `_grid` passes `_refd` to `optimise.Search` (its `lines()` give each P&L line `corr` — ranked days,
+  max over the references — and `corr_all`; the report gets `corr_refs` = the references' cumulative profit per day). `corr_pick(rep)`:
+  the final grid's pick must stay under the limit (target, or the start's own correlation when that is lower than 1) — else the best-ranked
+  top row under it (summary.best, robust = None, `summary.corr_pick`); from the reference itself with none under it → the closest.
+  `corr_block(rep, pick)` = `rep["corr"]` (both engines): + `per` (each reference: ranked, whole) and `curve.pick`.
+- **Report** `rep["corrfind"]` = {stages [{step, what, why, budget, tested, kept, text, profit, kelly, trades, max_dd, oos, fade, corr}],
+  target, budget, used, extra, original (the reference's whole-period numbers), same_type, seconds}; progress says "Step k · …" and never
+  steps back (`hi`).
+- **API**: `OptIn.period_from` / `period_to` (inside `date_window`, else 422 with the allowed dates) for every smart start.
+- **Pages**: `#r-corr` opens `CorrAsk` (results.jsx, centred `#corr-ask`: period `#corr-ask-from/to`, `#corr-ask-math` default off) →
+  `/quants/:id/optimise?corr=1&pf=…&pt=…&math=0` (`app.jsx corrAsk()`). Setup: `#opt-corr-period` (dates + Math), `#opt-corr-how`, no aim
+  picker. Report `FinderReport` (only for reports with `corr_refs`; older finder runs keep the old layout): verdict + `#opt-corr-diff`
+  (correlation start → the selected), `#opt-stages` (`.cf-steps`), `#opt-compare` (the selected row: tiles `#opt-corr-val`, `#opt-tog-profit`,
+  `#opt-tog-dd`, `#opt-corr-per`; `VsChart` your quant vs this one, and vs together — `togetherOf` adds the references' daily curve and the
+  row's line), Ranking with `corrT` → columns `cr` Correlation and `crk` Corr. rank (sortable, lower first). No hall, no SmartSteps.
+- Tests (scratchpad): `cf_try.py` (engine, one-off 5 GB container), `cf_ui.py` (browser + a real job on the live engine). Final run 23 / 23 PASS: job O1120 1,01,516 settings in 2 min 14 s, stages mutation (found) → mutation again (kept) → polish (not kept), correlation 1.00 → 0.338 (target 0.3 → "the closest"), phone 400 px, no console errors.
+- Measured (cf_try, copy-38 as its own reference): 40,000 from 2023, target 0.3 → stage 1 correlation 0.235, stage 2 polish kept only when
+  really better; 60,000 from 2022, target 0.2 → stage 1 0.205 with 974 trades vs 289 → fewer trades (nothing safe, not kept) → higher Kelly
+  (kept, 2.00 → 2.05), 9.5 % extra used; together ₹4.10 L, Sharpe 3.93 vs 2.99 alone, 182 s.
+
+
+## The LENS Agent — deep research mode (2026-12-13, latest)
+Owner: "use the same non-correlation engine strategy but for new quant creation using the template … the deep genetic research mode, like a
+complete agent … I only give the script, from / to, number of trades, intraday / HF / swing, what matters (fewer trades, more profit …) … it
+can run for longer, but must use Rust … budget 1 Cr even 5 Cr … the stepping process, not the single process … use 2 – 3 GB, release it, then
+proceed … if the optimization or the mutation does not help, go back and retry with a new strategy … Math / without Math in the template page
+itself"; then "do all the testing properly … set the limit for the local and the server for the new options, for safety".
+- **Engine** `engine/agent.py` (reuses corrfind's `_pick`, `_weak`, `_legs_sig`, `_num`): starting quants = the template maker
+  (`tplmake.make(…, months=, unseen=)` — new passthrough so the profile covers the person's period; the agent's own knowledge base); then steps
+  from the best start: genetic mutation ↔ genetic optimization take turns (`plan_step`: weak / fading → a "remove the fade" step (≤ 2);
+  more trades than allowed → a "fewer trades" step (≤ 2); else the other engine with the priority's aim / focus — better · trades · profit ·
+  drawdown · kelly · steady). Each step is a whole search from the best so far; kept only when `agent.better()` says so over the whole period
+  (makes money, ≤ the trades allowed or bringing them down, no new fade, `optimise.beat(focus)` / steadier); not kept → back to the best so
+  far (the next step always starts from the best so far). A budget is walked in ≥ `STEPS_MIN` 4 steps (a step ≤ a quarter of the budget,
+  ≤ the step limit). `MISS_MAX` 3 misses in a row → the next starting template (≤ `MAX_STARTS` 3, "a new strategy"); the best over every walk wins. Legs
+  never change (checked). No step beat any template → the first template is the answer, its report kept and `nothing_better` set (the
+  pages say so). Stop: a progress / say answer False during a step → `Cancelled` (the agent ends there; also checked after the templates).
+  `give_back()` after every step (indicator reuse cleared, gc, malloc_trim); each step's results file is deleted by
+  `plan.drop_rows` when its report is made.
+- **Safety limits** (`agent.limits(host, opt_max_combos)`): step ≤ min(admin's per-search limit, `STEP_MAX` 50 L) (lean store ~2.2 GB);
+  Local total 1 L … `MAX_LOCAL` 5 Cr; Server total ≤ min(10 × its per-search limit, 50 L) — the free 1-core server: 2 L a step, 20 L in all;
+  a step is also cut to what the work disk holds (`step_size`: free − 1 GB at 4.5 GB a crore); hours = the admin's `opt_max_hours`. The API
+  refuses a budget outside the limit (422 "… on this server / this computer (the safety limit)"); one search at a time; 20 starts an hour.
+- **Job**: `POST /api/agent` (AgentIn: index, kind, style, period_from / period_to inside the stored days and ≥ 120 days, priority,
+  max_trades (whole period, optional), budget, math default off) → bt_runs kind 'optimise', `method "agent"`, quant_id NULL; `GET
+  /api/agent/limits` {host, min, max, step, hours, disk_gb}. `runner.optimise_job` → `agent_job`: templates → Market (warm = the starts' most)
+  → `agent.run` → the best quant saved in folder "LENS Agent" ("LENS Agent · NIFTY CE buy Intraday"), its backtest queued, bt_runs.quant_id
+  set and `strategy.base` = the last kept step's quant (the report page reads it). Not pausable (an engine restart runs it again from the start;
+  nothing is saved until the end).
+- **Pages**: builder → How to build → **Deep research (LENS Agent)** (`tpl.jsx AgentCard`, `#agent-*`): what, style, period (default the
+  last 3 years of stored data), what matters most, most trades, budget chips (1 L · 10 L · 50 L · 1 Cr · 5 Cr, cut at the limit) + box, Math,
+  the limit line; follows the job (localStorage `lens_agent_job`, survives leaving the page), Stop; done → steps (`AgentSteps`), "Open the
+  report" / "Open the quant". Report page: `AgentReport` card "What the LENS Agent did" (`#opt-agent`), label "LENS Agent (deep research)",
+  no Edit and run again.
+- **Tests** (scratchpad): `agent_unit.py` (26, stand-in engines in a one-off container: keep / go back from the best, engines take turns,
+  ≥ 4 steps, 3 misses → next template and the best over walks, the template fallback, Stop, trades limit + fewer-trades step, fade step,
+  better() rules, the Local / Server limits, a full work disk shrinks the step) · `agent_try.py` (the real engine, one-off 4 GB / 3-core
+  container beside a live job: NIFTY CE buy intraday Jun 2024 – Jun 2026, 60k budget, 20k steps — 6 templates in 82 s, 3 steps, 1 kept:
+  profit ₹93,712 → ₹1,07,850, worst fall ₹21,225 → ₹5,288, Kelly 1.00 → 1.65, 128 → 96 trades; 60,219 of 60,000 used; legs unchanged;
+  progress never back; peak 2.5 GB) · `agent_ui.py` (API + browser, test user ag13.*: limits, 7 refusals, the safety-limit message, the
+  server / local numbers, the form and its defaults, the manual builder hidden in agent mode, compact dates, phone 400 px with no button
+  cut off, console; `JOB=1` adds a real 1 L run: stored request, Stop button, follows the job after leaving the page, the saved quant in
+  "LENS Agent" + its backtest, the job on that quant, the report's agent card first (above the verdict), every step listed, no Edit).
+  Final run 39 / 39 PASS: job O1124, NIFTY CE buy intraday Jun 2024 – Dec 2026, 1 L → 4 steps of ~25k (mutation not kept: fades ·
+  optimization kept · mutation kept · optimization not kept: deeper worst fall), start ₹87,747 / worst fall ₹28,178 / Kelly 0.81 → best
+  ₹1,04,666 / ₹11,281 / 1.03, 1,00,449 settings in under a minute on the laptop's 16 cores.
+
+**Round 2 (same day, frontend only — owner with a screenshot: "year chooser 1 – 5 yr or all … the trade count in the template too … once the
+deep search starts don't allow the template / normal trade in this tab … a duplicate tab can do them"):**
+- Agent period: chips 1 – 5 yr + All data (`#agent-years`, last 3 yr by default) beside the dates. Trades: `TradesPick` (Any · 100 · 200 · 300
+  · 500 · 1000 + a number box) in the agent (`agent-maxt`) and the template mode (`tpl-maxt`): templates inside the limit first, chips
+  "N trades · over M" (`data-over`), "recommended" only within it (`tplOrder`).
+- Tab lock: the starting tab claims a Web Lock `lens-agent-<rid>` (`claimAgentTab`, sessionStorage `lens_agent_tab`, `navigator.locks`
+  ifAvailable): in that tab the builder stays on the agent (manual / template disabled, `#agent-locked`); other pages are free; a duplicated
+  tab copies the sessionStorage but cannot get the lock → normal builder. Released when the run ends. Test `agent_ui2.py` 23 / 23.
+
+## Non-correlated finder pop-up: same period + budget (2026-12-13)
+Owner: "give the same period or choosing the different period as the check box, default same period"; "bring the budget for the non
+correlate". `results.jsx CorrAsk`: `#corr-ask-same` "Same period as this quant (from → to)" ticked by default (dates hidden; unticked shows
+`#corr-ask-from` / `-to` filled with the quant's period); Budget chips `#corr-ask-sb` 1 L … 1 Cr up to the admin's limit (`/api/bt/info`
+opt_limits; "Getting your limit…" and Continue disabled until it arrives), 1 L picked → URL `sb=` → `app.corrAsk` → the finder page's budget
+(`#opt-gm-sb`) starts on it. Tests: scratchpad `cf_ask.py` (desktop + phone), `cf_ui.py` unticks the box before typing a date.
+
+## The LENS Agent, round 3 (2026-12-13): around N trades, its own comparison, the live-trading rules, slippage
+Owner: "I gave a new quant — how does it compare with my old strategy … I gave around 200 trades and the output was 2,000+ … if I give 200 the
+output must be ±10 %, slightly above is fine, not more than 20 % in the worst case — remove the 'greater than', just around"; then "a stop
+loss under 10 % gives attractive results but won't work in real life … TSL 20 / 10 or 20 / 8 works, trailing X is more important than Y …
+a specific number like 1000 does not work — remove it for any optimization, mutation or research … strong conditions for SL and TP … give
+1 % slippage for the long entries, 0.5 for bi-directional — still good after that is the best … slippage profit, slippage DD … change the
+slippage in the research table itself … set the guidelines like this, else this product is again the dustbin product".
+- **What was wrong (job 1126):** no step was kept, the saved quant (Q594) was the template (165 trades), but the page showed one step's
+  REJECTED pick (2,953 trades) next to a "Your quant now" that does not exist for a new quant; and the trade count reached only the agent's
+  keep-or-drop check, never the searches inside a step.
+- **Around N trades** (`agent.BAND_OK` 10 % on target, `BAND_MAX` 20 % the most allowed; `band`, `in_band`, `band_text`): every step's job
+  carries `trades_band` → `optimise.Search.report` ranks only settings whose whole-period trades are inside it; none → those nearer to it
+  than the quant the search began from. While the best so far is outside, a step moves towards it (`only_better` off) and a nearer pick is
+  kept; once inside, a pick outside is never kept, whatever it earns. The starting templates inside the band go first, then the nearest
+  (`runner.agent_job`). The API field is still `max_trades`, meaning "around". UI: chips ~100 … ~1,000 + a box, "around this many (±10%,
+  never past ±20%)"; the template mode lists templates within ±20 % first ("far from ~N" on the others).
+- **The agent's own result page** (`optimise.jsx AgentReport`; an agent job shows ONLY this — no verdict, "your quant now", ranking or
+  step internals): the trade check (`#agent-trades` ✓ on target / within 20 % / ✗ the closest found), "Start: Template #n vs the LENS
+  Agent's quant" (`#agent-vs`: profit, worst fall, Kelly, trades, win %, unseen days — the search's numbers, at the agent's slippage), both
+  curves (`ag.start.equity`, `ag.final.equity`), **After slippage** (`AgentSlip`, `#agent-slip-t`: the saved quant's own backtest trades,
+  `stats.withSlippage` + `summarize` in the browser — No slippage · After X % · Change for profit, worst fall, risk per trade, win %, average
+  profit / loss, trades; `#agent-slip-n` changes X; "keeps N% of the profit"), the steps, "Open the quant it made". `agent.run` adds
+  `start`, `final`, `trades_ok`, `trades_text`, `band`; `runner` adds `slippage_pct`.
+- **Slippage** (`agent.SLIP_ONE` 1 %, `SLIP_TWO` 0.5 % for range selling; `slip_of(kind)`): set on every starting quant
+  (`options.slippage_pct`), so every step is ranked and judged after slippage and the saved quant's backtest carries it.
+- **The live-trading rules, for EVERY automatic search** (smart optimizer, genetic mutation, LENS Agent — `auto.REAL_*`, through
+  `knobs_of` / `values_of` / `realistic` / the report's realism mask, which genmut also uses): on an option leg a new stop loss ≥ 10 %, take
+  profit ≥ 10 %, trailing X ≥ 15 %, Y ≥ 5 % and Y ≤ 0.6 X (20 / 10, 20 / 8, 40 / 24 pass; 20 / 15, 10 / 5 do not); a % trade stop ≥ 10 %,
+  target ≥ 10 %. ₹ / points stops and targets, ₹ / points trade targets and the day's ₹ targets are never tuned or added. The quant's own
+  unchanged value stays a choice (the manual optimizer is unchanged: the owner picks its numbers). Values chosen by Claude — the owner may
+  tune them. Futures legs keep their own small floors (they move less).
+- **Measured** (one-off container, BANKNIFTY CE buy intraday 2021 – Dec 2026, around 200, 1 L): templates 49 s, 4 steps 172 s → 208 trades
+  (on target), ₹3.07 L → ₹3.65 L, worst fall ₹17,518 → ₹8,109, Kelly 1.84 → 2.17. Tests (scratchpad): `agent_unit.py` (+ the band:
+  further not kept, nearer kept, inside then outside not kept, the band in every step, the result's start / final), `real_unit.py` 20 / 20
+  (the rules), `agent_ui2.py` 23 / 23, `agent_ui.py` (JOB=1 adds: chips "~200", stored 200, no "your quant now", Start vs agent headers,
+  trades 160 – 240, `#agent-trades` met). Real job O1136 (NIFTY CE intraday, around 200, 1 L): 99,568 settings in 1 min 1 s, 177 trades =
+  the saved quant's backtest; all checks pass (one test fix: headers are drawn in capitals). Owner's job 1132 on the new rules: template
+  −₹49,652 after 1 % slippage, 694 trades → Q596 +₹72,572, worst fall ₹15,027, 161 trades (two later picks with 99 / 92 trades refused).
+- **Incident:** the deploy restarted lens-engine while the owner's agent job 1132 was at 7 L of 10 L (the idle check printed "1" but the
+  command went on) — it re-queued itself and ran again from the start on the new engine. Check the count and STOP when it is not 0.
+
+
+
+## Comparison chart legend (2026-12-13)
+Owner: "I can't understand which is the research line and which the old quant — bring the dotted and blue line label at the right top …
+just 2 legends … keep the legend simple". `charts.VsChart` now has a two-item legend at its top right (`#vs-legend`): a dotted grey sample
++ the word for the old line (`nowName`, default "Old quant") and a solid blue sample + the word for the new one (`optName`, default
+"Researched"). No quant / setting names in the legend (the owner rejected them), and no name labels at the line ends any more. The tooltip
+reads "Old quant ₹… / Researched ₹… / Researched ahead by …". Optimizer card heading "Old quant vs researched", its table columns
+Old quant / Researched; the LENS Agent card: Template / Agent's quant (· X % slippage); the finder: Yours / This one, Yours / Together.
+Test: scratchpad `vs_legend_ui.py` (copies of O1138 / O1132 under a test user: two items, samples = lines, top right, no end labels,
+tables, tooltip, dark, phone, console) — all pass. Only lens-web was rebuilt.
+
+
+## Live trading regression: 1,020 cases (2026-12-13)
+Owner: "the real regression on Shoonya and Flattrade … 1000 test cases containing all the scenarios of live trading … must obey all the
+settings … in none of the way I lose any amount … pass the SEBI / broker benchmark". Owner's choice for real brokers: never-fill orders
+only (Phase 4 of the plan, not built yet); fills are proven here.
+
+**The suite** (`backend/tests/live/`, in the repo; the image copies only `app/`, so the tests are mounted):
+- `stand_in.py`: a local stand-in broker speaking Noren's wire format, Shoonya (`/NorenWClientAPI/`, GenAcsTok, the session also as
+  Bearer) and Flattrade (`/PiConnectAPI/`, `/trade/apitoken`). One session + one simulated exchange (`Exchange(Sim)`) per case. A case can
+  make calls fail on purpose: the broker's refusal in its words, rate limited, session expired, no answer ("network"), order placed but the
+  answer lost ("lost").
+- `scenarios.py`: 51 scenarios (E01–E51: entry, protection, exit, reconcile, pacing, books, broker down), each written once for a buy leg
+  and a sell leg.
+- `run.py`: 51 × 2 brokers × 5 segments (NFO index option, NFO stock option, NFO future, BFO option, MCX option) × 2 sides = **1,020
+  cases**. Each case goes through Lens's real `orders.Desk` and its real `brokers/noren.Noren` client.
+- **The money-safety rules**, checked after every case on what the broker received and did:
+  - limit / stop-limit orders only;
+  - every price on the tick;
+  - whole lots, each order ≤ freeze;
+  - no opposite position left (closed within 3 s if both resting orders fill at once);
+  - never more than the settings' quantity;
+  - ≤ 10 order actions a second at the broker;
+  - no order sent twice;
+  - the Algo ID on every order;
+  - Lens's count = the broker's position;
+  - the expected end (flat / held with its stop resting / nothing).
+- **Run:**
+  `docker compose run --rm --no-deps -v ./backend/tests:/app/tests -v <out>:/out lens-api python -m tests.live.run --out /out`. It takes
+  ~20–40 s and writes an HTML + CSV + JSON report. Options: `--only E05,E47`, `--broker`, `--seg`, `--side`, `--par`, `--verbose`,
+  `--catalogue <csv>`. The case list is in `docs/LIVE_TEST_CASES.csv`; the latest report is `docs/live-regression-latest.html`.
+
+**Bugs it found in `live/orders.py`, now fixed:**
+- **E50, a repeated entry signal doubled the position.** `Desk.enter` now refuses a new entry while the leg holds a position, is
+  entering or is exiting. It returns what the leg holds, with an alert. `protect` never places a second stop / target while one rests.
+  A re-entry of a closed leg gets its own tags (`Leg.gen`, suffix `.r<n>`; `execute.recover` restores `gen`), so the "lost answer"
+  lookup by tag can never find the previous entry's order.
+- **E47, a target that filled in part then the stop sold the full quantity: an accidental short.**
+  - `Desk._trim`: on a part fill of a stop or target, the other side's open orders are cut to what is still held. Only unfilled orders
+    are changed, so a modify's quantity is the whole order.
+  - **E51**, when both fill before Lens reads the book (no software can prevent this), `Desk._undo` closes the extra at once with exit
+    limits (tags `<key>:fix<n>.<k>`) and an alert. `execute.recover` counts fix fills back.
+  - `refresh` now stores the whole order book before acting, so a stop and a target that changed in one reading see each other.
+  - A settled leg's protective orders are watched on (`Leg.settled`): a later fill also counts as an over-close.
+
+**Results:** 1,020 / 1,020 pass, three runs in a row. The earlier scratchpad live tests still pass on the changed desk: `orders_unit`,
+`noren_unit`, `manual_unit`, `shadow_unit` (`live_exec_unit`: see PROGRESS).
+
+**Still to do (the plan's other phases):**
+- the risk gate (account kill switch, max lots / order value, price sanity vs the last price);
+- restarts at every phase × real quants in the suite;
+- the real-broker never-fill checks from the server during market hours;
+- the security redesign;
+- the SEBI rulebook (`docs/COMPLIANCE.md`).
+
+## Live test button on every broker account (2026-12-13)
+Owner: "bring this as the live test button in the broker section … if I click the button it starts the test … for every broker" (after "test tomorrow
+after the market open — ₹1,000 in Flattrade, 0 brokerage; Shoonya costs ₹5 an order"; chosen: "Both, small", run from the server's registered IP).
+- **Engine** `app/live/brokercheck.py` `LiveTest(n, contract, ltp, save, log, stopped)` → `run(parts, trips)` → (done | stopped | failed, summary):
+  - **read** (always first): R1 session · R2 funds (free = cash + payin − marginused) · R3 order book · R4 positions · R5 Algo ID saved (a note when not).
+  - **never**: N1 contract · N2 BUY LMT 1 lot at half the price · N3 open in the book · N4 as sent · N5 tag back · N6 Algo ID field (note) · N7 price
+    modify · N8/N9 2 lots and back (skipped without funds) · N10 cancel · N11 second cancel refused · N12 modify of cancelled refused · N13–N16 BUY
+    SL-LMT trigger 2× the price, trigger moved, cancelled · N17–N19 part lot / off the step / unknown contract must be refused (accepted = a note,
+    cancelled at once) · N20/N21 a burst of ≤ 5 at 0.3× the price, all cancelled · N22 nothing open or held · N23 busiest second ≤ 8. Never a SELL;
+    `guard()` after each step: anything held → cancel + sell back (`flatten`, limit at 0.97 × the price, ≤ 6 tries) → stopped.
+  - **real**: `orders.Desk` (the live code) — enter 1 lot (entry buffer 1 %, cancel after 10 s, 2 retries), protect SL 0.7× / TP 1.6× the fill,
+    `move_sl` to 0.8×, exit (in `finally`); per trip B.1 – B.7, B9 the trips' result before charges. The desk takes the test's action times
+    (`desk.stamps`) so the whole test keeps one 8-a-second budget. Funds < 1.15 × a lot → stopped before any order.
+  - `cleanup()` in `run`'s finally: any open order of the test (its oids, or tag prefix `LT<n>`) cancelled; any held quantity of a used contract
+    sold back; a short → ✗ "close it at the broker". Tags: never part `LT<n>-<k>-<what>`, real part the desk's `LT<n>:<trip>:0:<part>` (no numeric
+    deployment prefix, so `Exec.recover` never adopts them).
+- **Contract** (`main._lt_contract`): a NIFTY option of the nearest expiry in today's `live_instruments` (ok, the broker's symbol present), with a lens-live
+  price ≤ 10 s old, ≥ ₹3, price × lot between ₹100 and ₹800 (`CAP_RS`); the dearest such (nearest the money = busiest). `_lt_ltp` = the merged price
+  from `/snapshot`, None when older than 10 s.
+- **Routes** (lens-api, own accounts only): `POST /api/brokers/{aid}/livetest` {parts, trips 1–3, confirm} — signed in today, REAL typed for the real
+  part, NSE open for the order parts, one running test per account, 6 an hour → a thread (`_lt_run`) writes every line to `live_checks.steps` and
+  `live_orders` (kind `check`, broker answers with ids blanked by `redact`); `GET …/livetest` = the newest test; `POST …/livetest/stop` (between steps;
+  a held trip is sold first). A lens-api restart marks a running test stopped with a line to check the broker.
+- **Page** (`brokers.jsx` `LiveTest`, `#bk-lt-<id>`, pop-up `#bk-lt-pop`): three parts with a line each (Flattrade: all ticked; Shoonya: Read only),
+  the cost note per broker, trips 1/2/3 and "Type REAL"; while running the steps list (✓ / ✗ / •) polls every 1.5 s, Stop; then the summary
+  (passed · failed · notes · trips' result) and New test. Styles `.lt-*` in app.css.js.
+- Tests: `backend/tests/live/livetest_unit.py` (one-off lens-api container, stand-in broker: a whole run read + never + real ×2 with 0 failed, all
+  never-part orders BUY, Algo ID on all, flat, nothing open, never short, ≤ 8 a second; a far buy that fills is sold back and stops the test; Stop;
+  Shoonya read sends nothing; low funds stops before any order) · scratchpad `lt_ui.py` (a test user, a stand-in Flattrade served inside lens-api
+  with a sealed session: button on every account, defaults, REAL gate, refusals in words, Read run end to end, stored, phone width).
+
+## Lens → Quantman with Claude (2026-12-13)
+Owner: "a button in every quant that contains all the information that suits Quantman to enter … the quant information + the prompt that can take over
+that screen and create the quant in Qubit … the first time the extension provides the trained prompt, I give it to Claude Code, then you update the
+prompt in the application". Built on the existing **Build in Quantman** pop-up (`quantman.jsx`, `#r-qm`, its numbered steps unchanged):
+- `#qm-claude` **Copy for Claude** = `quantman-guide.js buildPrompt(qmName(name), steps, res.metrics)`: `QM_RULES` (only the open Quantman tab; never
+  sign in / settings / deploy / live / paper / orders; never touch other quants; exact values; STOP and ask on any mismatch, never the nearest choice;
+  items before what reads them; no backtest unless asked) + `QM_GUIDE.text` (or "no guide yet") + the steps numbered + finish: save, compare with
+  Quantman's View Details, report, Lens's trades / profit / max drawdown for a backtest comparison, "GUIDE UPDATE:" lines.
+- `#qm-learn` **Teach Claude the screens** = `LEARN_PROMPT`: explore the create-quant flow (9 headings: open, first screen, indicator types + forms,
+  conditions, legs, adjustments, options / expiry, save / View Details / backtest, traps), only a throw-away quant "Claude Test Delete Me" (deleted,
+  never run), reply one block starting "QUANTMAN SCREEN GUIDE".
+- `QM_GUIDE {version, learned, text}` starts empty (`#qm-guide-off` says so; learned → `#qm-guide-on`). **Claude Code's job:** when the owner pastes
+  the guide or a GUIDE UPDATE, merge it into `QM_GUIDE.text` (keep it short, by heading; correct wrong lines), version + 1, learned = the date, and
+  if the guide shows Quantman names differing from Lens's (indicator types, comparisons, strike words), fix `quantmanSteps` so the steps use
+  Quantman's words; rebuild lens-web.
+- Test: scratchpad `qm_claude_ui.py` (a test user's copy of a quant + run: both buttons, the copied texts, rules, steps, Lens numbers, phone, console).
+- **v1, the Qubit fill sheet (2026-12-13, later):** the owner's first real fill (Q550) took ~5 minutes (a screenshot per click, names unlike the
+  screen, numbers lost without Tab, typed dates ignored); Claude wrote a "Qubit … Screen Guide for Filling a Quant Fast" and the owner asked to
+  change the Copy for Claude prompt from it. Facts from that guide (Qubit = qubit.flattrade.in/runs/new): **no Save — Submit runs the backtest and
+  costs 5 credits**; no Candle type, no Fills, no 09:15 setting; native selects take VALUES via form_input (intervals `1 minutes` … `1 hours`,
+  operators `isAbove` / `isBelow` / `crossesAbove` / `crossesBelow` / `equalOrAbove` / `equalOrBelow` / `equalTo`, MRC filters); numbers need Tab;
+  dates by year / month selects + a day click; the end date at most ~1 month back; a default "Current" card exists.
+  - `QM_GUIDE` v1 = that guide condensed (WORK FAST, CONTROLS, PAGE, ADD INDICATOR, ADD SIGNAL, LEG ROW, CHECKS = two JavaScript reads).
+  - `QM_RULES`: only the open /runs/new tab; never Live / Deploy / Paper / orders / settings; the main Submit only when the sheet says "SUBMIT: yes"
+    (the trailing dialog's Submit is fine); STOP and ask on anything unlike the guide or marked "(not in the guide yet)".
+  - `quantman.jsx qubitSheet(strategy, name, today)` = the sheet in the guide's template: RUN NAME · DATES (DD-Mon-YYYY + how to click; an end
+    later than today − 31 days → "the latest day allowed") · INSTRUMENT · KEEP DEFAULT "Current" · INDICATORS (`QB`: search word → option → which
+    row, Qubit's field names: Keltner Length / Atr Length / Multiplier, Aroon / Williams R (2nd option) / CCI / Fisher / RSI Period, CPR (2nd,
+    Category / Time Frame / Narrow / Wide, no interval), MRC Period / Inner / Outer / Filter Type, Chandelier Atr Period / Atr Multiplier / Use
+    Close Price; the interval as a select value) · ENTRY / EXIT rows `left | operator value | right` (`QB_OUT` labels: Keltner Upper / Basis /
+    Lower, "Aroon Oscillator", CPR "R 1", MRC Mean / "R 1", Fisher / Trigger, Chandelier Long Stop; Time Of Day + "type 143000"; the join before
+    the row) · LEG line (Spot Based ATM / ITM n, Premium near / lesser / greater + value, SL % / ₹ / Pts, Trailing X / Y) · targets ·
+    adjustments · FEATURES · EXPIRY (Start / End Hour + Minute, Max Transactions) · NOTE (Lens-only: next-open fills, no 09:15 entry when trading
+    from ≤ 09:16, slippage) · `SUBMIT: no`. Anything else (other indicator types, Math / Previous value / Signal, futures fields, pairs, re-entry,
+    book profit, adjustments, positional) is in Lens's words + "(not in the guide yet)". "Premium lesser / greater" for at-or-below / at-or-above
+    is a reading of the guide's option names — confirm with the next GUIDE UPDATE.
+  - `buildPrompt(name, sheet, lens)`: the rules, the guide, a FAST ORDER, the sheet, WHEN DONE (checks, differences, Lens's numbers if submitted,
+    GUIDE UPDATE). `LEARN_PROMPT` ("Teach Claude new screens") now learns only what the guide lacks (listed) and asks for a "GUIDE UPDATE:".
+  - The visible steps lost "Candle type" and the Advanced options block (only Daily targets remain).
+  - Checked: the sheet built for all 184 saved quants (0 errors, no undefined / NaN); scratchpad `qbs/` (esbuild + node), `qm_claude_ui2.py`
+    (24 checks on a test user's copy of Q550: guide v1, every sheet line, SUBMIT: no, teach prompt, phone, console — all pass). lens-web rebuilt.
+
+- **2026-12-14, owner after filling the big BN PE pair quant:** "could not find any difference … the run took almost 100 screenshots just to fill
+  the data … is it possible to know the location from the HTML?" and "only the Copy for Claude, one button is enough". Done: the "Teach Claude"
+  button and `LEARN_PROMPT` removed (only Copy for Claude, Copy all and the per-value copy icons remain). The fix for the screenshots = a ONE-TIME
+  knowledge-base prompt `docs/qubit-kb-prompt.md` (the owner pastes it into Claude in Chrome): Claude studies Qubit's HTML with JavaScript (no
+  screenshots), writes and tests `window.QF` (dates, name, instrument, feature, indicator, conditions, leg, targets, daily, expiry, adjustment,
+  read — the API is fixed in that prompt) and catalogues every indicator type's search word / option / fields / outputs; it replies
+  "QUBIT KNOWLEDGE BASE". **Claude Code's next job when the owner pastes it:** store the library + catalogue in `quantman-guide.js`, and make
+  Copy for Claude = install the library (one JavaScript call) + the quant as `QF` calls generated from the strategy (`qubitSheet` → calls,
+  `QB` / `QB_OUT` filled from the catalogue) + `QF.read()` compared with the expected text; screenshots only on an error.
+
+- **2026-12-14, v2: Copy for Claude = a fill program + the quant as a plan** (owner pasted Claude in Chrome's "QUBIT FILL — WHAT WAS LEARNED"
+  report of the BN 3N pair fill instead of running the KB prompt: "next time no 100 screenshots … use the HTML … speed, quality, very very less
+  token usage … bring it in the copy for claude button"). The KB prompt stays as an option; v2 is built from that report.
+  - `frontend/src/qubit-qf.js` = `window.QF` (an IIFE, never run inside Lens). `quantman-guide.js` imports it as `./qubit-qf.js?min` — the
+    `minText` plugin in `vite.config.js` minifies it with esbuild at build time and exports the text. API: `QF.load(plan)` → "QF ready: N
+    steps"; `await QF.next(ms = 20000)` runs as many steps as fit and answers short lines ("ok …", "MANUAL step n …", "ERROR step n …",
+    "ALL DONE"); `QF.done()` (after a hand step), `QF.go(n)`, `QF.at()`, `QF.check()` (indicator names missing from the cards + the Case text).
+    Never returns input values (the extension blocks them). Facts it relies on (from the owner's report): React boxes = native value setter +
+    input event + blur; selects = setter + change; searchable boxes ("Select an option...") = mousedown/click, type, click the `[role=option]`
+    with exactly that text; act on the last VISIBLE dialog, wait for it to close; dates through Custom → month / year selects → the day cell
+    `aria-label "Choose Tuesday, January 18th, 2022"`, the end cut to the latest allowed day; pair = Advanced + count select 1/2/3 + "Search..."
+    boxes; leg-row select VALUES (`future`/`option`, `1-weekly` …, `EquityBasedStrikeIndex-`, `PremiumBased-Nearest/-GreaterThan/-LesserThan`,
+    strike −30 … 30, Item 0 / 1, `Percent-self` …), CE/PE and Buy/Sell toggles, the premium in "Strike Index"; trailing "+ Add" dialog X / Y +
+    its own Submit (the only Submit `clk` allows — Submit / Deploy / Live / Paper trade / Delete are refused); adjustments: "Edit signal" buttons
+    in order entry, exit, one per adjustment; "Add/Modify Leg" → OpenLeg / CloseLeg. **An opened leg's number is read from the page** (Qubit
+    skipped a number in the owner's fill): the plan writes it `{Ln}` and `QF.legmap` resolves it in later conditions / closes; the open row is
+    found again as the new "Delete Leg n" row (React may draw it again after the choice). A searchable box not finding its option types the
+    first word and lists what the list offers in the ERROR, so Claude can fix it without a screenshot. Waits are condition-based (no fixed sleeps
+    beyond 30 – 150 ms).
+  - `quantman.jsx qubitPlan(strategy, name)` → `{plan, notes, pair}` (replaced `qubitSheet`): `Q_IND` (Lens type → option text, search word,
+    fields, select values, output labels, has interval — ADX "Adx / adx+dmi / adx-dmi", Bollinger "Upper / Middle / Lower Bollinger Band",
+    CPR "R 1" … "Is Wide" with basis + category (classic → traditional), MRC, MACD, TII, Chandelier, yesterday / CandleAt, Keltner, Aroon, Williams
+    R, FT, EMA / SMA / WMA / HMA — the last ones' option texts are guesses until a fill confirms them); `Q_SEEN_NAME` (VWAP, Stochastic, Half Trend,
+    Donchian, Last N …) → a MANUAL step with the option text; Math split per sign; Previous value / "ago" → "PV (Previous Value)" (n ≤ 5);
+    Previous Candle for shift 1; booleans (CPR wide, Signal, Already Exited …) → `equalTo` True / False; Book Profit, re-entry, Indicator-based
+    strike, targets, daily targets, positional → MANUAL items; notes for next_open fills, a 09:15 start without signal_0915, slippage, > 2
+    scripts, > 1 case. Ichimoku outputs not seen yet (its rows ERROR with the list's options).
+  - `quantman-guide.js buildPrompt(name, {plan, notes, pair}, lens)`: title · RULES (only /runs/new; never Live / Deploy / Paper / settings /
+    other runs; no main Submit unless the last line says "SUBMIT: yes"; no screenshots / zooms / whole-page read_page — at most one for a
+    failed step; STOP and ask when unsure or the same error twice) · HOW 1 – 5 · Lens numbers (only if Submit was pressed) · NOTES · pair = 10
+    credits · the js block `${LIB}\nQF.load(plan)` · HELP for MANUAL steps (`QM_GUIDE` v2) · `SUBMIT: no`. Pop-up: Copy for Claude, Copy all,
+    the copy icons, `#qm-guide-on` "Screen guide v2". BN 3N prompt 27.9 K characters (program + plan 24 K); all quants median 23 K, max 31 K.
+  - **Checked:** all 184 saved quants build a plan and `QF.load` answers "ready" (scratchpad `qbs/all3.jsx` → `b3.cjs` with the `?min` plugin →
+    `node all3.mjs all.json [id out]`; 69 have MANUAL items). A stand-in Qubit page built ONLY from the report's facts (`qbs/mock.jsx`, React,
+    `mockbuild.cjs` → `m<id>/`, `mockrun.py <dir> [--go-on]`, `mockverify.py`; it even skips a leg number in adjustment 2): BN 3N (Q193) filled
+    to "ALL DONE" in 6 `QF.next` calls, 106 s, every indicator / field / select / Math / PV / Signal, 28 entry rows, the leg, 3 adjustments (the
+    opened leg became 4, later rows and the close used 4), dates, name, pair, features, trading window — 0 differences; Q550 31 s, 2 calls, 0
+    missing. `qm_claude_ui2.py` (the real Lens pop-up on a test user's copy of Q550: v2 text, plan, then the COPIED program run on the stand-in
+    page to ALL DONE, Submit never pressed, phone, console) — all pass. lens-web rebuilt. **Not yet run on the real Qubit** — the owner's first
+    run will show what the stand-in got wrong; Claude replies with a "GUIDE UPDATE:" → merge into `Q_IND` / `qubit-qf.js` / `QM_GUIDE`.
+  - **First real run (2026-12-14):** stopped at step 1 — Qubit's Backtest Duration box shows start / "To" / end as SEPARATE pieces, and the
+    extension's javascript tool failed twice when clicking the duration menu → Custom by script (no Start / End boxes appeared). Owner: "Qubit
+    historical data always 1 month back … add 1 more for the buffer". Now: (1) `quantman.jsx qubitEnd(to, today)` cuts the end to today − 1
+    month − 3 days (Qubit's latest allowed on 14 Dec was 12 Nov = −2 days; + 1 day buffer), moved off a weekend; a NOTE says so, the pop-up's
+    End date shows it, and the Lens numbers line says Lens ran further ("compare roughly"); (2) the dates are the LAST step and a MANUAL step
+    ("use the extension's own clicks, not JavaScript": box → Custom → Start / End → Apply; greyed out = the latest allowed); `QF.dates` only
+    reads the box (pieces joined) and passes when it already shows the plan's dates; `QF.check()` starts with "DATES shown: … (plan …)"; HELP
+    has a Dates line. The stand-in page now draws the box in 3 pieces. `qm_claude_ui2.py` all pass; 184 quants 0 bad.
+  - **Second real run (2026-12-14): stopped at step 4, "the Add Indicator dialog did not open" while it was open.** Qubit's dialogs are
+    `div.fade.add-indicator-modal.modal.show` (`role=dialog`, `position: fixed`) — `offsetParent` is null for a fixed element, so `vis()`
+    called the open dialog hidden. `vis` = offsetParent OR `getClientRects().length > 0`. The stand-in page's `Dialog` is now built the same way
+    (fixed `.modal.show` + `.modal-dialog`): the old check stops at step 4 there exactly as on Qubit, the new one fills BN 3N (0 differences)
+    and Q550. Qubit's Indicator Type input is linked to its label by `<label for>` (`input.labels` = "Indicator Type") — already read by `lab()`.
+    To carry on after this fix: run the new Copy for Claude code block, then `await QF.go(4)` (steps 1 – 3 were done).
+  - **Third real run (2026-12-14, the owner's copy-38 "Bn Ce Copy …"): filled, with 4 GUIDE UPDATE facts** (all now in the stand-in page too;
+    the unchanged filler failed there exactly so, the new one fills BN 3N (0 differences), Q550 and Q185 to the dates step):
+    (1) adjustment "Close" left the leg list EMPTY — Qubit draws the row again after Close is chosen, the old code set the leg on the detached
+    copy and said ok. `QF.action` now finds the NEW leg list in the page (`closeSels`: a select whose options end "Leg n", options text
+    "Case 1 Leg 1"), picks by text, re-checks it stayed; `QF.check()` adds "ADJUSTMENT legs to close not chosen: n". (2) one instrument → Fields
+    are "Equity" | "Future" | "INDIAVIX" (a pair keeps "Future Item n") — `fieldOf`. (3) PV's Indicator Name lists indicator NAMES only ("Macd",
+    then Math shows "PV MACD Macd Histogram") — `pvSrc`. (4) the leg's trailing button reads "Add" (dialog: Book Profit, X %, Y %, Clear All,
+    Submit) — found by /^\+?\s*Add$/ in the row, or the X : / Y : box to edit. Dates help: the menu (Last week … Custom), calendars with
+    month "Jan"…"Dec" / year selects, boxes DD-MM-YYYY. `QM_GUIDE` v3. 184 quants 0 bad; `qm_claude_ui2.py` all pass; lens-web rebuilt.
+    Note: a pasted Qubit page source carries the owner's broker sign-in details (token, API key / secret) — never copy them anywhere.
+
+
+## Q550 vs Quantman (2026-12-13, no code changed)
+Owner: "why this quant is not match" — Quantman's "NIFTY CE Buy Intraday Template Stop Loss 13 Exit Level RSI 7 5 Min", 10 Dec 2021 – 12 Nov 2026,
+149 trades ₹1,55,090; Lens Q550 run 1064 (to 10 Dec 2026) 129 trades ₹1,74,375.5. Scratchpad: `cmp550.py` (trade match), `diag550.py` (each
+condition at a minute), `var550*.py` (variants, one-off container on the real blocks).
+- Settings identical (the Lens indicator *names* are stale labels from a template — "Aroon 14 (15 min)" is period 30, etc.; Quantman's are the same).
+- Up to 11 Nov 2026: 111 entries in the same minute, 98 identical in everything; 32 Quantman-only, 13 Lens-only; Lens's 5 trades after Quantman's
+  end date = ₹10,617.75. Warm-up was not late (run began 10 Dec 2021).
+- Quantman-only entries by the condition Lens reads false: **Aroon oscillator exactly 50** vs "Is Above 50" — 14 (TradingView's formula, tie
+  rule newest / oldest makes no difference, no floating-point form puts most of them above 50); **MRC 200 · 1 hour close below R1** — 9, all
+  Dec 2021 – Mar 2022 (Lens's R1 600 – 900 points above the price: Quantman's channel still warming up from the backtest start; an RMA started
+  at 0 near the start recovers 7 of 10 early trades but adds Lens-only ones — Quantman's exact start not known); Williams %R 15 · 1 min just
+  under −20 (−20.3 … −26) — 5; Aroon far off (one extreme a few points different in the data) — 4; CPR R1 by 0.4 pt, Keltner by 0.17 pt, MRC
+  by 22 pt — 3; all true in Lens but Lens was in another trade that day — 3.
+- Variant results (to 12 Nov 2026): Aroon "≥ 50" → identical 98 → 110, Quantman-only 38 → 26, Lens-only 13 → 15 (12 of the 14 new entries are
+  Quantman's); every Is Above / Is Below inclusive → 111 / 25 / 17. Exits that differ: Chandelier long stop within 0.15 – 7 points, RSI 60.08.
+- Not changed: the comparison rule waits for the owner (it touches every quant, Rust `cond.rs` + `sim.Run._term`, and Lens Live); gate = all
+  Quantman comparisons (`qm_compare` copy-1 / copy-2, copy-38, BN 3N, Q550).
+- Lens to 12 Nov 2026 (same dates as Quantman): 124 trades ₹1,63,757.75. Its 13 Lens-only trades (₹48,061 together, scratchpad `lensonly550.py`):
+  5 because Quantman was already in a trade it entered a candle earlier (2 of those from the Aroon = 50 rule, 3 data), 2 Lens entered earlier
+  the same day (Williams %R −19.885 vs −20; 1-min price 12.8 pt over CPR R1), 6 days Quantman had no trade with a condition just passed in Lens
+  (Keltner upper by 0.005 / 1.8 / 2.0 / 12 pt, CPR R1 by 9.6 pt, Williams %R −18.8 with Keltner by 19 pt).
+- Gate for "an equal value passes Is Above / Is Below" (scratchpad `incl/`: `incl_patch.py` rewrites the normalized ops — INCL=all / notime / off,
+  `run_incl.sh`; a first run's "off" was wrongly inclusive too — fixed). **Not a general Quantman rule:** copy-38, BN 3N, SX CE unchanged; banknifty
+  copy-1 and copy-2 gain one trade Quantman did not take (24 Feb 2021 11:06: the 3-min close exactly equal to the Bollinger upper band — Quantman
+  stayed out, so strict there); NF CE BUY gains a losing 24 Mar 2025 11:00 trade from "time below 11:00" read as ≤ (time stays strict). Only
+  Q550's Aroon gains (+12 identical). So Quantman's Aroon itself must differ (its value above 50 where Lens's is exactly 50) — to find with one of
+  Quantman's Aroon values at a minute (e.g. 28 Mar 2024 09:30, 5-min Aroon 14) or another Aroon quant's export. No engine change.
+- **Built (owner 2026-12-13: "for the Aroon alone use equal = above … remaining indicators follow the same one"):** `strategy._aroon_equal`, run at
+  the end of `normalize` on every entry / exit / adjustment condition (Signals inside too): a term whose op is "above" and that reads an Aroon output
+  directly (either side) becomes "at_or_above". "Is Below", crosses and every other indicator stay strict; the saved quant is not changed (only
+  the normalized copy), so backtests, the Optimizer (Rust sweep / kernel read op 2), the smart optimizer and Lens Live all follow it.
+  Gates: `aroon_unit.py` (6) · the six older Quantman comparisons byte-identical to strict Lens (`incl/run_new.sh`, *.new.txt = *.off.txt) ·
+  Q550 to 12 Nov 2026: 138 trades ₹1,61,502.25, identical 98 → 110, Quantman-only 38 → 26, Lens-only 13 → 15 · Q550 lean (Rust) run = full run,
+  138 trades, same days and profit. Laptop: lens-api + lens-engine rebuilt 13 Dec 23:45; lens-live NOT restarted (gets it with the next deploy).
+  A quant already run keeps its old result: Copy and edit → run to see the new one.
+- Which other indicators sit exactly on a level (scratchpad `eqshare.py`, NIFTY 2024 – 2025, 5-min, share of minutes): Aroon osc 50 3.3 % /
+  up 100 15 % (the Aroon rule covers every Aroon output) · TII 100 / 0 ~18 % each (80 / 20 / 50: never) · Stochastic RSI %K 100 / 0 ~3 % each
+  (80 / 20: never) · Stochastic %K (smooth 1) and Williams %R at their ends 0.2 % · ROC / Momentum = 0 0.25 % · RSI, CCI, ADX, MACD, Fisher at
+  usual levels: never. Price against price: close = previous close 0.5 – 0.7 %, Half Trend 0.45 %, last-N high / Donchian 0.1 – 0.3 %,
+  Bollinger upper 0.1 % (Quantman strict there), SuperTrend never. Only Aroon has Quantman evidence for "equal passes"; the rest stay strict.
+
+
+## 2026-12-14: the portfolio page — how the quants move together
+Owner: "in the view portfolio after selecting multiple quants … more stats for the correlation — correlation between the strategies chosen,
+identical trades count". `frontend/src/portfolio-corr.jsx` `CorrCard` (`#pf-corr`), under "What each quant brought" in `portfolio.jsx`'s `top`
+(so the page's filters — illiquid, legs — apply). All in the browser from the trades on screen, nothing stored:
+- **Correlation** per pair = Pearson of the daily P&L (a trade on the day it closed, `exit_day || day`; 0 on a day without a trade) over the days
+  BOTH quants were run (`result.run_days` ∩; the traded days when a run has none) — the non-correlated finder's measure. Words: ≥ 0.7 move almost
+  as one · ≥ 0.4 together · ≥ 0.15 slightly linked · > −0.15 independent · else opposite.
+- **Identical trades** = the same day, entry minute, exit day + minute and the same contracts bought / sold (`instrument` + action, lots may
+  differ), counted as a multiset per pair; **Same entry** = day + entry minute only. **Lost together** = of the first quant's losing days, those
+  the second lost too. **Both traded** = days both had a trade.
+- Shown: tiles (average correlation, most / least alike pair, identical trades = trades placed in 2+ quants and their share), a correlation
+  matrix for 3+ quants (red = together, blue = opposite, grey = no link; text in the normal colour), plain-words lines beside it (`sayings`:
+  the same trade placed twice, pairs ≥ 0.7, a high lost-together share, the quant that moves most on its own, the average a good mix or not),
+  and the pairs table (sorted by correlation, scrolls at 360 px).
+- Test: scratchpad `pf_corr_ui.py` (a test user with copies of Q185 twice, Q193, Q550: every pair's correlation and identical count = an
+  independent Python working from the stored trades; the two copies 1.00 and 296 of 296 identical; matrix; phone width; console) — all pass.
+
+## 2026-12-14: Fyers sign-in — a new app clears the old one, the admin page follows the sign-in, Check connection, Fyers' refresh switched off
+Owner: "the automatic login was not working, it still holds the old local cred … after the Fyers sign-in the admin page still shows not
+connected, I need to refresh … need a validate button after login".
+- **A new app clears the old app's sign-ins** (`main.fyers_settings`): saving an App ID that differs, or a secret that differs (compared
+  unsealed), clears token_enc / token_at / token_bad / refresh_enc / refresh_at / profile (+ auto_note / auto_at unless a mode or PIN is being
+  saved) and answers `new_app: true` → the admin says "Saved — a new app: the old app's sign-ins were removed. Click Connect Fyers once."
+  Saving the same values again changes nothing; the PIN stays.
+- **Check connection** `POST /internal/admin/fyers/check` (hp_admin; Hyperplane allowlist `LENS_FYERS_POST` + "check"): no token → 409
+  "Not connected — click Connect Fyers first"; else 2 calls — profile (stores it, clears token_bad) + one NIFTY day-candle request (10 days) →
+  `{ok, profile, fyers_id, data, checked_at, message}` ("Working — signed in as X; market data answers …"). `fy.Offline` / `QuotaWait` are
+  caught before `NotConnected` (Offline is a NotConnected) → "Fyers refused the sign-in … click Connect Fyers again" only for a real refusal.
+- **The admin follows the sign-in** (`frontend/src/fyerslab.jsx`): after Connect it remembers token_at and reads the status every 3 s for up
+  to 10 minutes (`#fl-wait` "Waiting for the Fyers sign-in in the other tab… this page updates by itself", Stop waiting), also on window focus
+  / tab visible; a new token_at → "Fyers connected" + one automatic Check. `#fl-check` "Check connection" (when connected), result
+  `#fl-check-res` (✓ green / ✗ amber + time). The callback page says to close the tab and that the admin turns Connected by itself.
+- **Why the automatic sign-in failed** (fyers_calls, endpoint validate-refresh-token): every try from 12 Dec 2026 answered HTTP 400, code
+  −16 "Refresh token API is currently disabled to comply with SEBI regulations." — Fyers has switched it off; no Lens change can bring it
+  back. `fyers.auto_refresh` now writes `OFF_NOTE` "Fyers has switched off the automatic sign-in: "…" — click Connect Fyers each morning
+  (tried again tomorrow)" and asks Fyers only once a day while that note stands (it was every 15 minutes: 29 – 43 failed calls a day); other
+  failures still retry every 15 minutes. An ended token (Fyers' 15 days, Dhan's token) is reported once (`None` while its note stands) — it
+  was printed "dhan sign-in: failed" every 5-second worker loop. Until Fyers turns it back on: one Connect each morning (the sign-in lasts until 06:30 the next day).
+- Tests (scratchpad, rolled back inside lens-api): `fy_newapp_unit.py`, `fy_check_unit.py`, `fy_off_unit.py` (4); `fy_connect_ui.py`
+  (the admin page: waits, turns Connected by itself in ~1.3 s, checks once, Check button, focus reload). Laptop lens-api, lens-worker and
+  Hyperplane api + web rebuilt.

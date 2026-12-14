@@ -27,7 +27,13 @@ const NAV = [
   ["/brokers", "Brokers", <Ic key="bk" d={<><path d="M9 7V3M15 7V3"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></>}/>],
 ];
 
-export function route() {
+export // the finder's answers from the address (results.jsx CorrAsk): the period and Math
+function corrAsk() {
+  const sp = new URLSearchParams(window.location.search);
+  return sp.get("corr") === "1" ? { from: sp.get("pf") || null, to: sp.get("pt") || null, math: sp.get("math") === "1", sb: +sp.get("sb") || null } : null;
+}
+
+function route() {
   const p = window.location.pathname.replace(/\/+$/, "") || "/";
   let m;
   if (p === "/") return { page: "dash" };
@@ -36,7 +42,7 @@ export function route() {
   if (p === "/quants/new") return { page: "build", from: +new URLSearchParams(window.location.search).get("from") || null, market: new URLSearchParams(window.location.search).get("market") === "mcx" ? "mcx" : "nse" };
   if ((m = p.match(/^\/quants\/(\d+)\/edit$/))) return { page: "result", quant: +m[1] };          // an old address: a quant no longer changes
   if ((m = p.match(/^\/quants\/(\d+)$/))) return { page: "result", quant: +m[1] };
-  if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null };
+  if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null, corr: corrAsk() };
   if ((m = p.match(/^\/runs\/(\d+)$/))) return { page: "result", run: +m[1] };
   if (p === "/pm") return { page: "pm" };
   if (p === "/brokers") return { page: "brokers" };
@@ -181,7 +187,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
           {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} key={`${r.id}-${r.tab}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
-          {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} key={r.quant}/>}
+          {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} key={r.quant}/>}
         </main>
       </div>
       {upd && <div className="upd-bar" id="upd-bar" role="status"><span>Lens has been updated.</span>

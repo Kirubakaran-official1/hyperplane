@@ -55,6 +55,7 @@ function Orders({ a, reload }) {
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(null), [ask, setAsk] = useState(false), [paste, setPaste] = useState("");
   const [sq, setSq] = useState(null);                                     // the square-off pop-up: {text}
   const [out, setOut] = useState(false);                                  // the log-out pop-up
+  const [lt, setLt] = useState(false);                                    // the Live test pop-up (2026-12-13)
   const steps = async (path, word) => {                                   // Validate / Log out (owner 2026-12-12): every step in words
     setBusy(word); setMsg(null);
     try { const r = await api(`/api/brokers/${a.id}/${path}`, { method: "POST" }); setMsg({ ok: r.ok, lines: r.steps.map(x => `${x.ok ? "✓" : "✗"} ${x.text}`) }); reload(); }
@@ -108,6 +109,8 @@ function Orders({ a, reload }) {
           onClick={() => steps("validate", "validate")}>{busy === "validate" ? "Checking…" : "Validate"}</button>
         {(a.connected || a.expired) && <button type="button" className="sm" id={`bk-logout-${a.id}`} disabled={!!busy} onClick={() => setOut(true)}>{busy === "logout" ? "Logging out…" : "Log out"}</button>}
         <button type="button" className="sm" id={`bk-test-${a.id}`} disabled={!!busy} onClick={() => setAsk(true)}>{busy === "test" ? "Testing…" : "Test order"}</button>
+        <button type="button" className="sm" id={`bk-lt-${a.id}`} disabled={!!busy} onClick={() => setLt(true)}
+          title="The complete live test of this account: reads, orders that cannot fill, and (if you allow) small real trips">Live test</button>
         <button type="button" className="sm bk-danger" id={`bk-sq-${a.id}`} disabled={!!busy} onClick={() => setSq({ text: "" })}>Square off all</button></span>
     </div>
     {web && !a.connected && <div className="bk-paste">
@@ -133,6 +136,7 @@ function Orders({ a, reload }) {
         <button type="button" className="primary bk-danger" id="bk-sq-ok" disabled={sq.text.trim().toUpperCase() !== "SQUARE OFF" || busy === "sq"} onClick={squareOff}>
           {busy === "sq" ? "Squaring off…" : "Square off now"}</button></div>
     </div></div>}
+    {lt && <LiveTest a={a} onClose={() => { setLt(false); reload(); }}/>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>
       <div className="modal-b"><p>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option (after 15:30: a Crude Oil option on MCX) of the nearest expiry at <b>half its last price</b>,
@@ -141,6 +145,70 @@ function Orders({ a, reload }) {
       <div className="modal-f"><button type="button" onClick={() => setAsk(false)}>Cancel</button><button type="button" className="primary" id="bk-test-ok" onClick={test}>Place and cancel</button></div>
     </div></div>}
   </div>);
+}
+
+// owner 2026-12-13 ("bring this as the Live test button in the broker section … if I click the button it starts the test … for every broker"):
+// the complete live test of one account (backend live/brokercheck.py) — the parts are ticked here, every step shows as it happens
+const PARTS = [
+  ["read", "Read the account", "Signed in today, funds, order book, positions, Algo ID. Nothing is sent."],
+  ["never", "Orders that cannot fill", "About 20 checks with real orders far from the price: placed, read back, modified, cancelled; wrong orders refused on purpose; a burst at Lens's pace. Never a sell. If anything fills anyway, it is sold back at once and the test stops."],
+  ["real", "Real buy-and-sell trips", "Lens's own order desk buys 1 lot of a cheap NIFTY option (at most ₹800 a lot), rests a stop loss and a target at the broker, trails the stop once, then sells. Buy only — a sell only closes what the test bought."],
+];
+function LiveTest({ a, onClose }) {
+  const sh = a.broker === "shoonya";
+  const [pick, setPick] = useState(sh ? ["read"] : ["read", "never", "real"]), [trips, setTrips] = useState(1), [word, setWord] = useState("");
+  const [t, setT] = useState(undefined), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const load = () => api(`/api/brokers/${a.id}/livetest`).then(r => { setT(r.test); setErr(""); }).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const running = t && t.status === "running";
+  useEffect(() => { if (!running) return; const id = setInterval(load, 1500); return () => clearInterval(id); }, [running]);
+  useEffect(() => { const k = e => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
+  const [fresh, setFresh] = useState(false);                              // after a finished test: the form again
+  const start = async () => {
+    setBusy(true); setErr("");
+    try { await api(`/api/brokers/${a.id}/livetest`, { method: "POST", json: { parts: pick, trips, confirm: word } }); setFresh(false); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const stop = async () => { try { await api(`/api/brokers/${a.id}/livetest/stop`, { method: "POST" }); } catch (e) { setErr(e.message); } };
+  const toggle = k => k !== "read" && setPick(pick.includes(k) ? pick.filter(x => x !== k) : [...pick, k]);
+  const real = pick.includes("real"), ready = !real || word.trim().toUpperCase() === "REAL";
+  const show = t && (running || !fresh);
+  const sm = t && t.summary || {};
+  const WORD = { running: "Running…", done: "Finished", stopped: "Stopped", failed: "Broke off" };
+  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal lt-modal" id="bk-lt-pop" role="dialog" aria-modal="true">
+    <div className="modal-h"><h3>Live test — {a.name} {a.client_id}</h3></div>
+    <div className="modal-b">
+      {t === undefined ? <p className="muted">Loading…</p> : show ? <>
+        <div className="lt-head" id="lt-head" data-status={t.status}>
+          <span className={`lt-state ${t.status}`}>{WORD[t.status] || t.status}</span>
+          <span className="muted">{(t.parts || []).map(p => PARTS.find(x => x[0] === p)?.[1]).filter(Boolean).join(" · ")}{(t.parts || []).includes("real") ? ` · ${t.trips} trip${t.trips > 1 ? "s" : ""}` : ""}</span>
+          {!running && <span className="lt-sum" id="lt-sum"><b className="ok">{sm.passed || 0} passed</b> · <b className={sm.failed ? "bad" : ""}>{sm.failed || 0} failed</b> · {sm.notes || 0} notes
+            {sm.pnl != null ? <> · trips {sm.pnl >= 0 ? "+" : "−"}₹{Math.abs(sm.pnl).toLocaleString("en-IN", { maximumFractionDigits: 2 })} before charges</> : null}</span>}
+        </div>
+        <ol className="lt-steps" id="lt-steps">{(t.steps || []).map((s, i) => <li key={i} className={s.ok === true ? "ok" : s.ok === false ? "bad" : "note"}>
+          <span className="lt-mark" aria-label={s.ok === true ? "passed" : s.ok === false ? "failed" : "note"}>{s.ok === true ? "✓" : s.ok === false ? "✗" : "•"}</span>
+          <span className="lt-text">{s.text}</span><small className="muted">{s.at}</small></li>)}
+          {running && <li className="note lt-wait"><span className="lt-mark">…</span><span className="lt-text muted">working</span></li>}</ol>
+      </> : <>
+        <p className="muted">Runs on the broker from the Lens server (the IP registered with the broker). Sign in first; the order parts need the market open (NSE 09:15 – 15:30).</p>
+        <div className="lt-parts">{PARTS.map(([k, name, about]) => <label key={k} className={`lt-part ${pick.includes(k) ? "on" : ""}`} data-part={k}>
+          <input type="checkbox" checked={pick.includes(k)} disabled={k === "read"} onChange={() => toggle(k)}/>
+          <span><b>{name}</b>{k === "read" && <small className="muted"> · always</small>}<small>{about}</small></span></label>)}</div>
+        <p className="lt-cost" id="lt-cost">{sh ? "Shoonya charges about ₹5 an executed order, so each real trip costs about ₹10 plus taxes. Ask Shoonya whether orders that do not fill are charged."
+          : "Flattrade charges no brokerage. Real trips still pay STT, exchange fees, stamp duty and GST — a few rupees a trip — plus the price moving while the test holds."}</p>
+        {real && <div className="lt-real">
+          <span>Trips <span className="seg">{[1, 2, 3].map(n => <button key={n} type="button" className={trips === n ? "on" : ""} onClick={() => setTrips(n)}>{n}</button>)}</span></span>
+          <label className="fld">Type REAL to allow real buying and selling<input id="lt-word" value={word} onChange={e => setWord(e.target.value)} autoComplete="off"/></label></div>}
+      </>}
+      {err && <div className="err-box" id="lt-err">{err}</div>}
+    </div>
+    <div className="modal-f">
+      <button type="button" onClick={onClose}>Close</button>
+      {running ? <button type="button" className="bk-danger" id="lt-stop" onClick={stop}>Stop</button>
+        : show ? <button type="button" className="primary" id="lt-again" onClick={() => setFresh(true)}>New test</button>
+        : <button type="button" className="primary" id="lt-start" disabled={busy || !ready} onClick={start}>{busy ? "Starting…" : "Start the test"}</button>}
+    </div>
+  </div></div>);
 }
 
 function BrokerForm({ d, edit, onDone, onCancel }) {

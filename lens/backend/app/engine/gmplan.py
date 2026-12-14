@@ -40,7 +40,7 @@ def _sigs():
     L = core.LIB
     p, z, i64, d, i = C.c_void_p, C.c_size_t, C.c_int64, C.c_double, C.c_int
     L.lc_gm_setup.argtypes, L.lc_gm_setup.restype = [p, p, z, p, z, z], i
-    L.lc_gm_new.argtypes, L.lc_gm_new.restype = [p, p, z, i, p, z, i64, d, d, z], p
+    L.lc_gm_new.argtypes, L.lc_gm_new.restype = [p, p, z, i, p, z, i64, d, d, z, p, z, z, d], p
     L.lc_gm_free.argtypes, L.lc_gm_free.restype = [p], None
     L.lc_gm_eval.argtypes, L.lc_gm_eval.restype = [p, p, p, z, z, p, p, p], i
     L.lc_gm_opt.argtypes, L.lc_gm_opt.restype = [p, i, i64], None
@@ -235,9 +235,13 @@ class GmPlan:
         goals = np.array([x for g in gm.goals for x in (O.FIELDS.index(O.GOALS[g][0]), float(O.GOALS[g][1]))] or [0.0], np.float64)
         cur = np.ascontiguousarray(gm.cur, np.float64)
         self.keep += [goals, cur]
-        flags = (1 if "kelly" in gm.goals else 0) | (2 if gm.fade_aim else 0) | (4 if getattr(gm, "steady_fit", False) else 0)
-        self.h = L.lc_gm_new(P.h, _a(goals), len(gm.goals), flags, _a(cur), len(cur), int(gm.n0), float(gm.S.min_trades), float(gm.thr), self.nslot)
-        self.width = P.width + 2
+        flags = (1 if "kelly" in gm.goals else 0) | (2 if gm.fade_aim else 0) | (4 if getattr(gm, "steady_fit", False) else 0) \
+            | (8 if getattr(gm, "corr_on", False) else 0)
+        refs = np.ascontiguousarray(np.stack(gm.refd) if getattr(gm, "corr_on", False) else np.zeros((1, 1)), np.float64)   # (the non-correlated finder)
+        self.keep.append(refs)
+        self.h = L.lc_gm_new(P.h, _a(goals), len(gm.goals), flags, _a(cur), len(cur), int(gm.n0), float(gm.S.min_trades), float(gm.thr), self.nslot,
+                             _a(refs), refs.shape[0] if getattr(gm, "corr_on", False) else 0, refs.shape[1], float(getattr(gm, "corr_t", 0.3)))
+        self.width = P.width + (3 if getattr(gm, "corr_on", False) else 2)
         self._finfo = {}
         self._bank_setup()
         self.skip(os.environ.get("LENS_GM_SKIP", "1") != "0")

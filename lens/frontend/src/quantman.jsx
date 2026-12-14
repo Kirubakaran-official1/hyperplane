@@ -8,7 +8,8 @@
 // ("MACD 12·26 line % · m" became "MACD 12 26 Line M") — so every name here is already written that way (qmName, unique), and is used the same
 // in the Math steps and the conditions. Every value has its own copy icon (copy one at a time, no dragging).
 import React, { useMemo, useState } from "react";
-import { caseLegs, CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, RE_OPTS, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
+import { buildPrompt, QM_GUIDE } from "./quantman-guide.js";
+import { caseLegs, CHOICE_L, DAILY, DERIVED, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, OUTS, RE_OPTS, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
 
 const TYPE = t => KINDS[t] ? KINDS[t][0].replace(/ \(.*\)$/, "") : t;
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
@@ -55,7 +56,7 @@ export function quantmanSteps(s) {
   const item = k => Math.max(1, items.indexOf(k || s.index) + 1);
   const blocks = [];
   blocks.push({ title: "Create the quant", lines: [["Instruments", `${items.join(" - ")} (${items.length > 1 ? "Pair" : "Single"})`], ["Start date", s.from],
-    ["End date", s.to], ["Candle type", "Minute"]] });
+    ["End date", qubitEnd(s.to) === s.to ? s.to : `${qubitEnd(s.to)} (Qubit's data ends about a month back; Lens ran to ${s.to})`]] });
   const prevMade = {};
   const val = (t, ctx) => {                                        // an operand as Quantman reads it (a value n candles back: its Previous value item)
     if (t && t.ago) {
@@ -109,11 +110,220 @@ export function quantmanSteps(s) {
       lines: [...condLines(a.when, inds, ci, "Adjust When"), ...(a.actions || []).flatMap(x => x.do === "close"
         ? [["Close Leg", `Leg ${x.leg}${all.find(m => m.no === x.leg) ? ` (${all.find(m => m.no === x.leg).desc})` : ""}`]] : legLines(x.leg, ++nx, "Open "))] }));
   });
-  blocks.push({ title: "Advanced options", lines: [["Fills", o.fill === "next_open" ? "next minute's open" : "at the signal price"],
-    ["Act on the 09:15 candle", o.signal_0915 ? "Yes" : "No"], ...(o.daily && (o.daily.sl || o.daily.tp) ? [["Daily StopLoss", `₹${o.daily.sl || "—"}`], ["Daily StopGain", `₹${o.daily.tp || "—"}`]] : [])] });
+  // (Qubit has no fills or 09:15 setting — owner's screen guide 2026-12-13; only the daily targets are entered)
+  if (o.daily && (o.daily.sl || o.daily.tp)) blocks.push({ title: "Daily targets", lines: [["Daily StopLoss", `₹${o.daily.sl || "—"}`], ["Daily StopGain", `₹${o.daily.tp || "—"}`]] });
   blocks.push({ title: "Expiry", lines: [["Strategy Type", o.positional ? `Positional · close ${o.positional.days_before} day(s) before expiry` : "Intraday"],
     ["Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`], ["Max Transactions Per Day", String(o.max_trades_per_day ?? "—")]] });
   return blocks;
+}
+
+// ── The Qubit fill plan (owner 2026-12-14: "the run took almost 100 screenshots … use the HTML … speed, quality, very less token usage").
+// The quant as data for qubit-qf.js (QF): Qubit's exact option texts, field labels and select VALUES, learned when Claude filled the owner's
+// BN 3N pair quant. What Qubit's screens were not seen for becomes a "MANUAL" step in plain words (QF stops there; Claude does it by hand).
+const Q_IND = {       // Lens type → [option text, search word, fields(params) → {label: value}, select values(params), outputs, has interval]
+  candle: ["Current Candle", "Current", () => ({}), () => [], { close: "Close", open: "Open", high: "High", low: "Low", volume: "Volume", oi: "Open Interest" }, true],
+  bollinger: ["Bollinger Band", "Bollinger", p => ({ Period: p.period, Multiplier: p.deviation }), () => [], { upper: "Upper Bollinger Band", middle: "Middle Bollinger Band", lower: "Lower Bollinger Band" }, true],
+  rsi: ["RSI (Relative Strength Index)", "RSI", p => ({ Period: p.period }), () => [], {}, true],
+  cci: ["CCI (Commodity Channel Index)", "CCI", p => ({ Period: p.period }), () => [], {}, true],
+  supertrend: ["Super Trend", "Super", p => ({ Period: p.period, Multiplier: p.multiplier }), () => [], { value: "" }, true],
+  adx: ["ADX (Average Directional Index)", "ADX", p => ({ "DI Length": p.di_length, "ADX Smoothing": p.adx_smoothing }), () => [], { adx: "Adx", plus_di: "adx+dmi", minus_di: "adx-dmi" }, true],
+  atr: ["ATR (Average True Range)", "ATR", p => ({ Period: p.period }), () => [], {}, true],
+  cpr: ["CPR (Central Pivot Range)", "CPR", p => ({ "Narrow Range": p.narrow, "Wide Range": p.wide }), p => [p.basis || "day", p.category === "classic" || !p.category ? "traditional" : p.category],
+    { pivot: "Pivot", bc: "BC", tc: "TC", r1: "R 1", r2: "R 2", r3: "R 3", r4: "R 4", s1: "S 1", s2: "S 2", s3: "S 3", s4: "S 4", wide: "Is Wide", narrow: "Is Narrow" }, false],
+  mrc: ["MRC (Mean Reversion Channel)", "MRC", p => ({ Period: p.period, "Inner Multiplier": p.inner, "Outer Multiplier": p.outer }), p => [p.filter], { mean: "Mean", r1: "R 1", s1: "S 1", r2: "R 2", s2: "S 2" }, true],
+  ichimoku: ["Ichimoku Cloud", "Ichimoku", p => ({ "Conversion Period": p.conversion, "Base Period": p.base, "Span Period": p.span, Displacement: p.displacement }), () => [], null, true],
+  macd: ["MACD (Moving Average Convergence Divergence)", "MACD", p => ({ "Fast Period": p.fast, "Slow Period": p.slow, "Signal Period": p.signal }), () => [], { macd: "Macd", signal: "Signal", histogram: "Histogram" }, true],
+  tii: ["Trend Intensity Index", "Trend", p => ({ "Major Length": p.major, "Minor Length": p.minor }), () => [], {}, true],
+  chandelier: ["Chandelier Exit", "Chandelier", p => ({ "Atr Period": p.period, "Atr Multiplier": p.multiplier }), p => [p.use_close === "no" ? "false" : "true"], { long_stop: "Long Stop", short_stop: "Short Stop" }, true],
+  yesterday: ["yesterday Candle", "yesterday", () => ({}), () => [], { close: "Close", open: "Open", high: "High", low: "Low" }, false],
+  candle_at: ["CandleAt", "CandleAt", () => ({}), () => [], { close: "Close", open: "Open", high: "High", low: "Low" }, false],
+  keltner: ["Keltner Channel", "Keltner", p => ({ Length: p.length, "Atr Length": p.atr_length, Multiplier: p.multiplier }), () => [], { upper: "Upper", middle: "Basis", lower: "Lower" }, true],
+  aroon: ["Aroon", "Aroon", p => ({ Period: p.period }), () => [], { up: "Aroon Up", down: "Aroon Down", oscillator: "Aroon Oscillator" }, true],
+  williams_r: ["Williams R", "Williams", p => ({ Period: p.period }), () => [], {}, true],
+  fisher: ["FT (Fisher Transform)", "FT", p => ({ Period: p.period }), () => [], { fisher: "Fisher", trigger: "Trigger" }, true],
+  ema: ["EMA (Exponential Moving Average)", "EMA", p => ({ Period: p.period }), () => [], {}, true],
+  sma: ["SMA (Simple Moving Average)", "SMA", p => ({ Period: p.period }), () => [], {}, true],
+  wma: ["WMA (Weighted Moving Average)", "WMA", p => ({ Period: p.period }), () => [], {}, true],
+  hma: ["HMA (Hull Moving Average)", "HMA", p => ({ Period: p.period }), () => [], {}, true],
+};
+// in Qubit's list, but their fields were not seen yet → a MANUAL step with the option text
+const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)", stochastic: "Stochastic Oscillator", stoch_rsi: "Stochastic RSI", psar: "Parabolic SAR",
+  halftrend: "Half Trend", donchian: "Don Chian Channel", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
+const Q_OP = { above: "isAbove", below: "isBelow", crosses_above: "crossesAbove", crosses_below: "crossesBelow", at_or_above: "equalOrAbove",
+  at_or_below: "equalOrBelow", equal: "equalTo" };
+const Q_LEG = { profit_pct: "Profit %", loss_pct: "Loss %", profit_amount: "Profit Amount", loss_amount: "Loss Amount", profit_pts: "Profit Points",
+  loss_pts: "Loss Points", ltp: "Last Traded Price", entry_price: "Entry Price", exit_price: "Exit Price", entry_time: "Entry Time", exit_time: "Exit Time",
+  since_entry: "Duration After Entry", since_exit: "Duration After Exit", entered: "Already Entered", exited: "Already Exited",
+  exited_profit: "Already Exited In Profit", exited_loss: "Already Exited In Loss", moved_to_cost: "Already Moved To Cost", sl_trails: "Number Of Stop Loss Trails" };
+const Q_BOOL_LEG = ["entered", "exited", "exited_profit", "exited_loss", "moved_to_cost"];
+const Q_EXP = { current_week: "1-weekly", next_week: "2-weekly", current_month: "1-monthly", next_month: "2-monthly" };
+const Q_UNIT = { pct: "Percent-self", rs: "Amount-self", pts: "Points-self" };
+const Q_PREM = { nearest: "PremiumBased-Nearest", above: "PremiumBased-GreaterThan", below: "PremiumBased-LesserThan" };
+const qTf = tf => tf === 60 ? "1 hours" : `${tf || 5} minutes`;
+const QSIGN_V = { "+": "+", "-": "-", "*": "*", "/": "/" };
+
+export function qubitPlan(s, name) {
+  const raw = s.indicators || [], o = s.options || {}, cases = s.cases || [];
+  const taken = new Set(["current"]), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
+  const byId = {};
+  for (const x of raw) byId[x.id] = { ...x, name: uniq(qmName(x.name || x.id)) };
+  const inst = [s.index, ...new Set(raw.map(x => x.script).concat(cases.flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
+  const pair = inst.length > 1, notes = [], manual = [];
+  if (inst.length > 2) notes.push(`This quant reads ${inst.length} instruments (${inst.join(", ")}); the plan sets only the first two — set the rest by hand.`);
+  const itemOf = sc => (!sc || sc === s.index) ? 1 : inst.indexOf(sc) + 1;
+  const inds = [], label = {}, bool = new Set();             // label[id|out] = the text the condition list shows; bool = true / false items
+  const lab = (id, out) => label[`${id}|${out}`];
+  const fieldOf = x => {
+    const it = itemOf(x.script);
+    if (x.source === "opt") return null;
+    if (!pair) return x.source === "fut" ? "Future" : null;  // one instrument: Equity | Future | INDIAVIX (owner's run 2026-12-14)
+    if (x.source === "fut") return `Future Item ${it}`;
+    return it > 1 ? `Equity Item ${it}` : null;              // (Equity Item 1 is the default)
+  };
+  const pvMade = {};
+  const pvSrc = (id, src) => (byId[id] ? byId[id].name : src);   // the PV's Indicator Name list: indicator names only ("Macd", not "Macd Histogram")
+  const operand = (t, ci) => {                              // → the option text (+ whether it is a true / false item)
+    if (!t) return ["?"];
+    if ("num" in t) return [String(t.num)];
+    if ("clock" in t) return ["Time Of Day"];
+    if ("leg" in t) return [`Case ${(ci || 0) + 1} Leg ${legNo(t.leg)} ${Q_LEG[t.field] || t.field}`, Q_BOOL_LEG.includes(t.field)];
+    if (t.ago) {                                            // a value n candles back → a PV (Previous Value) item first
+      const key = `${t.ind}|${t.out}|${t.ago}`;
+      if (!pvMade[key]) {
+        const src = operand({ ind: t.ind, out: t.out })[0], nm = uniq(qmName(`${(byId[t.ind] || {}).name || t.ind} Prev ${t.ago}`));
+        pvMade[key] = `${nm} ${src}`;
+        inds.push(t.ago <= 5 ? { opt: "PV (Previous Value)", search: "PV", name: nm, pv: [pvSrc(t.ind, src), t.ago] }
+          : { name: nm, manual: `Add Indicator "PV (Previous Value)" named ${nm}: Indicator Name ${src}, ${t.ago} candles back (the Period list goes to 5 — if ${t.ago} is not offered, STOP and ask)` });
+      }
+      return [pvMade[key]];
+    }
+    const x = byId[t.ind]; if (!x) return [String(t.ind)];
+    const l = lab(t.ind, t.out) ?? lab(t.ind, "*");
+    return [l ?? `${x.name} ${OUTS[t.out] || t.out}`, bool.has(`${t.ind}|${t.out}`) || bool.has(`${t.ind}|*`)];
+  };
+  let legMap = {};
+  const legNo = n => legMap[n] || n;
+  const row = (t, j, ci) => {
+    const [l, lb] = operand(t.left, ci);
+    const r = { l }; if (j) r.j = j;
+    if (UNARY.includes(t.op) || (lb && t.op === "equal" && t.right && "num" in t.right && [0, 1].includes(t.right.num))) {
+      if (!lb) return { manual: `Row "${l} ${t.op === "is_true" ? "is true" : "is false"}": ${l} is not a true / false item in Qubit — STOP and ask`, j };
+      r.op = "equalTo"; r.r = (t.op === "is_true" || (t.op === "equal" && t.right.num === 1)) ? "True" : "False"; return r;
+    }
+    r.op = Q_OP[t.op];
+    if (!r.op) return { manual: `Row "${l} ${t.op} …": operator not known in Qubit — STOP and ask`, j };
+    if (t.right && "time" in t.right) r.t = `${t.right.time}:00`;
+    else r.r = operand(t.right, ci)[0];
+    return r;
+  };
+  const rows = (c, ci) => (c && c.terms || []).map((t, k) => row(t, k ? c.joins[k - 1] : null, ci));
+  // indicators, in order (a Math of several signs → one Math per sign, the last keeps the name)
+  for (const r0 of raw) {
+    const x = byId[r0.id], p = x.params || {};
+    const field = fieldOf(x), iv = qTf(x.tf);
+    const extra = [];
+    if (x.source === "opt") extra.push("an option's prices (field: the option)");
+    if (x.chart === "heikin_ashi") extra.push("Chart Type Heikin Ashi");
+    if (x.type === "math") {
+      const steps = mathSteps(exprOf(x)), sn = steps.map((_, k) => k === steps.length - 1 ? x.name : uniq(`${x.name} ${k + 1}`));
+      const side = r => r.s != null ? sn[r.s] : operand(r.o)[0];
+      steps.forEach((st, k) => inds.push({ opt: "Math", search: "Math", name: sn[k], math: [side(st.a), QSIGN_V[st.op], side(st.b)] }));
+      label[`${x.id}|*`] = x.name; continue;
+    }
+    if (x.type === "prev") {
+      const src = operand({ ind: x.of, out: x.out })[0];
+      inds.push(x.n <= 5 ? { opt: "PV (Previous Value)", search: "PV", name: x.name, pv: [pvSrc(x.of, src), x.n] }
+        : { name: x.name, manual: `Add Indicator "PV (Previous Value)" named ${x.name}: Indicator Name ${src}, ${x.n} back (the Period list goes to 5 — STOP and ask)` });
+      label[`${x.id}|*`] = `${x.name} ${src}`; continue;
+    }
+    if (x.type === "signal") {
+      const sr = rows(x.cond, 0);
+      inds.push(sr.some(r => r.manual) ? { name: x.name, manual: `Add Indicator "Signal" named ${x.name}, true when: ${condText(x.cond, raw, 0)} — ${sr.filter(r => r.manual).map(r => r.manual).join("; ")}` }
+        : { opt: "Signal", search: "Signal", name: x.name, sig: sr });
+      label[`${x.id}|*`] = x.name; bool.add(`${x.id}|*`); continue;
+    }
+    let q = Q_IND[x.type], opt = q && q[0];
+    if (x.type === "candle" && p.shift) opt = p.shift === 1 ? "Previous Candle" : null;
+    const search = opt === "Previous Candle" ? "Previous" : q && q[1];
+    if (x.type === "yesterday" && (p.days || 1) > 1) opt = null;
+    if (x.type === "atr" && p.smoothing && p.smoothing !== "wilder") opt = null;
+    const lensF = Object.entries(p).map(([a, b]) => `${(KINDS[x.type] || [0, 0, {}])[2][a] || a} ${CHOICE_L[b] && typeof b === "string" ? CHOICE_L[b] : b}`).join(", ");
+    if (!opt || extra.length) {
+      const what = opt || Q_SEEN_NAME[x.type] || (x.type === "candle" ? "Previous Nth Candle" : x.type === "atr" ? "Moving Average For ATR" : x.type === "yesterday" ? "Previous Day Candle" : null);
+      inds.push({ name: x.name, manual: what
+        ? `Add Indicator "${what}" named ${x.name}${lensF ? ` — Lens settings: ${lensF}` : ""}${DAILY.includes(x.type) ? "" : `, Candle Interval ${iv}`}${field ? `, Field ${field}` : ""}${extra.length ? `, ${extra.join(", ")}` : ""}. Then note its field labels and its outputs (as the condition list shows them) for GUIDE UPDATE`
+        : `"${TYPE(x.type)}" (${x.name}) is not in Qubit's indicator list — STOP and ask` });
+      for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;
+      label[`${x.id}|value`] = x.name;
+      continue;
+    }
+    const it = { opt, search, name: x.name, fields: q[2](p), sels: q[3](p).filter(Boolean) };
+    if (q[5]) it.iv = iv;
+    if (field) it.field = field;
+    if (x.type === "candle_at") it.hhmm = [p.start || "09:15", p.end || "09:16"].map(h => h.split(":"));
+    inds.push(it);
+    if (q[4]) for (const [out, l] of Object.entries(q[4])) label[`${x.id}|${out}`] = l ? `${x.name} ${l}` : x.name;
+    else for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;   // (Ichimoku: outputs not seen yet)
+    if (!q[4] || !Object.keys(q[4]).length) label[`${x.id}|*`] = x.name;
+    if (x.type === "cpr") { bool.add(`${x.id}|wide`); bool.add(`${x.id}|narrow`); }
+  }
+  // legs (Qubit numbers EVERY adjustment action row — a close too — after the case's legs; Lens numbers only the opened legs)
+  const legOf = (l, ci) => {
+    const L = { seg: l.segment === "future" ? "future" : "option", exp: Q_EXP[l.expiry], lots: l.lots, side: l.action === "sell" ? "Sell" : "Buy" };
+    const why = [];
+    if (L.seg === "option") {
+      L.cp = l.cp; const st = l.strike || { by: "atm" };
+      if (st.by === "premium") { L.mode = Q_PREM[st.side]; L.prem = st.premium; }
+      else if (st.by === "atm" || st.by === "itm" || st.by === "otm") { L.mode = "EquityBasedStrikeIndex-"; L.strike = String(st.by === "atm" ? 0 : st.by === "itm" ? -st.n : st.n); }
+      else why.push(`strike "same as ${(byId[st.ind] || {}).name || st.ind}" (Indicator Based)`);
+    }
+    if (pair) L.item = String(itemOf(l.script) - 1);
+    if (l.sl) L.sl = [Q_UNIT[l.sl.unit], l.sl.value];
+    if (l.tp) L.tp = [Q_UNIT[l.tp.unit], l.tp.value];
+    if (l.trail) L.trail = [l.trail.x, l.trail.y];
+    if (l.trail && l.trail.book) why.push(`Book Profit on in the trailing dialog: ${l.trail.book.p1} / ${l.trail.book.p2}`);
+    if (l.reentry) why.push(`Re-Entry: ${(RE_OPTS.find(r => r[0] === `${l.reentry.after}:${l.reentry.mode}`) || [0, ""])[1]}, ${l.reentry.times} times`);
+    return [L, why];
+  };
+  const multi = cases.length > 1;
+  if (multi) notes.push(`This quant has ${cases.length} cases; the plan fills Case 1 only — add the others by hand ("+ Add Case").`);
+  const c = cases[0] || { legs: [], entry: null, exit: null, adjustments: [] };
+  // an opened leg is written {Ln} (n = Lens's number): QF reads the number Qubit gives its row and puts it in (the owner's fill: a number can be skipped)
+  legMap = {}; let qn = c.legs.length, ln = c.legs.length;
+  c.legs.forEach((_, k) => { legMap[k + 1] = k + 1; });
+  const adjPlan = (c.adjustments || []).map(a => ({ a, acts: (a.actions || []).map(x => { qn++; let lens = null; if (x.do === "open") { lens = ++ln; legMap[lens] = `{L${lens}}`; } return { x, no: qn, lens }; }) }));
+  const legs = c.legs.map(l => { const [L, why] = legOf(l); if (why.length) manual.push(`Leg: ${why.join("; ")}`); return L; });
+  const adj = adjPlan.map(({ a, acts }) => ({
+    when: rows(a.when, 0),
+    acts: acts.map(({ x, no, lens }) => x.do === "close" ? { close: legNo(x.leg), no } : (() => { const [L, why] = legOf(x.leg); if (why.length) manual.push(`Leg {L${lens}}: ${why.join("; ")}`); return { open: L, no, lens }; })()),
+  }));
+  const feat = [];
+  const allLegs = c.legs.concat((c.adjustments || []).flatMap(a => (a.actions || []).filter(x => x.do === "open").map(x => x.leg)));
+  if (allLegs.some(l => l.trail)) feat.push("Trailing Stop Loss");
+  if (allLegs.some(l => l.reentry)) feat.push("Re-Entry");
+  if (c.targets && (c.targets.sl || c.targets.tp)) manual.push(`Transaction Targets: ${[c.targets.sl && `Stop Loss ${c.targets.sl.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.sl.unit]}`, c.targets.tp && `Take Profit ${c.targets.tp.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.tp.unit]}`].filter(Boolean).join(", ")}`);
+  if (o.daily && (o.daily.sl || o.daily.tp)) manual.push(`Daily Targets: ${[o.daily.sl && `Stop Loss ₹${o.daily.sl}`, o.daily.tp && `Take Profit ₹${o.daily.tp}`].filter(Boolean).join(", ")}`);
+  if (o.positional) manual.push(`Expiry Trade Type: Positional — close ${o.positional.days_before} trading day(s) before expiry`);
+  const [sh, sm] = (o.start || "09:15").split(":"), [eh, em] = (o.end || "15:15").split(":");
+  if (o.fill === "next_open") notes.push("Lens fills at the next minute's open; Qubit at the signal price — results can differ.");
+  if (!o.signal_0915 && (o.start || "09:15") <= "09:15") notes.push("Lens waits for the 09:16 close before the first entry; Qubit can act on the 09:15 candle — results can differ.");
+  if (+o.slippage_pct) notes.push(`Lens counts ${o.slippage_pct}% slippage; Qubit has no such field.`);
+  const to = qubitEnd(s.to);
+  if (to !== s.to) notes.push(`End date ${s.to} → ${to}: Qubit's data ends about a month back (its latest day + one day of buffer).`);
+  const plan = { from: s.from, to, name, inst, feat, inds, legs, entry: rows(c.entry, 0), adj, exit: rows(c.exit, 0), manual,
+    exp: { sh: pad2(sh), sm: pad2(sm), eh: pad2(eh), em: pad2(em), max: o.max_trades_per_day ?? 1 } };
+  return { plan, notes, pair, cut: to !== s.to ? s.to : null };
+}
+const pad2 = v => String(+v).padStart(2, "0");
+// Qubit's data ends about a month before today (owner 2026-12-14: "always 1 month back … add 1 more for the buffer"). Seen on 14 Dec 2026:
+// Qubit's latest allowed day = 12 Nov (today − 1 month − 2 days); + 1 day of buffer → the end is cut to today − 1 month − 3 days, off a weekend.
+// The fill step still picks the latest day Qubit allows when that day is greyed out.
+export function qubitEnd(to, today = new Date()) {
+  const y = today.getFullYear(), m = today.getMonth() - 1, last = new Date(y, m + 1, 0).getDate();
+  const c = new Date(y, m, Math.min(today.getDate(), last) - 3);
+  while (c.getDay() === 0 || c.getDay() === 6) c.setDate(c.getDate() - 1);
+  const cap = `${c.getFullYear()}-${pad2(c.getMonth() + 1)}-${pad2(c.getDate())}`;
+  return to && to < cap ? to : cap;
 }
 
 function opnd(t, inds, ci) {
@@ -148,18 +358,29 @@ function Val({ v, k, copied, setCopied }) {
     onClick={() => { copyText(v); setCopied(k); }}>{copied === k ? "✓" : <CopyIco/>}</button></span>;
 }
 
-export function QuantmanGuide({ strategy, name, onClose }) {
+// owner 2026-12-13 ("I click and get the quant information + the prompt that can take over the screen and create the quant in Qubit"): Copy for
+// Claude = the rules + the learned screen guide (quantman-guide.js) + these steps (owner 2026-12-14: one button only — the "Teach Claude" button was removed)
+export function QuantmanGuide({ strategy, name, lens, onClose }) {
   const blocks = useMemo(() => quantmanSteps(strategy), [strategy]);
   const [done, setDone] = useState({}), [copied, setCopied] = useState(null);
   const text = b => `${b.title}\n${b.lines.map(([l, v]) => `${l}: ${Array.isArray(v) ? v.join(" ") : v}`).join("\n")}`;
+  const qmn = qmName(name);
+  const forClaude = () => buildPrompt(qmn, qubitPlan(strategy, qmn), lens);
   const n = blocks.length, ticked = Object.values(done).filter(Boolean).length;
   return (
     <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
       <div className="modal wide qm" role="dialog" aria-label="Build in Quantman" id="qm">
         <div className="modal-h"><h3>Build in Quantman · {name}</h3><span className="muted small">{ticked} of {n} steps done</span>
+          <button type="button" className="primary sm" id="qm-claude" title="The steps with the rules and Quantman's screen guide — paste into Claude for Chrome or Claude desktop with Quantman open"
+            onClick={() => { copyText(forClaude()); setCopied("claude"); }}>{copied === "claude" ? "Copied ✓" : "Copy for Claude"}</button>
           <button type="button" className="sm" id="qm-copy-all" onClick={() => { copyText(blocks.map(text).join("\n\n")); setCopied("all"); }}>{copied === "all" ? "Copied" : "Copy all"}</button>
           <button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
         <div className="modal-b">
+          <div className={`qm-ai ${QM_GUIDE.learned ? "" : "new"}`} id="qm-ai">
+            <span><b>Let Claude enter it:</b> open Qubit's new run page, press <b>Copy for Claude</b> and paste into Claude for Chrome or Claude desktop.
+              It only fills the form — never deploys or trades, and presses Submit (5 credits) only if you change the prompt's last line to
+              "SUBMIT: yes" — and stops to ask when something does not match.{" "}
+              <span id="qm-guide-on">Screen guide v{QM_GUIDE.version}, {QM_GUIDE.learned}.</span></span></div>
           <p className="muted small">Add them in this order — each item above the ones that read it. Every name is written the way Quantman keeps it (letters, digits,
             spaces), so the Math steps and conditions find it. A Math item is split into one step per sign; the last step keeps the item's name. Use the copy icon
             beside each value; tick a step when it is in Quantman.</p>

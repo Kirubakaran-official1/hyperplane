@@ -5,6 +5,7 @@ them all from one copy in memory. Each worker opens its own database connection.
 Today's lot sizes come from Fyers' public symbol lists (NSE_FO / BSE_FO, no sign-in) once a day (owner 2026-11-21: "today's lot size
 always"); until the first refresh the known sizes of 20 Nov 2026 are used.
 """
+import copy
 import functools
 import json
 import math
@@ -378,6 +379,8 @@ def optimise_job(c, r, t0):
     from .sim import Paused
     from .strategy import normalize
     job, run_id = r["strategy"], r["id"]
+    if job.get("method") == "agent":                              # the LENS Agent: templates → mutation / optimization steps (engine/agent.py)
+        return agent_job(c, r, t0)
     try:                                                          # the genetic mutation tries the template agent's best-known genes first
         from . import kb, tplmake
         kd, st = tplmake.kind_style(job["base"])
@@ -387,10 +390,12 @@ def optimise_job(c, r, t0):
     s = normalize(job["base"])
     lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
     gm = job.get("method") == "genmut"                             # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
-    smart = job.get("method") == "smartauto" or gm                 # the genetic optimization (engine/auto.py, round 55) — the same plumbing
+    cf = job.get("method") == "corrfind"                           # the non-correlated finder: mutation + optimization in stages (engine/corrfind.py, 2026-12-13)
+    smart = job.get("method") == "smartauto" or gm or cf           # the genetic optimization (engine/auto.py, round 55) — the same plumbing
     if smart:
-        from . import auto, genmut
-    warm = (genmut.warm_need(job["base"]) if gm else auto.warm_need(job["base"])) if smart else optimise.max_warm(job["base"], job["knobs"])
+        from . import auto, corrfind, genmut
+    warm = ((max(genmut.warm_need(job["base"]), auto.warm_need(job["base"])) if cf else genmut.warm_need(job["base"]) if gm else auto.warm_need(job["base"]))
+            if smart else optimise.max_warm(job["base"], job["knobs"]))
     mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=warm, history=HISTORY)
     mk.lots = lot_sizes(c)
     last, began, prefix = [0.0], time.monotonic(), [""]
@@ -468,11 +473,11 @@ def optimise_job(c, r, t0):
     c.execute("UPDATE bt_runs SET message = 'Loading the option data once — then every setting reads it from memory' WHERE id = %s", (run_id,))
     if smart:
         try:
-            res = (genmut if gm else auto).run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
+            res = (corrfind if cf else genmut if gm else auto).run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
         except Paused as e:                                       # paused: its journal is in the work folder
             if gm and os.path.exists(genmut.journal_path(run_id)):
                 save(GM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
-            elif not gm and os.path.exists(auto.journal_path(run_id)):
+            elif not gm and not cf and os.path.exists(auto.journal_path(run_id)):
                 save(SM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
             raise
         resume = None
@@ -485,10 +490,116 @@ def optimise_job(c, r, t0):
     secs = round(ms / 1000)
     took = f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
     c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
-              (json.dumps(res), f"{inr(sm.get('tested_all') or sm['tested'])} settings tested in {took}" + (" by the genetic mutation" if gm else " by the genetic optimization" if smart else "")
+              (json.dumps(res), f"{inr(sm.get('tested_all') or sm['tested'])} settings tested in {took}" + (" by the non-correlated finder" if cf else " by the genetic mutation" if gm else " by the genetic optimization" if smart else "")
                + (f" (carried on from {inr(carried)})" if carried else ""), ms, run_id))
     c.execute("DELETE FROM opt_checkpoints WHERE run_id = %s", (run_id,))
-    kb_opt(c, job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
+    if not cf:
+        kb_opt(c, job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
+
+
+def agent_job(c, r, t0):
+    """the LENS Agent (owner 2026-12-13: "the deep genetic research mode … I only give the script, from / to, number of trades, intraday / HF /
+    swing, what matters … stepping, not a single process"): the template maker builds the starting quants on the chosen period, engine/agent.py
+    walks the genetic mutation and the genetic optimization in steps, and the best quant found is saved (folder "LENS Agent") and backtested."""
+    from .. import blocks
+    from . import agent, auto, genmut, kb, tpl as TP, tplmake
+    from .market import HISTORY, Market
+    from .strategy import Invalid, normalize
+    job, run_id, uid = r["strategy"], r["id"], r["user_id"]
+    idx, kind, style = job["index"], job["kind"], job["style"]
+    grp = _grp(idx)
+
+    def msg(m):
+        st = c.execute("UPDATE bt_runs SET message = %s WHERE id = %s RETURNING status", (m[:200], run_id)).fetchone()
+        return (st or {}).get("status") != "cancelled"
+    days = [d for d in blocks.trading_days(idx) if job["from"] <= str(d) <= job["to"]]
+    if len(days) < 120:
+        raise Invalid("Choose a longer period — the LENS Agent needs at least about 6 months of stored data")
+    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
+    d0, d1 = date.fromisoformat(str(days[0])), date.fromisoformat(str(days[-1]))
+    months = max(4.0, (d1 - d0).days / 30.44)
+    unseen = min(float(TP.STYLES[style]["unseen"]), max(1.0, months * 0.25))
+    K = kb.KB(c, kind, style, grp)
+    kb.CURRENT = K
+    msg("Step 0 · building the starting quants from the templates")
+    made = tplmake.make(idx, kind, style, days_avail=[str(d) for d in days], lot=lot, grp=grp, source="agent", kb=K, d_to=str(d1),
+                        threads=_tpl_threads(), log=lambda m: msg(f"Step 0 · templates · {m}"), months=months, unseen=unseen)
+    if not msg(f"Step 0 · {len(made['templates'])} starting quants made"):
+        from .sim import Cancelled
+        raise Cancelled()
+    starts, tpls = [], list(made["templates"])
+    n_t = int(job.get("max_trades") or 0)
+    if n_t:                                                       # "around N trades": the templates inside the band first, then the nearest
+        def _tr(o):
+            a = o["backtest"].get("all") or {}
+            return a.get("trades") if a.get("trades") is not None else sum((o["backtest"].get(x) or {}).get("trades", 0) for x in ("ranked", "val", "unseen"))
+        tpls.sort(key=lambda o: (not agent.in_band(_tr(o), n_t), abs(_tr(o) - n_t) / n_t))   # (stable: the score order inside each)
+    for k, o in enumerate(tpls[:agent.MAX_STARTS]):
+        q = o["strategy"]
+        q["from"], q["to"] = job["from"], job["to"]
+        q.setdefault("options", {})["slippage_pct"] = agent.slip_of(kind)   # judged after slippage (owner 2026-12-13)
+        starts.append({"strategy": q, "name": f"Template #{k + 1}", "unseen": o["backtest"]["unseen"], "all": o["backtest"].get("all")})
+    if not starts:
+        raise Invalid("No starting template could be built for this script, kind and style in this period")
+    give_back()
+    warm = max(max(genmut.warm_need(x["strategy"]), auto.warm_need(x["strategy"])) for x in starts)
+    s0 = normalize(copy.deepcopy(starts[0]["strategy"]))
+    mk = Market(s0["index"], date.fromisoformat(job["from"]), date.fromisoformat(job["to"]), warm=warm, history=HISTORY)
+    mk.lots = lot_sizes(c)
+    last, prefix = [0.0], [""]
+    job["_run_id"] = run_id
+
+    def say(text, done=0, planned=0):
+        t = text.rstrip(" ·")
+        prefix[0] = t + " · "
+        if planned:
+            planned = max(planned, done)
+            st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                           (round(min(0.99, done / planned), 4), f"{t} · {done:,} of {planned:,} settings tested", run_id)).fetchone()
+        else:
+            st = c.execute("UPDATE bt_runs SET message = %s WHERE id = %s RETURNING status", (t, run_id)).fetchone()
+        return (st or {}).get("status", "cancelled") != "cancelled"
+
+    def progress(done, planned):
+        if not planned or time.monotonic() - last[0] < 2:
+            return True
+        last[0] = time.monotonic()
+        planned = max(planned, done)
+        st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                       (round(min(0.99, done / planned), 4), f"{prefix[0]}{done:,} of {planned:,} settings tested", run_id)).fetchone()
+        return (st or {}).get("status", "cancelled") != "cancelled"
+    cores = speed(c)[1]
+    keep = int(machine()["safe"]["keep_gb"] * 1e9)
+    msg("Loading the option data once — then every step reads it from memory")
+    res = agent.run(job, mk, lot, starts, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
+    ag = res["agent"]
+    ag["templates"] = [{"name": x["name"], "unseen": x["unseen"], "all": x["all"]} for x in starts]
+    ag["profile"] = {k: made["profile"].get(k) for k in ("split", "expiry", "premium", "seconds")}
+    ag["slippage_pct"] = agent.slip_of(kind)
+    res["summary"]["cores"] = cores
+    # the best quant found → the person's quants (folder "LENS Agent"), backtested
+    qid = None
+    if c.execute("SELECT count(*) AS n FROM lens_quants WHERE user_id = %s", (uid,)).fetchone()["n"] < 500:
+        fid = c.execute("INSERT INTO lens_folders (user_id, name) VALUES (%s, 'LENS Agent') ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name "
+                        "RETURNING id", (uid,)).fetchone()["id"]
+        name = f"LENS Agent · {idx} {agent.KIND.get(kind, kind)} {agent.STYLE.get(style, style)}"[:80]
+        qs = ag["strategy"]
+        normalize(copy.deepcopy(qs))
+        qid = c.execute("INSERT INTO lens_quants (user_id, folder_id, name, strategy) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (uid, fid, name, json.dumps(qs))).fetchone()["id"]
+        brid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('backtest', %s, %s, %s, %s) RETURNING id",
+                         (name, json.dumps(qs), uid, qid)).fetchone()["id"]
+        c.execute("UPDATE lens_quants SET last_run_id = %s WHERE id = %s", (brid, qid))
+        ag["quant_id"], ag["quant_name"] = qid, name
+    ms = int((time.monotonic() - t0) * 1000)
+    secs = round(ms / 1000)
+    took = f"{secs // 3600} h {secs % 3600 // 60} min" if secs >= 3600 else f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
+    # (the report page reads the last kept step's quant as the job's "base", like any genetic search)
+    c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, quant_id = COALESCE(%s, quant_id), message = %s, ended_at = now(), ms = %s, "
+              "strategy = strategy || %s::jsonb WHERE id = %s AND status = 'running'",
+              (json.dumps(res), qid, f"{inr(ag['used'])} settings tested in {took} by the LENS Agent · {len(ag['stages'])} steps", ms,
+               json.dumps({"base": res["auto"]["base"]}), run_id))
+    give_back()
 
 
 def inr(n):

@@ -316,9 +316,11 @@ export function TopCurves({ days, curves, sel, onSel, mark, names }) {
 // the quant as it is now against an optimized setting, both over the whole period on one axis (owner 2026-11-27: "the comparison of the
 // real quant with the optimized output"): the quant now in grey, the optimized setting in --c1, a name at each line's end (colour never
 // alone), one crosshair reading both and the difference, the unseen days marked. Points are [run-day index, cumulative profit] on traded days.
-export function VsChart({ days, now, opt, mark, optName = "Optimized setting" }) {
+// Owner 2026-12-13 ("bring the dotted and blue line label at the right top … just 2 legends … keep the legend simple"): a two-item legend at
+// the chart's top right — the dotted grey sample = nowName ("Old quant"), the solid blue sample = optName ("Researched"); no other names.
+export function VsChart({ days, now, opt, mark, optName = "Researched", nowName = "Old quant" }) {
   const [ref, W] = useWidth(), [hov, setHov] = useState(null);
-  const H = 300, T = 14, B = 28, D = days.length, RL = 118;           // room on the right for the line names
+  const H = 300, T = 14, B = 28, D = days.length, RL = 0;             // the names are in the legend above
   if (!D || (!now.length && !opt.length)) return <div ref={ref} className="empty">No trades to draw.</div>;
   const vals = [...now, ...opt].map(p => p[1]), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
   const ticks = niceTicks(lo, hi), y0 = Math.min(lo, ticks[0]), y1 = Math.max(hi, ticks[ticks.length - 1]);
@@ -326,29 +328,31 @@ export function VsChart({ days, now, opt, mark, optName = "Optimized setting" })
   const path = c => `M${x(0).toFixed(1)},${y(0).toFixed(1)}` + c.map(p => `L${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
   const at = (c, i) => { let v = 0; for (const p of c) { if (p[0] > i) break; v = p[1]; } return v; };   // the curve's value on day i
   const mi = mark ? days.findIndex(d => d >= mark) : -1, mx = mi > 0 ? x(mi) : null;
-  const endY = c => y(c.length ? c[c.length - 1][1] : 0);
-  let ya = endY(now), yb = endY(opt);                                  // the two end names never overlap
-  if (Math.abs(ya - yb) < 30) { const m = (ya + yb) / 2, s = ya <= yb ? -1 : 1; ya = m + s * 15; yb = m - s * 15; }
   const move = e => { const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left;
     setHov(px < L || px > Wp - R + 4 ? null : Math.max(0, Math.min(D - 1, Math.round((px - L) / ((Wp - L - R) || 1) * (D - 1))))); };
   const hv = hov != null ? [at(now, hov), at(opt, hov)] : null;
   return (
+    <div className="vs-wrap">
+    <div className="vs-legend" id="vs-legend">
+      <span data-leg="now"><svg width="26" height="10" aria-hidden="true"><line x1="1" x2="25" y1="5" y2="5" stroke="var(--t2)" strokeWidth="2" strokeDasharray="6 4"/></svg>
+{nowName}</span>
+      <span data-leg="opt"><svg width="26" height="10" aria-hidden="true"><line x1="1" x2="25" y1="5" y2="5" stroke="var(--c1)" strokeWidth="2.6"/></svg>
+{optName}</span>
+    </div>
     <div ref={ref} className="chart" style={{ position: "relative" }} id="vs-chart">
-      <svg width={W} height={H} role="img" aria-label={`Cumulative profit: your quant now against ${optName}`} onMouseMove={move} onMouseLeave={() => setHov(null)} style={{ display: "block" }}>
+      <svg width={W} height={H} role="img" aria-label={`Cumulative profit: ${nowName} (dotted) against ${optName} (blue)`} onMouseMove={move} onMouseLeave={() => setHov(null)} style={{ display: "block" }}>
         <YGrid ticks={ticks} y={y} W={Wp}/>
         <MonthAxis series={days.map(d => [d])} x={x} W={Wp} H={H}/>
         {mx != null && <g><line x1={mx} x2={mx} y1={T} y2={H - B} stroke="var(--t2)" strokeDasharray="5 4"/>
           <text x={mx + 6} y={T + 10} fontSize="11" fontWeight="600" fill="var(--t2)">unseen days →</text></g>}
         <path d={path(now)} fill="none" stroke="var(--t2)" strokeWidth="2" strokeLinejoin="round" strokeDasharray="6 4" data-line="now"/>
         <path d={path(opt)} fill="none" stroke="var(--c1)" strokeWidth="2.4" strokeLinejoin="round" data-line="opt"/>
-        <text x={Wp - R + 8} y={ya + 4} fontSize="11.5" fontWeight="600" fill="var(--t2)">Your quant now</text>
-        <text x={Wp - R + 8} y={yb + 4} fontSize="11.5" fontWeight="700" fill="var(--t1)">{optName.length > 16 ? "Optimized" : optName}</text>
         {hv && <g><line x1={x(hov)} x2={x(hov)} y1={T} y2={H - B} stroke="var(--t3)" strokeDasharray="2 3"/>
           <circle cx={x(hov)} cy={y(hv[0])} r="4" fill="var(--t2)" stroke="var(--s1)" strokeWidth="2"/>
           <circle cx={x(hov)} cy={y(hv[1])} r="4.5" fill="var(--c1)" stroke="var(--s1)" strokeWidth="2"/></g>}
       </svg>
-      {hv && <Tip x={x(hov)} W={W}><b>{fmtDay(days[hov])}</b><span>Your quant now <b>{inr(Math.round(hv[0]))}</b></span>
+      {hv && <Tip x={x(hov)} W={W}><b>{fmtDay(days[hov])}</b><span>{nowName} <b>{inr(Math.round(hv[0]))}</b></span>
         <span>{optName} <b>{inr(Math.round(hv[1]))}</b></span>
-        <span className={hv[1] - hv[0] >= 0 ? "up" : "down"}>{hv[1] - hv[0] >= 0 ? "ahead by " : "behind by "}{inr(Math.abs(Math.round(hv[1] - hv[0])))}</span></Tip>}
-    </div>);
+        <span className={hv[1] - hv[0] >= 0 ? "up" : "down"}>{optName} {hv[1] - hv[0] >= 0 ? "ahead by " : "behind by "}{inr(Math.abs(Math.round(hv[1] - hv[0])))}</span></Tip>}
+    </div></div>);
 }

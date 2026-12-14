@@ -108,11 +108,48 @@ pub struct Fit {
     n0: i64,
     min_trades: f64,
     thr: f64,
+    // the non-correlated finder (2026-12-13): the reference quants' daily P&L (nref × rlen, every run day) and the target correlation
+    corr_on: bool,
+    corr_t: f64,
+    refs: Vec<f64>,
+    nref: usize,
+    rlen: usize,
+}
+
+impl Fit {
+    /// the numbers after a row: its two cycle counts (+ its correlation when the finder runs)
+    pub(crate) fn extra(&self) -> usize {
+        2 + if self.corr_on { 1 } else { 0 }
+    }
+}
+
+/// genmut.corr_exact: Pearson with exactly rounded sums (math.fsum); 0 when either series is flat
+fn corr_exact(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let ma = crate::stats::fsum(a.iter().copied()) / n as f64;
+    let mb = crate::stats::fsum(b.iter().copied()) / n as f64;
+    let saa = crate::stats::fsum(a.iter().map(|&x| (x - ma) * (x - ma)));
+    let sbb = crate::stats::fsum(b.iter().map(|&y| (y - mb) * (y - mb)));
+    let sab = crate::stats::fsum(a.iter().zip(b).map(|(&x, &y)| (x - ma) * (y - mb)));
+    if !(saa > 0.0 && sbb > 0.0) {
+        return 0.0;
+    }
+    let r = sab / saa.sqrt() / sbb.sqrt();
+    if r > 1.0 {
+        1.0
+    } else if r < -1.0 {
+        -1.0
+    } else {
+        r
+    }
 }
 
 pub struct Gm {
     pub(crate) sw: *const Sweep,
-    fit: Fit,
+    pub(crate) fit: Fit,
     pub(crate) nk: usize,
     pub(crate) nslot: usize,
     pub(crate) omemo: OutMemo,
@@ -194,7 +231,7 @@ pub(crate) unsafe fn val_begin(gm: &Gm, wk: &mut Worker, g: &Genome) -> Result<(
     let mut tb = vec![0.0f64; l.w];
     crate::stats::row_need(&wk.di, &wk.pnl, &spec, &[], &mut tb);
     let mut ct = Vec::new();
-    ext(&l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut ct);
+    ext(&l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut ct, &gm.fit);
     let mut fit = gm.fit.clone();
     fit.min_trades = (gm.fit.min_trades * (1.0 - VAL_SHARE)).floor();
     let (cvp, cvdd) = (ct[NF + F_PROFIT], ct[NF + F_MAXDD]);
@@ -296,7 +333,7 @@ fn lay_of(sp: &[i64]) -> Lay {
 }
 
 /// the row + the ranked / whole drawdown cycles (auto.Smart._ext)
-fn ext(l: &Lay, di: &[i32], pnl: &[f64], thr: f64, row: &[f64], out: &mut Vec<f64>) {
+fn ext(l: &Lay, di: &[i32], pnl: &[f64], thr: f64, row: &[f64], out: &mut Vec<f64>, fit: &Fit) {
     let mut daily = vec![0.0f64; l.d];
     for (&d, &p) in di.iter().zip(pnl) {
         daily[d as usize] += p;
@@ -318,6 +355,16 @@ fn ext(l: &Lay, di: &[i32], pnl: &[f64], thr: f64, row: &[f64], out: &mut Vec<f6
     out.extend_from_slice(&row[..l.w]);
     out.push(c_is);
     out.push(c_all);
+    if fit.corr_on {
+        // genmut.GenMut._ext: the highest correlation with a reference quant on the ranked days
+        let mut best: Option<f64> = None;
+        for k in 0..fit.nref {
+            let rf = &fit.refs[k * fit.rlen..k * fit.rlen + l.split];
+            let v = corr_exact(&daily[..l.split], rf);
+            best = Some(match best { None => v, Some(b) => py_max(b, v) });
+        }
+        out.push(best.unwrap_or(0.0));
+    }
 }
 
 #[inline]
@@ -450,7 +497,7 @@ impl Fit {
                 short += py_min(1.0, (c[F_KELLY] - r[F_KELLY]) / py_max(c[F_KELLY].abs(), 1e-6));
             }
             if short > 0.0 {
-                f -= 0.15 + 1.5 * short;
+                f -= (0.15 + 1.5 * short) * (if self.corr_on { 0.5 } else { 1.0 });
             }
         }
         if l.s > 0 {
@@ -463,6 +510,14 @@ impl Fit {
         }
         f -= 0.004 * (n_terms - self.n0).max(0) as f64;
         f -= 0.002 * nodes as f64; // round 67 step 4: each operation of a formula the search built costs a little (simpler wins)
+        if self.corr_on {
+            // the non-correlated finder: lower is better; above the target it costs heavily
+            let cr = r[l.w + 2];
+            f -= 0.1 * py_max(0.0, cr);
+            if cr > self.corr_t {
+                f -= (cr - self.corr_t) / py_max(1e-9, 1.0 - self.corr_t);
+            }
+        }
         f
     }
 }
@@ -490,13 +545,13 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
         out.clear();
         out.extend_from_slice(&wk.orow);
     } else {
-        ext(&l, &wk.di, &wk.pnl, gm.fit.thr, &wk.row, out);
+        ext(&l, &wk.di, &wk.pnl, gm.fit.thr, &wk.row, out, &gm.fit);
         if let Some(v) = vv {
             // the training row (+ its cycles) after the plain one, so the memo holds both
             let mut tb = vec![0.0f64; v.l.w];
             crate::stats::row_need(&wk.di, &wk.pnl, &v.spec, &[], &mut tb);
             let mut t2 = Vec::new();
-            ext(&v.l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut t2);
+            ext(&v.l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut t2, &gm.fit);
             out.extend_from_slice(&t2);
         }
         gm.omemo.put(wk.okey, out);
@@ -513,7 +568,7 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
     if let Some(v) = vv {
         // the search chooses on the training part; out = the plain row + its cycles, then the hall's score (training fitness − the
         // validation stretch's shortfall)
-        let wd = l.w + 2;
+        let wd = l.w + gm.fit.extra();
         let tr = out[wd..].to_vec();
         // (too few trades on the ranked days for the plain fitness → not kept, as without the stretch)
         let ft = if out[F_TRADES] < gm.fit.min_trades { f64::NAN } else { v.fit.fit(&v.l, &tr, g.n_terms(), nodes) };
@@ -544,8 +599,9 @@ pub unsafe extern "C" fn lc_gm_setup(sw: *mut Sweep, genes: *const u64, ng: usiz
 /// the fitness settings: goals [(field, sign) × ng]; flags 1 Kelly is a goal · 2 the fade aim; cur = the quant now's row + 2 cycles
 #[no_mangle]
 pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usize, flags: i32, cur: *const f64, ncur: usize, n0: i64,
-                                   min_trades: f64, thr: f64, nslot: usize) -> *mut Gm {
+                                   min_trades: f64, thr: f64, nslot: usize, refs: *const f64, nref: usize, rlen: usize, corr_t: f64) -> *mut Gm {
     let g = slice::from_raw_parts(goals, ng * 2);
+    let corr_on = flags & 8 != 0 && nref > 0;
     Box::into_raw(Box::new(Gm {
         sw,
         fit: Fit {
@@ -557,6 +613,11 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             n0,
             min_trades,
             thr,
+            corr_on,
+            corr_t,
+            refs: if corr_on { slice::from_raw_parts(refs, nref * rlen).to_vec() } else { Vec::new() },
+            nref: if corr_on { nref } else { 0 },
+            rlen,
         },
         nk: (*sw).vals.len(),
         nslot,
@@ -630,7 +691,7 @@ pub unsafe extern "C" fn lc_gm_eval(h: *const Gm, flat: *const i64, offs: *const
     let o = slice::from_raw_parts(offs, n + 1);
     let total = o[n] as usize;
     let fv = slice::from_raw_parts(flat, total);
-    let wd = sw.width + 2;
+    let wd = sw.width + gm.fit.extra();
     let (ra, fa, sa) = (rows as usize, fit as usize, state as usize);
     let mut fids: Vec<u32> = Vec::new();
     for k in 0..n {

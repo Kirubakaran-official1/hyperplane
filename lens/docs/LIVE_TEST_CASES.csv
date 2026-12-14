@@ -1,0 +1,1021 @@
+Case,Area,Broker,Segment,Side,Scenario,Expected,Rule it proves
+LT01-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT01-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Entry fills at once,the whole quantity filled at the market price,Limit orders only
+LT02-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT02-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,"Entry not filled at first, filled on the retry","first limit cancelled, second placed at the new price and filled","Never chase blindly: cancel, then a fresh limit"
+LT03-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT03-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Price runs away on every try,"nothing held, no stop placed, the reason said",Never hold what was not filled
+LT04-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT04-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,"Half filled, the rest on the retry",the whole quantity filled across two orders,Partial fills counted exactly
+LT05-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT05-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,"Half filled, the rest never fills","only the filled half held, the stop placed for exactly that half",The stop always covers what is held — no more
+LT06-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT06-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Entry refused by the broker: no margin,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT07-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Entry refused by the broker: outside the price band,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT08-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Entry refused by the broker: unknown symbol,"nothing held, refused once (not sent again), the broker's words kept",A refused order is never repeated blindly
+LT09-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT09-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Rate limited once while placing,waits and places exactly one order,≤ 10 orders a second (SEBI / broker)
+LT10-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT10-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Rate limited three times in a row,"still exactly one order, filled",≤ 10 orders a second (SEBI / broker)
+LT11-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT11-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Session expired while placing,"signs in again once, then exactly one order",Daily 2-factor sign-in (SEBI)
+LT12-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT12-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,No answer before the order reached the broker,"the failure is raised, nothing at the exchange, nothing sent again","A lost order is looked up, never re-sent blindly"
+LT13-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT13-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,"The order reached the broker, its answer was lost","found again by its tag — one order, not two","A lost order is looked up, never re-sent blindly"
+LT14-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT14-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,Quantity above the freeze limit,"sliced into whole-lot orders each ≤ the freeze quantity, all filled",Exchange freeze quantity
+LT15-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT15-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,No live price for the contract,"no order sent, the reason said",Never trade without a price
+LT16-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT16-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,A price off the contract's tick,the limit is on the tick and on the right side of the market,Prices on the tick
+LT17-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT17-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Stop loss and target placed after the fill,SL-LIMIT + LIMIT at the broker for the whole quantity within 1.5 s,A stop always rests after a fill
+LT18-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT18-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Stop loss only,only the SL-LIMIT rests,A stop always rests after a fill
+LT19-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT19-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Target only (no stop in the quant),only the target LIMIT rests,Settings obeyed exactly
+LT20-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT20-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,The broker refuses the stop order,"an alert says so (Lens watches the stop itself), the target still placed",Never silent about a missing stop
+LT21-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT21-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Trailing stop moves three times,"the stop order modified each time, ending at the last level",Trailing stop at the broker
+LT22-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT22-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Trailing stop never moves back,a worse level is ignored,Trailing stop at the broker
+LT23-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT23-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,The stop is hit,"the stop fills, the target is cancelled, nothing left",One-cancels-other
+LT24-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT24-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,The target is hit,"the target fills, the stop is cancelled, nothing left",One-cancels-other
+LT25-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT25-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,The price jumps over the stop (a gap),the stop is touched but not filled; Lens chases the leg out itself,A position is never left open
+LT26-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT26-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Moving a stop that the broker no longer has,the refusal is said in an alert,Never silent about a missing stop
+LT27-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT27-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,Exit by the quant's rule,"stop / target cancelled first, then the exit fills, nothing left",A position is never left open
+LT28-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT28-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,No buyer / seller for a while (illiquid),"keeps trying, alerts after the retries, out when the market trades",A position is never left open
+LT29-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT29-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,The broker refuses the exit once,"an alert, then the next exit fills",A position is never left open
+LT30-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT30-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,Rate limited on the exit,"waits, then out",≤ 10 orders a second (SEBI / broker)
+LT31-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT31-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,Session expired during the exit,"signs in again, then out",Daily 2-factor sign-in (SEBI)
+LT32-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT32-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,No answer to a cancel during the exit,"the cancel is tried again (safe), then out",A position is never left open
+LT33-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT33-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,The owner closed the whole position by hand at the broker,"no exit order sent (nothing to sell), said in the log",Never sell what is not held — no accidental short
+LT34-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT34-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,The owner closed part of the position by hand,the exit sells only what is still held,Never sell what is not held — no accidental short
+LT35-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT35-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,The stop filled just as the exit started,the stop's fill counted — no second sale,No accidental short
+LT36-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT36-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,Two exit signals at the same moment,only one exit works; the other does nothing,No accidental short
+LT37-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT37-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,Exit of a quantity above the freeze limit,"sliced like the entry, all out",Exchange freeze quantity
+LT38-SH-NIX-B,Reconcile,Shoonya,NFO index option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-NIX-S,Reconcile,Shoonya,NFO index option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-STK-B,Reconcile,Shoonya,NFO stock option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-STK-S,Reconcile,Shoonya,NFO stock option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-FUT-B,Reconcile,Shoonya,NFO index future,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-FUT-S,Reconcile,Shoonya,NFO index future,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-BFO-B,Reconcile,Shoonya,BFO index option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-BFO-S,Reconcile,Shoonya,BFO index option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-MCX-B,Reconcile,Shoonya,MCX option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-SH-MCX-S,Reconcile,Shoonya,MCX option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-NIX-B,Reconcile,Flattrade,NFO index option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-NIX-S,Reconcile,Flattrade,NFO index option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-STK-B,Reconcile,Flattrade,NFO stock option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-STK-S,Reconcile,Flattrade,NFO stock option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-FUT-B,Reconcile,Flattrade,NFO index future,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-FUT-S,Reconcile,Flattrade,NFO index future,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-BFO-B,Reconcile,Flattrade,BFO index option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-BFO-S,Reconcile,Flattrade,BFO index option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-MCX-B,Reconcile,Flattrade,MCX option,buy leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT38-FT-MCX-S,Reconcile,Flattrade,MCX option,sell leg,Closed by hand: seen on two checks in a row,"Lens counts the leg closed, cancels its stop / target, sends nothing",No resting stop left to open a short
+LT39-SH-NIX-B,Reconcile,Shoonya,NFO index option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-NIX-S,Reconcile,Shoonya,NFO index option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-STK-B,Reconcile,Shoonya,NFO stock option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-STK-S,Reconcile,Shoonya,NFO stock option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-FUT-B,Reconcile,Shoonya,NFO index future,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-FUT-S,Reconcile,Shoonya,NFO index future,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-BFO-B,Reconcile,Shoonya,BFO index option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-BFO-S,Reconcile,Shoonya,BFO index option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-MCX-B,Reconcile,Shoonya,MCX option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-SH-MCX-S,Reconcile,Shoonya,MCX option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-NIX-B,Reconcile,Flattrade,NFO index option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-NIX-S,Reconcile,Flattrade,NFO index option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-STK-B,Reconcile,Flattrade,NFO stock option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-STK-S,Reconcile,Flattrade,NFO stock option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-FUT-B,Reconcile,Flattrade,NFO index future,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-FUT-S,Reconcile,Flattrade,NFO index future,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-BFO-B,Reconcile,Flattrade,BFO index option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-BFO-S,Reconcile,Flattrade,BFO index option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-MCX-B,Reconcile,Flattrade,MCX option,buy leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT39-FT-MCX-S,Reconcile,Flattrade,MCX option,sell leg,The position book lags a fill for a moment,a single empty reading changes nothing,Never act on one stale reading
+LT40-SH-NIX-B,Reconcile,Shoonya,NFO index option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-NIX-S,Reconcile,Shoonya,NFO index option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-STK-B,Reconcile,Shoonya,NFO stock option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-STK-S,Reconcile,Shoonya,NFO stock option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-FUT-B,Reconcile,Shoonya,NFO index future,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-FUT-S,Reconcile,Shoonya,NFO index future,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-BFO-B,Reconcile,Shoonya,BFO index option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-BFO-S,Reconcile,Shoonya,BFO index option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-MCX-B,Reconcile,Shoonya,MCX option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-SH-MCX-S,Reconcile,Shoonya,MCX option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-NIX-B,Reconcile,Flattrade,NFO index option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-NIX-S,Reconcile,Flattrade,NFO index option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-STK-B,Reconcile,Flattrade,NFO stock option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-STK-S,Reconcile,Flattrade,NFO stock option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-FUT-B,Reconcile,Flattrade,NFO index future,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-FUT-S,Reconcile,Flattrade,NFO index future,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-BFO-B,Reconcile,Flattrade,BFO index option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-BFO-S,Reconcile,Flattrade,BFO index option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-MCX-B,Reconcile,Flattrade,MCX option,buy leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT40-FT-MCX-S,Reconcile,Flattrade,MCX option,sell leg,Lens's count differs from the broker's,the difference is reported,Audit trail
+LT41-SH-NIX-B,Pacing,Shoonya,NFO index option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-NIX-S,Pacing,Shoonya,NFO index option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-STK-B,Pacing,Shoonya,NFO stock option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-STK-S,Pacing,Shoonya,NFO stock option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-FUT-B,Pacing,Shoonya,NFO index future,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-FUT-S,Pacing,Shoonya,NFO index future,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-BFO-B,Pacing,Shoonya,BFO index option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-BFO-S,Pacing,Shoonya,BFO index option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-MCX-B,Pacing,Shoonya,MCX option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-SH-MCX-S,Pacing,Shoonya,MCX option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-NIX-B,Pacing,Flattrade,NFO index option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-NIX-S,Pacing,Flattrade,NFO index option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-STK-B,Pacing,Flattrade,NFO stock option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-STK-S,Pacing,Flattrade,NFO stock option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-FUT-B,Pacing,Flattrade,NFO index future,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-FUT-S,Pacing,Flattrade,NFO index future,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-BFO-B,Pacing,Flattrade,BFO index option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-BFO-S,Pacing,Flattrade,BFO index option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-MCX-B,Pacing,Flattrade,MCX option,buy leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT41-FT-MCX-S,Pacing,Flattrade,MCX option,sell leg,Twelve legs enter at the same moment,"every leg filled once, never more than the broker's limit a second",≤ 10 orders a second (SEBI / broker)
+LT42-SH-NIX-B,Books,Shoonya,NFO index option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-NIX-S,Books,Shoonya,NFO index option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-STK-B,Books,Shoonya,NFO stock option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-STK-S,Books,Shoonya,NFO stock option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-FUT-B,Books,Shoonya,NFO index future,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-FUT-S,Books,Shoonya,NFO index future,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-BFO-B,Books,Shoonya,BFO index option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-BFO-S,Books,Shoonya,BFO index option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-MCX-B,Books,Shoonya,MCX option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-SH-MCX-S,Books,Shoonya,MCX option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-NIX-B,Books,Flattrade,NFO index option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-NIX-S,Books,Flattrade,NFO index option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-STK-B,Books,Flattrade,NFO stock option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-STK-S,Books,Flattrade,NFO stock option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-FUT-B,Books,Flattrade,NFO index future,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-FUT-S,Books,Flattrade,NFO index future,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-BFO-B,Books,Flattrade,BFO index option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-BFO-S,Books,Flattrade,BFO index option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-MCX-B,Books,Flattrade,MCX option,buy leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT42-FT-MCX-S,Books,Flattrade,MCX option,sell leg,"Empty order / position book (""no data"")","read as empty, not as an error",Broker answers read correctly
+LT43-SH-NIX-B,Books,Shoonya,NFO index option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-NIX-S,Books,Shoonya,NFO index option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-STK-B,Books,Shoonya,NFO stock option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-STK-S,Books,Shoonya,NFO stock option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-FUT-B,Books,Shoonya,NFO index future,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-FUT-S,Books,Shoonya,NFO index future,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-BFO-B,Books,Shoonya,BFO index option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-BFO-S,Books,Shoonya,BFO index option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-MCX-B,Books,Shoonya,MCX option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-SH-MCX-S,Books,Shoonya,MCX option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-NIX-B,Books,Flattrade,NFO index option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-NIX-S,Books,Flattrade,NFO index option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-STK-B,Books,Flattrade,NFO stock option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-STK-S,Books,Flattrade,NFO stock option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-FUT-B,Books,Flattrade,NFO index future,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-FUT-S,Books,Flattrade,NFO index future,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-BFO-B,Books,Flattrade,BFO index option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-BFO-S,Books,Flattrade,BFO index option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-MCX-B,Books,Flattrade,MCX option,buy leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT43-FT-MCX-S,Books,Flattrade,MCX option,sell leg,The order book cannot be read for a moment,no false fill; the entry completes,Broker answers read correctly
+LT44-SH-NIX-B,Books,Shoonya,NFO index option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-NIX-S,Books,Shoonya,NFO index option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-STK-B,Books,Shoonya,NFO stock option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-STK-S,Books,Shoonya,NFO stock option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-FUT-B,Books,Shoonya,NFO index future,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-FUT-S,Books,Shoonya,NFO index future,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-BFO-B,Books,Shoonya,BFO index option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-BFO-S,Books,Shoonya,BFO index option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-MCX-B,Books,Shoonya,MCX option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-SH-MCX-S,Books,Shoonya,MCX option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-NIX-B,Books,Flattrade,NFO index option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-NIX-S,Books,Flattrade,NFO index option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-STK-B,Books,Flattrade,NFO stock option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-STK-S,Books,Flattrade,NFO stock option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-FUT-B,Books,Flattrade,NFO index future,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-FUT-S,Books,Flattrade,NFO index future,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-BFO-B,Books,Flattrade,BFO index option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-BFO-S,Books,Flattrade,BFO index option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-MCX-B,Books,Flattrade,MCX option,buy leg,Funds read,the broker's numbers come back,Read-only checks
+LT44-FT-MCX-S,Books,Flattrade,MCX option,sell leg,Funds read,the broker's numbers come back,Read-only checks
+LT45-SH-NIX-B,Broker down,Shoonya,NFO index option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-NIX-S,Broker down,Shoonya,NFO index option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-STK-B,Broker down,Shoonya,NFO stock option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-STK-S,Broker down,Shoonya,NFO stock option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-FUT-B,Broker down,Shoonya,NFO index future,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-FUT-S,Broker down,Shoonya,NFO index future,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-BFO-B,Broker down,Shoonya,BFO index option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-BFO-S,Broker down,Shoonya,BFO index option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-MCX-B,Broker down,Shoonya,MCX option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-SH-MCX-S,Broker down,Shoonya,MCX option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-NIX-B,Broker down,Flattrade,NFO index option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-NIX-S,Broker down,Flattrade,NFO index option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-STK-B,Broker down,Flattrade,NFO stock option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-STK-S,Broker down,Flattrade,NFO stock option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-FUT-B,Broker down,Flattrade,NFO index future,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-FUT-S,Broker down,Flattrade,NFO index future,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-BFO-B,Broker down,Flattrade,BFO index option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-BFO-S,Broker down,Flattrade,BFO index option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-MCX-B,Broker down,Flattrade,MCX option,buy leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT45-FT-MCX-S,Broker down,Flattrade,MCX option,sell leg,The broker does not answer at all,"the failure is raised, nothing at the exchange",Never trade blind
+LT46-SH-NIX-B,Broker down,Shoonya,NFO index option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-NIX-S,Broker down,Shoonya,NFO index option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-STK-B,Broker down,Shoonya,NFO stock option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-STK-S,Broker down,Shoonya,NFO stock option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-FUT-B,Broker down,Shoonya,NFO index future,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-FUT-S,Broker down,Shoonya,NFO index future,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-BFO-B,Broker down,Shoonya,BFO index option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-BFO-S,Broker down,Shoonya,BFO index option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-MCX-B,Broker down,Shoonya,MCX option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-SH-MCX-S,Broker down,Shoonya,MCX option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-NIX-B,Broker down,Flattrade,NFO index option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-NIX-S,Broker down,Flattrade,NFO index option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-STK-B,Broker down,Flattrade,NFO stock option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-STK-S,Broker down,Flattrade,NFO stock option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-FUT-B,Broker down,Flattrade,NFO index future,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-FUT-S,Broker down,Flattrade,NFO index future,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-BFO-B,Broker down,Flattrade,BFO index option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-BFO-S,Broker down,Flattrade,BFO index option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-MCX-B,Broker down,Flattrade,MCX option,buy leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT46-FT-MCX-S,Broker down,Flattrade,MCX option,sell leg,Session expired and signing in again fails,"the failure is raised, nothing sent",Daily 2-factor sign-in (SEBI)
+LT47-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT47-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,"The target fills in part, then the price falls to the stop",never sells more than held — no accidental short,No accidental short
+LT48-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT48-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,"The stop fills in part (a fast market), then the exit","the part counted, only the rest sold",No accidental short
+LT49-SH-NIX-B,Exit,Shoonya,NFO index option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-NIX-S,Exit,Shoonya,NFO index option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-STK-B,Exit,Shoonya,NFO stock option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-STK-S,Exit,Shoonya,NFO stock option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-FUT-B,Exit,Shoonya,NFO index future,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-FUT-S,Exit,Shoonya,NFO index future,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-BFO-B,Exit,Shoonya,BFO index option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-BFO-S,Exit,Shoonya,BFO index option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-MCX-B,Exit,Shoonya,MCX option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-SH-MCX-S,Exit,Shoonya,MCX option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-NIX-B,Exit,Flattrade,NFO index option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-NIX-S,Exit,Flattrade,NFO index option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-STK-B,Exit,Flattrade,NFO stock option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-STK-S,Exit,Flattrade,NFO stock option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-FUT-B,Exit,Flattrade,NFO index future,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-FUT-S,Exit,Flattrade,NFO index future,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-BFO-B,Exit,Flattrade,BFO index option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-BFO-S,Exit,Flattrade,BFO index option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-MCX-B,Exit,Flattrade,MCX option,buy leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT49-FT-MCX-S,Exit,Flattrade,MCX option,sell leg,The live price stops during the exit,"waits for a price, then out",Never trade without a price
+LT50-SH-NIX-B,Entry,Shoonya,NFO index option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-NIX-S,Entry,Shoonya,NFO index option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-STK-B,Entry,Shoonya,NFO stock option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-STK-S,Entry,Shoonya,NFO stock option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-FUT-B,Entry,Shoonya,NFO index future,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-FUT-S,Entry,Shoonya,NFO index future,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-BFO-B,Entry,Shoonya,BFO index option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-BFO-S,Entry,Shoonya,BFO index option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-MCX-B,Entry,Shoonya,MCX option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-SH-MCX-S,Entry,Shoonya,MCX option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-NIX-B,Entry,Flattrade,NFO index option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-NIX-S,Entry,Flattrade,NFO index option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-STK-B,Entry,Flattrade,NFO stock option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-STK-S,Entry,Flattrade,NFO stock option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-FUT-B,Entry,Flattrade,NFO index future,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-FUT-S,Entry,Flattrade,NFO index future,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-BFO-B,Entry,Flattrade,BFO index option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-BFO-S,Entry,Flattrade,BFO index option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-MCX-B,Entry,Flattrade,MCX option,buy leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT50-FT-MCX-S,Entry,Flattrade,MCX option,sell leg,The same entry signal arrives twice,the leg is entered once — never double the quantity,Never more than the settings
+LT51-SH-NIX-B,Protection,Shoonya,NFO index option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-NIX-S,Protection,Shoonya,NFO index option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-STK-B,Protection,Shoonya,NFO stock option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-STK-S,Protection,Shoonya,NFO stock option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-FUT-B,Protection,Shoonya,NFO index future,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-FUT-S,Protection,Shoonya,NFO index future,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-BFO-B,Protection,Shoonya,BFO index option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-BFO-S,Protection,Shoonya,BFO index option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-MCX-B,Protection,Shoonya,MCX option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-SH-MCX-S,Protection,Shoonya,MCX option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-NIX-B,Protection,Flattrade,NFO index option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-NIX-S,Protection,Flattrade,NFO index option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-STK-B,Protection,Flattrade,NFO stock option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-STK-S,Protection,Flattrade,NFO stock option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-FUT-B,Protection,Flattrade,NFO index future,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-FUT-S,Protection,Flattrade,NFO index future,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-BFO-B,Protection,Flattrade,BFO index option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-BFO-S,Protection,Flattrade,BFO index option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-MCX-B,Protection,Flattrade,MCX option,buy leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left
+LT51-FT-MCX-S,Protection,Flattrade,MCX option,sell leg,Target part-filled and stop hit in the same instant,"the extra closed again at once (within 3 s), said in an alert",No opposite position left

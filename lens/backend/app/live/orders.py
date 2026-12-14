@@ -49,6 +49,12 @@ class Leg:
         self.exit_avg = None
         self.why = None
         self.busy = False               # an exit is working
+        self.entering = False           # an entry is working
+        self.settled = {}               # protective order id → the fill already counted when the leg was settled
+        self.gen = 0                    # the leg's entry number: a re-entry's orders get their own tags (".1", ".2" …)
+
+    def tag(self, part):
+        return f"{self.key}:{part}" + (f".r{self.gen}" if self.gen else "")
 
     @property
     def close_side(self):
@@ -68,6 +74,7 @@ class Desk:
         self.on_protect = None          # (key, "sl" | "tp", qty, avg) — a protective order filled
         self.alive = True
         self.errors = []
+        self.last_s = None              # the latest settings seen (the undo of an over-close uses its exit buffer)
 
     # ── start / stop ──
     def start(self):
@@ -150,20 +157,32 @@ class Desk:
             self.errors = (self.errors + [f"order book: {e}"])[-20:]
             return
         mine = {o.oid: o for o in rows}
-        for oid, o in mine.items():
-            old = self.book.get(oid)
+        changed = []
+        for oid, o in mine.items():                              # 2026-12-13 (regression E51): the whole book first, then the actions —
+            old = self.book.get(oid)                             # a stop and a target that changed in the same reading see each other
             if old is None:
                 continue
             if (old.status, old.filled) != (o.status, o.filled):
                 self.book[oid] = o
-                self.ev("order", oid=oid, tag=o.tag, status=o.status, filled=o.filled, avg=o.avg, reason=o.reason)
-                await self._protect_fill(oid, o)
+                changed.append((oid, o))
+        for oid, o in changed:
+            self.ev("order", oid=oid, tag=o.tag, status=o.status, filled=o.filled, avg=o.avg, reason=o.reason)
+            await self._protect_fill(oid, o)
 
     async def _protect_fill(self, oid, o):
         """a stop / target that filled: the other one is cancelled (one-cancels-other) and the deployment is told"""
         for L in self.legs.values():
+            if oid in L.settled and o.filled > L.settled[oid]:   # a settled leg's protective order filled more afterwards: an over-close
+                extra = o.filled - L.settled[oid]
+                L.settled[oid] = o.filled
+                L.closed += extra
+                asyncio.create_task(self._undo(L, extra))
+                continue
             which = "sl" if oid in L.sl else "tp" if oid in L.tp else None
-            if not which or o.filled <= 0 or o.status not in ("complete",):
+            if not which or o.filled <= 0:
+                continue
+            if o.status != "complete":                           # 2026-12-13 (regression E47): a part filled — the other side may not
+                await self._trim(L)                              # cover more than is still held, or it could open an opposite position
                 continue
             other = L.tp if which == "sl" else L.sl
             for x in other:
@@ -171,14 +190,77 @@ class Desk:
             mine = L.sl if which == "sl" else L.tp
             got = [self.book[x] for x in mine if x in self.book]
             if all(g.status == "complete" for g in got):
-                n = sum(g.filled for g in got)
-                avg = sum(g.filled * (g.avg or 0) for g in got) / n if n else None
+                every = [self.book[x] for x in L.sl + L.tp if x in self.book]       # the other side's earlier part fills count too
+                n = sum(g.filled for g in every)
+                avg = sum(g.filled * (g.avg or 0) for g in every) / n if n else None
+                L.settled.update({g.oid: g.filled for g in every})   # watched on: a later fill of one of them is an over-close too
+                if n > L.qty:                                    # 2026-12-13 (regression E47): both sides filled before Lens could trim
+                    asyncio.create_task(self._undo(L, n - L.qty))    # — the extra opened an opposite position: closed at once
                 L.closed += n
                 L.qty = max(0, L.qty - n)
                 L.exit_avg, L.why = avg, which
                 L.sl, L.tp = [], []
                 if self.on_protect:
                     self.on_protect(L.key, which, n, avg)
+
+    async def _undo(self, L, extra):
+        """the leg's stop and target together closed more than it held (a part fill on one side, then the other side, before Lens read the
+        book): the account now holds `extra` the opposite way, which no quant asked for — bought / sold back at once with exit limits, said
+        in an alert. Tags "<key>:fix<n>.<k>" (the restart recovery counts them)."""
+        s = self.last_s or {"exit_buffer_pct": 2.0, "exit_every_s": 1.0, "exit_retries": 3}
+        side, c = L.side, L.c
+        self.ev("alert", key=L.key, text=f"{c.tsym}: the stop and the target together closed {extra} more than was held — Lens closes that "
+                                         f"opposite position now")
+        d = 1 if side == "B" else -1
+        left, tries = extra, 0
+        while left > 0 and tries < 60:
+            ltp = self.ltp(c)
+            if ltp:
+                px = round_tick(ltp * (1 + d * s["exit_buffer_pct"] / 100), c.tick, up=side == "B")
+                now = []
+                try:
+                    for k, part in enumerate(slices(left, c)):
+                        now.append(await self._place(PRI_EXIT, L.tag(f"fix{tries}.{k}"), c, side, part, "LMT", px, None, L.product))
+                except Rejected as e:
+                    self.ev("alert", key=L.key, text=f"Closing the opposite position was refused ({e}) — trying again; check the broker")
+                await self._wait(now, float(s["exit_every_s"]))
+                for o in now:
+                    await self._cancel(o)
+                await self._wait(now, 10)
+                left -= self._filled(now)[0]
+            tries += 1
+            if left > 0:
+                await asyncio.sleep(float(s["exit_every_s"]) if ltp else 1.0)
+        L.why = (L.why or "") + " · an opposite part closed again"
+        self.ev("fix", key=L.key, qty=extra - left, left=left)
+        if left > 0:
+            self.ev("alert", key=L.key, text=f"{c.tsym}: {left} still held the opposite way after {tries} tries — close it at the broker")
+
+    async def _trim(self, L):
+        """a stop or target filled in part: the open protective orders on each side are cut down (the last slices first) so that neither side
+        covers more than the leg still holds. Only orders with nothing filled are changed (their quantity is then the whole order)."""
+        done = sum(self.book[x].filled for x in L.sl + L.tp if x in self.book)
+        left = max(0, L.qty - done)
+        for ids in (L.sl, L.tp):
+            live = [self.book[x] for x in ids if x in self.book and self.book[x].status == "open"]
+            excess = sum(o.qty - o.filled for o in live) - left
+            for o in reversed(live):
+                if excess <= 0:
+                    break
+                if o.filled:
+                    continue
+                cut = min(o.qty, excess)
+                try:
+                    if cut >= o.qty:
+                        await self.call(PRI_STOP, self.b.cancel, o.oid)
+                        self.ev("cancel", oid=o.oid, tag=o.tag, why="part of the position already closed")
+                    else:
+                        await self.call(PRI_STOP, self.b.modify, o.oid, L.c, o.qty - cut, o.kind, o.price, o.trigger)
+                        self.ev("modify", oid=o.oid, tag=o.tag, qty=o.qty - cut, why="part of the position already closed")
+                        o.qty -= cut
+                    excess -= cut
+                except Rejected as e:
+                    self.ev("alert", key=L.key, text=f"Reducing a protective order after a part fill was refused ({e}) — check the broker")
 
     # ── small steps ──
     async def _place(self, pri, tag, c, side, qty, kind, price, trigger, product):
@@ -233,7 +315,25 @@ class Desk:
     # ── the deployment's calls ──
     async def enter(self, key, c, side, qty, s, product="M"):
         """→ (filled quantity, average price, why not when short) — limit entries with cancel-after and retries"""
-        L = self.legs.setdefault(key, Leg(key, c, side, product))
+        self.last_s = s
+        L = self.legs.get(key)
+        if L is not None and (L.qty > 0 or L.entering or L.busy):
+            # 2026-12-13 (regression E50): the same leg's entry signal twice — never double the position
+            why = "this leg already holds its position — the repeated entry signal was not sent"
+            self.ev("alert", key=key, text=f"{c.tsym}: {why}")
+            return L.qty, L.avg, why
+        if L is None:
+            L = self.legs[key] = Leg(key, c, side, product)
+        else:                                                    # a re-entry of a closed leg: its own tags
+            L.gen += 1
+            L.c, L.side, L.product, L.sl, L.tp, L.sl_level, L.tp_level = c, side, product, [], [], None, None
+        L.entering = True
+        try:
+            return await self._enter(L, key, c, side, qty, s, product)
+        finally:
+            L.entering = False
+
+    async def _enter(self, L, key, c, side, qty, s, product):
         d = 1 if side == "B" else -1
         oids, why = [], ""
         for attempt in range(int(s["entry_retries"]) + 1):
@@ -249,7 +349,7 @@ class Desk:
             now = []
             try:
                 for k, part in enumerate(slices(rem, c)):
-                    now.append(await self._place(PRI_ENTRY, f"{key}:in{attempt}.{k}", c, side, part, "LMT", px, None, product))
+                    now.append(await self._place(PRI_ENTRY, L.tag(f"in{attempt}.{k}"), c, side, part, "LMT", px, None, product))
             except Rejected as e:
                 why = f"rejected: {e}"
                 oids += now
@@ -271,23 +371,29 @@ class Desk:
 
     async def protect(self, key, sl, tp, s):
         """the stop loss (SL-LIMIT) and the target (LIMIT) at the broker for what the leg holds"""
+        self.last_s = s
         L = self.legs.get(key)
         if not L or L.qty <= 0:
             return
         cs, c = L.close_side, L.c
         buf = s["sll_buffer_pct"] / 100
+        live = lambda ids: [x for x in ids if self.book.get(x) is not None and self.book[x].status == "open"]   # noqa: E731
+        if sl is not None and live(L.sl):                        # 2026-12-13: already resting — never a second stop for the same quantity
+            sl = None
+        if tp is not None and live(L.tp):
+            tp = None
         if sl is not None:
             lim = round_tick(sl * (1 - buf), c.tick, up=False) if cs == "S" else round_tick(sl * (1 + buf), c.tick, up=True)
             for k, part in enumerate(slices(L.qty, c)):
                 try:
-                    L.sl.append(await self._place(PRI_STOP, f"{key}:sl.{k}", c, cs, part, "SL-LMT", lim, round_tick(sl, c.tick, up=cs == "B"), L.product))
+                    L.sl.append(await self._place(PRI_STOP, L.tag(f"sl.{k}"), c, cs, part, "SL-LMT", lim, round_tick(sl, c.tick, up=cs == "B"), L.product))
                 except Rejected as e:
                     self.ev("alert", key=key, text=f"The stop loss order was refused ({e}) — Lens watches the stop itself")
             L.sl_level = sl
         if tp is not None:
             for k, part in enumerate(slices(L.qty, c)):
                 try:
-                    L.tp.append(await self._place(PRI_STOP, f"{key}:tp.{k}", c, cs, part, "LMT", round_tick(tp, c.tick, up=cs == "B"), None, L.product))
+                    L.tp.append(await self._place(PRI_STOP, L.tag(f"tp.{k}"), c, cs, part, "LMT", round_tick(tp, c.tick, up=cs == "B"), None, L.product))
                 except Rejected as e:
                     self.ev("alert", key=key, text=f"The target order was refused ({e}) — Lens watches the target itself")
             L.tp_level = tp
@@ -355,7 +461,7 @@ class Desk:
                     now = []
                     try:
                         for k, part in enumerate(slices(L.qty, c)):
-                            now.append(await self._place(PRI_EXIT, f"{key}:out{tries}.{k}", c, cs, part, "LMT", px, None, L.product))
+                            now.append(await self._place(PRI_EXIT, L.tag(f"out{tries}.{k}"), c, cs, part, "LMT", px, None, L.product))
                     except Rejected as e:
                         self.ev("alert", key=key, text=f"An exit order was refused ({e}) — trying again")
                     oids += now

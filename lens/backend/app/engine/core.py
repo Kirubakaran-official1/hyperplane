@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 19                                    # 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 20                                    # 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers

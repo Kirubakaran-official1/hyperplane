@@ -7,7 +7,7 @@
 import React, { useContext, useEffect, useState } from "react";
 import { api, copyText, Pick, quantText, readQuantText } from "./ui.jsx";
 import { go } from "./app.jsx";
-import { TemplateCard, SuggestPop, addBlock } from "./tpl.jsx";
+import { TemplateCard, SuggestPop, addBlock, agentTabOwned, agentTabRid, claimAgentTab } from "./tpl.jsx";
 
 // a pair quant (owner 2026-11-25, "BN 3N - 1 live": BANKNIFTY traded, NIFTY read): every script with data and the quant's own index, for
 // the indicator's and the leg's script choice
@@ -599,7 +599,9 @@ function TargetPair({ v, onChange, units, id }) {
 
 export function Builder({ from, market }) {
   const [info, setInfo] = useState(null), [fs, setFs] = useState([]), [s, setS] = useState(null), [name, setName] = useState(""), [folder, setFolder] = useState("");
-  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from ? null : 1), [tplMode, setTplMode] = useState("manual");
+  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from ? null : 1), [tplMode, setTplMode] = useState(() => !from && agentTabOwned() ? "agent" : "manual");
+  // the tab that started the LENS Agent opens on it until the run ends (a reload takes the tab's lock back; a duplicated tab stays free)
+  useEffect(() => { const r = agentTabRid(); if (!from && r) claimAgentTab(r).then(ok => { if (ok) setTplMode("agent"); }); }, []);
   const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null), [imp, setImp] = useState(null);
   useEffect(() => {
     Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null]).then(([i, f, q]) => {
@@ -681,7 +683,7 @@ export function Builder({ from, market }) {
     const ok = await copyText(quantText(name, strat));
     setToast({ k: Date.now(), text: ok ? "Copied — in the other Lens: Create quant → Import, paste" : "Copy did not work in this browser" });
   };
-  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className="bld" id="builder">
+  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className={`bld${tplMode === "agent" && !from ? " b-agent" : ""}`} id="builder">
     <div className="card c-pad">
       <div className="row b-io"><span className="muted small">Move a quant between Lens accounts (laptop ↔ server):</span>
         <button type="button" className="ghost sm" id="b-copyjson" onClick={copyNow}>Copy settings</button>
@@ -724,7 +726,7 @@ export function Builder({ from, market }) {
           ? (data.refreshing ? " — newer downloads are being added now (a few minutes)" : " — newer downloads are added within 30 minutes") : " · in step with the downloads"}.</span>}</small>
     </div>
 
-    {!from && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode}/>}
+    {!from && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode} data={info && info.data[s.index]}/>}
     <div className="card c-pad" id="b-indicators">
       <div className="c-h"><h3>Indicators</h3>
         {/* owner 2026-11-27: "a button to remove the unused indicators, with a pop-up warning — okay from the user" */}

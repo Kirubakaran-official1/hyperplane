@@ -1406,7 +1406,7 @@ pub unsafe extern "C" fn lc_gm_search(h: *const Gm, cat: *const i64, ncat: usize
         let learn = p[9] != 0.0; // round 67 step 2 / 3 (0: round 66's search)
         let (budget, seed, sh_e, sh_r) = (p[0] as i64, p[1] as u64, p[2], p[3]);
         let (sec_e, sec_r, threads, m) = (p[4], p[5], (p[6] as usize).max(1), (p[7] as usize).max(8));
-        let wd = sw.width + 2;
+        let wd = sw.width + gm.fit.extra(); // (+ the correlation when the non-correlated finder runs)
         let mut s = Search {
             gm,
             br: Br {

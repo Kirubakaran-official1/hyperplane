@@ -46,6 +46,9 @@ TIME_SHARE = {"explore": 0.55, "refine": 0.25}     # of the time limit (the fina
 OPS = ("above", "below")                           # owner: only above / below
 
 
+corr_exact = A.corr_exact                                          # (the finder's correlation, defined in auto.py — the same function)
+
+
 # ── the genes: one value a condition can read (an indicator's output, or a ready-made formula) ──
 def _raw_genes():
     """indicator outputs with a scale of their own (RSI 0–100, a direction ±1 …) — read as they are"""
@@ -479,7 +482,10 @@ class GenMut(A.Smart):
     def __init__(self, job, market, lot, progress, seconds, cores, keep, say):
         self.seed = int(job.get("seed") or 29)
         self.rng = np.random.default_rng(self.seed)
-        super().__init__(job, market, lot, progress, seconds, cores, keep, say)
+        # the non-correlated finder (owner 2026-12-13: "scaling's greatest enemy — every NF CE quant is correlated … find a good, steady quant
+        # in the same segment and type that is NOT correlated"): each candidate's daily P&L correlation with the reference quants (the
+        # highest one, ranked days only) is one more number of its row, and the search's score pays for every point above the target
+        super().__init__(job, market, lot, progress, seconds, cores, keep, say)     # (Smart sets corr_on / corr_t / refd)
         from ..session import of as session_of
         base = job["base"]
         self.ses = session_of(base["index"])
@@ -520,8 +526,8 @@ class GenMut(A.Smart):
                 short += min(1.0, (r[d] - c[d]) / max(abs(c[d]), 1.0))
             if r[k] < c[k]:
                 short += min(1.0, (c[k] - r[k]) / max(abs(c[k]), 1e-6))
-            if short > 0:
-                f -= 0.15 + 1.5 * short
+            if short > 0:                                          # (the non-correlated finder: half — a different quant earns differently)
+                f -= (0.15 + 1.5 * short) * (0.5 if self.corr_on else 1.0)
         S = self.S.S                                               # consistency: earning in more of the ranked days' 8 stretches (the best
         if S:                                                      # guard against a lucky fit — profit spread over time, not one burst)
             W = self.W
@@ -530,6 +536,11 @@ class GenMut(A.Smart):
             f -= 0.25                                              # a fade inside the ranked days costs heavily
         f -= 0.004 * max(0, n_terms(s) - self.n0)                 # simpler wins a tie
         f -= 0.002 * built_ops(s)                                  # … and a formula the search built costs a little per operation
+        if self.corr_on:                                           # lower is better; above the target it costs heavily
+            cr = float(r[self.W + 2])
+            f -= 0.1 * max(0.0, cr)
+            if cr > self.corr_t:
+                f -= (cr - self.corr_t) / max(1e-9, 1.0 - self.corr_t)
         return float(f)
 
     def _keep(self, s, r, f, where, sig=None):
@@ -880,7 +891,10 @@ class GenMut(A.Smart):
         out = []
         for (f, s, r, where), sv in zip(top, st):
             ok_oos = self.oos_ok(r, self.cur, A.TOL_OOS)
-            out.append(((self.goal_met(r), ok_oos, not self.fades_in(r), float(sv), f), s, r, where))
+            key = (self.goal_met(r), ok_oos, not self.fades_in(r), float(sv), f)
+            if self.corr_on:                                       # the non-correlated finder: under the target first
+                key = (self.corr_of(r) <= self.corr_t,) + key
+            out.append((key, s, r, where))
         out.sort(key=lambda x: x[0], reverse=True)
         return out[:n]
 
@@ -946,12 +960,16 @@ class GenMut(A.Smart):
         self.say("Tuning the winner's numbers")
         imp = self._feel(s, self.knobs(s), r, 1.0)
         rep, last = self._final(s, imp)
+        if self.corr_on:
+            self.corr_pick(rep)
         b = rep["summary"].get("robust") or rep["summary"].get("best")
         if b:
             q = O.apply(last["base"], last["knobs"], b["combo"])
             self.snap("Recommended", q, self.row(q))
         self.say("Checking the pick as an ordinary backtest")
         ver = self._verify(rep, last)
+        if self.corr_on:                                           # the non-correlated finder: the pick against the references, and together
+            self.corr_block(rep, O.apply(last["base"], last["knobs"], b["combo"]) if b else last["base"])
         for k in last["knobs"]:
             k["orig"] = A._orig_of(base0, last["base"], k["path"])
         words = lambda q: {(side, A.term_text(q, t)) for c in q["cases"] for side in ("entry", "exit") for t in (c.get(side) or {}).get("terms") or []}  # noqa: E731
@@ -964,7 +982,7 @@ class GenMut(A.Smart):
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
                                            for k in self.knobs(last["base"]) if tuple(k["path"]) in imp], key=lambda x: -x[1])[:20],
                        "direction": A.direction(base0), "kind": A.kind_of(base0), "kind_text": A.KIND_TXT.get(A.kind_of(base0), ""), "built": [],
-                       "aim": "fade" if self.fade_aim else "better"}
+                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus")}
         hall, shapes = [], set()
         for key, s2, r2, where2 in self._finalists(200):
             seen_as = (round(float(r2[2 * O.NF]), 0), int(r2[2 * O.NF + 1]), round(float(r2[2 * O.NF + O.FIELDS.index("max_dd")]), 0))   # the same result = the same quant
@@ -972,7 +990,8 @@ class GenMut(A.Smart):
                 continue
             shapes.add(seen_as)
             g = lambda part, k_: round(float(r2[part * O.NF + O.FIELDS.index(k_)]), 2)            # noqa: E731
-            hall.append({"quant": tidy(copy.deepcopy(s2)), "fit": round(key[3], 4), "beats": bool(key[0]), "oos_ok": bool(self.unseen_ok(r2, self.cur, A.TOL_OOS)), "found": where2,
+            k0 = 1 if self.corr_on else 0
+            hall.append({"quant": tidy(copy.deepcopy(s2)), "fit": round(key[k0 + 3], 4), "beats": bool(key[k0]), "corr": self.corr_of(r2), "oos_ok": bool(self.unseen_ok(r2, self.cur, A.TOL_OOS)), "found": where2,
                          "entry": [A.term_text(s2, t) for t in _terms(s2, 0, "entry")], "exit": [A.term_text(s2, t) for t in _terms(s2, 0, "exit")],
                          "profit": g(2, "profit"), "is_profit": g(0, "profit"), "oos_profit": g(1, "profit"), "max_dd": g(2, "max_dd"),
                          "kelly": g(2, "kelly"), "trades": int(r2[2 * O.NF + 1])})

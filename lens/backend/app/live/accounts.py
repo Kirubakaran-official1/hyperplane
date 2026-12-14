@@ -65,6 +65,20 @@ CREATE TABLE IF NOT EXISTS live_orders (
   detail jsonb NOT NULL DEFAULT '{}'::jsonb);
 CREATE INDEX IF NOT EXISTS live_orders_acc ON live_orders (account_id, id DESC);
 CREATE INDEX IF NOT EXISTS live_orders_dep ON live_orders (dep_id, id DESC);
+-- the Live test of an account (2026-12-13, Brokers → Live test): its parts, every step in words, the outcome (brokercheck.py)
+CREATE TABLE IF NOT EXISTS live_checks (
+  id bigserial PRIMARY KEY,
+  account_id bigint NOT NULL REFERENCES live_accounts(id) ON DELETE CASCADE,
+  parts text[] NOT NULL,
+  trips int NOT NULL DEFAULT 1,
+  status text NOT NULL DEFAULT 'running',
+  stop boolean NOT NULL DEFAULT false,
+  steps jsonb NOT NULL DEFAULT '[]'::jsonb,
+  summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz);
+CREATE INDEX IF NOT EXISTS live_checks_acc ON live_checks (account_id, id DESC);
 """
 
 

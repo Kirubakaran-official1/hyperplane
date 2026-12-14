@@ -548,6 +548,7 @@ def _candles(j):
 # ── the automatic morning sign-in (2026-12-10) ──
 REFRESH_DAYS = 15                       # Fyers' refresh token lasts 15 days; then one Connect by hand
 RETRY_MIN = 15
+OFF_NOTE = "Fyers has switched off the automatic sign-in"
 
 
 def refresh_left(s, now=None):
@@ -569,12 +570,17 @@ def auto_refresh(c, now=None):
         return None
     left = refresh_left(s, now)
     if left is not None and left <= 0:
-        if not s["auto_note"].startswith("The 15-day"):
-            c.execute("UPDATE fyers_settings SET auto_note = %s, auto_at = now() WHERE id = 1",
-                      ("The 15-day sign-in has ended — click Connect once in the Fyers tab",))
-            c.commit()
+        if s["auto_note"].startswith("The 15-day"):
+            return None                                          # said once already
+        c.execute("UPDATE fyers_settings SET auto_note = %s, auto_at = now() WHERE id = 1",
+                  ("The 15-day sign-in has ended — click Connect once in the Fyers tab",))
+        c.commit()
         return False
     if s["auto_at"] and (now - s["auto_at"]).total_seconds() < RETRY_MIN * 60:
+        return None
+    # Fyers itself refuses it (from 12 Dec 2026: "Refresh token API is currently disabled to comply with SEBI regulations", code -16):
+    # asked once a day only (in case Fyers turns it back on), not every 15 minutes
+    if s["auto_note"].startswith(OFF_NOTE) and s["auto_at"] and s["auto_at"].astimezone(IST).date() == now.date():
         return None
     app_hash = hashlib.sha256(f"{s['app_id']}:{unseal(s['secret_enc'])}".encode()).hexdigest()
     st, j, ms = _http("POST", f"{API}/api/v3/validate-refresh-token",
@@ -587,6 +593,7 @@ def auto_refresh(c, now=None):
         c.commit()
         return True
     why = (j.get("message") if isinstance(j, dict) else None) or f"HTTP {st}"
-    c.execute("UPDATE fyers_settings SET auto_note = %s, auto_at = now() WHERE id = 1", (f"The automatic sign-in failed: {why}"[:300],))
+    note = f"{OFF_NOTE}: \"{why}\" — click Connect Fyers each morning (tried again tomorrow)" if "disabled" in why.lower() else f"The automatic sign-in failed: {why}"
+    c.execute("UPDATE fyers_settings SET auto_note = %s, auto_at = now() WHERE id = 1", (note[:300],))
     c.commit()
     return False

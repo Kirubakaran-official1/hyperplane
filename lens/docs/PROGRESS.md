@@ -1,0 +1,113 @@
+# Lens — progress (read at the start of every session, update at the end of every change)
+
+CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
+what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
+
+_Last updated: 2026-12-14_
+
+## Where things run
+- **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
+  `LENS_AUTOLOGIN_AT=off` (Shoonya / Flattrade auto sign-in is production only).
+- **Server** (production, live trading): Oracle Always Free, `ubuntu@130.210.46.117`, `~/hyperplane`, https://lens.quantfriday.in.
+  Deploy: owner pushes from his PC → on the server `cd ~/hyperplane && git pull && bash lens/deploy/deploy.sh`.
+  Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
+
+## Done recently (newest first)
+- 2026-12-14 **Copy for Claude: the owner's third Qubit run** — adjustment Close now picks the leg (Qubit redraws the row; it was left empty),
+  one-instrument Fields "Future" / "Equity", PV's Indicator Name = the indicator ("Macd"), the trailing button "Add", the dates menu in the help;
+  QF.check reports legs to close not chosen. Stand-in page reproduces each; BN 3N / Q550 / Q185 fill; `qm_claude_ui2.py` pass; lens-web rebuilt.
+- 2026-12-14 **Copy for Claude: Qubit's dialogs are position:fixed** — the owner's second run stopped at step 4 ("Add Indicator dialog did not
+  open" while open). The filler's visibility check now also counts fixed elements; the stand-in page reproduces it (old check fails at step 4,
+  new passes BN 3N + Q550); `qm_claude_ui2.py` all pass; lens-web rebuilt on the laptop. Next run: new code block, then `await QF.go(4)`.
+- 2026-12-14 **Fyers sign-in fixes** — saving a new App ID / secret removes the old app's sign-ins; after Connect the admin page turns
+  Connected by itself (reads every 3 s) and checks once; new **Check connection** button (profile + one NIFTY data call). Found: Fyers itself
+  answers "Refresh token API is currently disabled to comply with SEBI regulations" to every automatic sign-in since 12 Dec → a daily Connect is
+  needed; Lens now asks once a day instead of every 15 min. Tests pass; laptop lens-api, lens-worker, Hyperplane api + web rebuilt.
+  **Owner, after deploy:** on the server save the production app once, then Connect Fyers; Connect again each morning until Fyers reopens it.
+- 2026-12-14 **Portfolio page: how the quants move together** (`#pf-corr`) — correlation of the daily P&L per pair + a matrix, identical trades
+  (same day, entry / exit minute, contracts), same-entry count, days lost together, plain-words lines. `pf_corr_ui.py` all pass; lens-web rebuilt.
+- 2026-12-14 **Copy for Claude v2: a fill program, no screenshots** — the prompt carries `qubit-qf.js` (`window.QF`, minified at build) +
+  the quant as a plan (`qubitPlan`); Claude runs it once, then `await QF.next()` until "ALL DONE", acting by hand only on MANUAL / ERROR steps.
+  Built from the owner's BN 3N fill report; opened-leg numbers read from the page. Checked on a stand-in Qubit page (BN 3N 0 differences in
+  106 s, Q550 31 s) + `qm_claude_ui2.py` all pass; lens-web rebuilt. Not yet run on the real Qubit.
+  First real run stopped at the dates (3-piece box, the menu broke JavaScript clicks) → the end date is cut to Qubit's limit (today − 1 month
+  − 3 days, owner: "1 month back + 1 buffer") and the dates are now the last step, done by the extension's own clicks. Tests pass, lens-web rebuilt.
+- 2026-12-14 **Quantman pop-up: one button + the Qubit knowledge-base prompt** — "Teach Claude" removed. `docs/qubit-kb-prompt.md` = a one-time
+  prompt for Claude in Chrome: read Qubit's HTML, write + test a JavaScript filler `window.QF`, catalogue every indicator. lens-web rebuilt;
+  `qm_claude_ui2.py` all pass.
+- 2026-12-13 **Copy for Claude → the Qubit fill sheet (guide v1)**: from the owner's Qubit screen guide. The prompt now carries the guide (work
+  fast: refs + exact option text, form_input values, Tab after numbers, dates by selects, JS checks instead of screenshots) and a sheet in Qubit's
+  own words (search word + option row, field names, `isAbove`, `1 hours`, "R 1", leg line, expiry) with `SUBMIT: no` (Submit = 5 credits; the
+  owner changes it to yes to allow). Unknown items marked "(not in the guide yet)" → Claude stops and asks. "Teach Claude new screens" learns
+  what is missing. lens-web rebuilt on the laptop; checks pass (184 quants, `qm_claude_ui2.py` 24). **Next: merge the owner's GUIDE UPDATE lines.**
+- 2026-12-13 **Q550 vs Quantman (owner's "NIFTY CE Buy … RSI 7 5 Min")**: no code changed. Settings identical; 98 of Lens's 124 trades identical
+  to Quantman's (same entry, strike, prices, exit). Why the rest differ: Aroon oscillator exactly 50 passes Quantman's "Is Above 50" (14 trades),
+  Quantman's 1-hour MRC 200 still warming up Dec 2021 – Mar 2022 (9), data differences right at a threshold (the rest). See CLAUDE.md
+  "Q550 vs Quantman". Equal-counts is not a general rule; built for Aroon "Is Above" only (owner's choice) — Q550 identical 98 → 110, the six older comparisons unchanged; laptop lens-api + lens-engine rebuilt, lens-live with the next deploy.
+- 2026-12-13 **Lens → Quantman with Claude**: the result page's "Build in Quantman" pop-up has **Copy for Claude** (rules: never deploy / trade /
+  touch other quants, stop and ask on any mismatch · the learned screen guide · the numbered steps · Lens's trades / profit / drawdown to compare ·
+  asks for a "GUIDE UPDATE:") and **Teach Claude the screens** (first-time prompt: explore Quantman, save nothing, reply "QUANTMAN SCREEN GUIDE").
+  Guide = `frontend/src/quantman-guide.js` `QM_GUIDE` (empty until learned). **When the owner pastes a QUANTMAN SCREEN GUIDE or a GUIDE UPDATE:
+  merge it into `QM_GUIDE.text`, version + 1, `learned` = the date, rebuild lens-web.** Test: scratchpad `qm_claude_ui.py` (all pass).
+- 2026-12-13 **Live test button on every broker account** (Brokers → account → Live test; `app/live/brokercheck.py`, routes `/api/brokers/{id}/livetest`
+  (+ GET, `/stop`), table `live_checks`): parts Read (always) · Orders that cannot fill (~20 checks, never a sell) · Real trips through Lens's own order
+  desk (1 lot, ≤ ₹800, stop + target at the broker, trail once, exit; type REAL; 1 – 3 trips). Steps show live in a centred pop-up; Stop; a safety net
+  at the end cancels anything of the test still open and sells back anything it holds. Shoonya opens with Read only ticked (₹5 an order). Tests:
+  `backend/tests/live/livetest_unit.py` (stand-in: all pass), scratchpad `lt_ui.py` (page: all pass). Built on the laptop (lens-api + lens-web
+  rebuilt; lens-live NOT restarted). **Owner: push + deploy before 08:55 tomorrow, then run it on Flattrade after 09:15.**
+- 2026-12-13 **Live trading regression, 1,020 cases** (`backend/tests/live/`, list `docs/LIVE_TEST_CASES.csv`, report `docs/live-regression-latest.html`): 51 scenarios × Shoonya / Flattrade × 5 segments × buy / sell legs, through Lens's real order desk and Noren client against a stand-in broker; 10 money-safety rules checked per case. Found and fixed in `live/orders.py`: a repeated entry signal doubled the position (E50); a part-filled target then the stop left an accidental short (E47 trim, E51 undo); the book is now read whole before acting. 1,020 / 1,020 pass (3 runs, ~20–40 s). Laptop only — the live container still runs the old desk until lens-live is rebuilt; not pushed.
+- 2026-12-13 **Comparison chart legend:** every "old vs new" chart has a simple two-item legend at its top right — dotted = Old quant, blue = Researched (agent: Template / Agent's quant). No names in the legend, no labels at the line ends. `vs_legend_ui.py` all pass; lens-web rebuilt (laptop only, not pushed).
+- **LENS Agent — deep research mode** (2026-12-13, latest): builder → How to build → "Deep research (LENS Agent)": script, kind, style,
+  period, what matters most, most trades, budget 1 L – 5 Cr, Math (off by default). `engine/agent.py`: templates → genetic mutation ↔
+  genetic optimization in steps (≤ 50 L a step, results deleted and memory given back between steps), keep only what is better, go back
+  otherwise, 3 misses → the next template; best quant saved in folder "LENS Agent" and backtested. Safety limits: laptop 1 L – 5 Cr; server
+  ≤ 10 × its per-search limit and ≤ 50 L (free server: 20 L, 2 L a step); a step shrinks to the free work disk. No Rust change.
+  Tests: `agent_unit.py` 26 / 26, `agent_try.py` pass, `agent_ui.py` 39 / 39 with a real job (O1124) — see CLAUDE.md "The LENS Agent". Live on the laptop
+  (lens-api, lens-engine, lens-web rebuilt 13 Dec, engine restarted while idle). **Not yet pushed / deployed to the server.**
+- **LENS Agent round 3 + live-trading rules** (2026-12-13, latest; lens-api, lens-engine, lens-web rebuilt): trades "around N" (±10 %, never
+  past ±20 %) inside every step's search; the agent's result page = its quant vs the starting template + after-slippage table (editable %)
+  — no "your quant now"; every step judged after 1 % slippage (0.5 % range selling); every automatic search (smart / mutation / agent): SL
+  ≥ 10 %, TP ≥ 10 %, trail X ≥ 15, Y 5 … 0.6 X, no ₹ / points amounts tuned. See CLAUDE.md "The LENS Agent, round 3". Owner's job 1132 was
+  restarted by the deploy (ran again from the start). Rust: the searches already backtest on Rust; the agent's own Python parts (template
+  ideas, mutation / optimization bookkeeping) are not ported — owner asked for "all in Rust": to plan. Not pushed / deployed to the server.
+- **Agent round 2 + finder pop-up** (2026-12-13, latest, lens-web only): agent period chips 1 – 5 yr / All, trade-count picker in the agent and
+  template modes (templates within it first), the tab lock (Web Locks: the starting tab stays on the agent, a duplicate tab is free) —
+  `agent_ui2.py` 23 / 23; the finder pop-up's "Same period as this quant" tick box (default on) and Budget chips 1 L … 1 Cr (the admin's
+  limit) carried to the finder page — `cf_ask.py`. Not yet pushed / deployed to the server.
+- **The whole non-correlated finder engine** (2026-12-13, later): `engine/corrfind.py` — headlight stages (genetic mutation → read the
+  result → genetic optimization for the fade / fewer trades / Kelly / better in every way), each stage kept only when really better and
+  never more correlated; questions pop-up (period, Math off by default); finder report (stages, correlation change, top graph + together for
+  any ranking row, Correlation + Corr. rank columns; hall and "What the genetic mutation did" removed). No Rust change (core VERSION 20).
+  Engine test `cf_try.py` passes; browser test `cf_ui.py` 23 / 23 PASS (O1120) — see CLAUDE.md "The whole non-correlated finder engine". Live on the laptop
+  (lens-api, lens-engine, lens-web rebuilt 13 Dec). **Not yet pushed / deployed to the server.**
+- **Improve one thing** (2026-12-13): optimizer aim Fewer trades / Less drawdown / More profit / Higher Kelly, the rest kept within 2 %.
+  Tests `focus_try.py`, `focus_ui.py` (15) pass. Live on the laptop (API, web, engine — engine updated 14:00 after O1097 finished).
+  **Not yet pushed / deployed to the server** (push together with the finder).
+- **Non-correlated finder** (2026-12-13): result page button → finder page → genetic mutation with the reference quants' correlation.
+  Rust core VERSION 20. Tests `corr_try.py`, `corr_ui.py` (33) pass. Running on the laptop. **Not yet pushed / deployed to the server.**
+- Automatic broker sign-in (Flattrade, Shoonya) with the retry schedule 08:01 · 08:30 · 09:02 · 09:14 · 09:20 + Telegram; Validate / Log out.
+- Live trading: decisions on closed candles (= backtest), manual-close detection, square off, status lifecycle, multi-deploy, live page.
+- Storage format 2 (yearly packed files, bit-exact), incremental evening builds, disk alerts, housekeeping.
+
+## Running now
+- Nothing. Laptop day-file shrinking finished 13 Dec 13:28: 250 / 250 scripts in format 2, `data/blocks` = 5.8 GB.
+
+## Pending
+0. **14 Dec, market hours: the Flattrade Live test from the server** (₹1,000 loaded) — Read + Orders that cannot fill, then Real × 1 – 2;
+   Shoonya Read only. Look at every ✗ / note with the owner; the orders.py fixes reach lens-live with that deploy.
+1. Owner: push the finder (both versions), improve one thing, the finder engine and the LENS Agent + deploy on the server (steps above).
+2. Owner follow-ups: real auto-login results on the server after the latest fixes; Telegram bot settings in the server's `lens/.env`.
+3. Aroon "equal = above" (strategy._aroon_equal): goes to the server with the owner's next push + deploy (lens-live too). Q550's run 1064 keeps
+   its old result — Copy and edit to see the new one.
+4. Qubit: the owner's first fill with Copy for Claude v2 → paste Claude's reply (its "GUIDE UPDATE:") → merge into `Q_IND` / `qubit-qf.js` /
+   `QM_GUIDE`, rebuild lens-web. Unconfirmed: Ichimoku outputs, Keltner / Aroon / Williams / FT / EMA-SMA-WMA-HMA option texts and field
+   labels, Re-Entry, Positional, Transaction / Daily targets, Book Profit, the MANUAL indicator types.
+5. Offered, not accepted yet: a configurable deployment cap (MAX_DEPLOY = 20); a server speed test.
+
+## Standing rules (short — details in CLAUDE.md and memory)
+- Never print / commit secrets (`.env`, `lens/.env`, config.ini, broker keys, LENS_SECRET, LENS_ADMIN_KEY); edit `lens/.env` only by appending.
+- Commit / push only when asked; the owner pushes from his own terminal.
+- Restart guard: bt_runs / fyers_jobs idle before restarting lens-engine; test containers ≤ 5 – 6 GB beside a live job.
+- Lens = Quantman exactly; never invent trading rules. Rust first, Python the gated backup; output quality never traded for speed.
+- Tests never place real orders or call real Fyers beyond minimal diagnostics.
+- Every change: its section in CLAUDE.md + this file updated.

@@ -39,6 +39,7 @@ const CSS = `
 @media (max-width:1100px){.fl-grid3{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:700px){.fl-grid3{grid-template-columns:1fr}}
 #up{display:flex;flex-direction:column;gap:10px}.fl-seg button{white-space:nowrap}
 .fl-warn{font-size:12.5px;color:var(--mixed);background:color-mix(in srgb,var(--mixed) 10%,transparent);border-radius:8px;padding:8px 10px}
+.fl-ok{font-size:12.5px;color:var(--long);background:color-mix(in srgb,var(--long) 10%,transparent);border-radius:8px;padding:8px 10px}
 /* the data console */
 .fl .ln-btn.sm{height:28px;padding:0 10px;font-size:12px}
 .fl .ln-btn.danger{color:var(--short);border-color:color-mix(in srgb,var(--short) 45%,transparent)}
@@ -726,6 +727,29 @@ export function FyersLab({ api, notify, view = "data", onStatus }) {
   const live = st && st.jobs.some(j => ["queued", "running"].includes(j.status));
   useEffect(() => { load(); }, []);
   useEffect(() => { const t = setInterval(load, live ? 4000 : 30000); return () => clearInterval(t); }, [live]);
+  // after Connect (2026-12-14, owner: "after the credentials it does not move back to the admin page — it still shows not connected until I
+  // refresh"): watch for the new sign-in every 3 s for 10 minutes and whenever this tab comes back into view; once it lands → check it
+  const [wait, setWait] = useState(null), [chk, setChk] = useState(null);
+  useEffect(() => {
+    if (!wait) return;
+    const t = setInterval(() => { if (Date.now() > wait.until) setWait(null); else load(); }, 3000);
+    return () => clearInterval(t);
+  }, [wait]);
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === "visible") load(); };
+    window.addEventListener("focus", back); document.addEventListener("visibilitychange", back);
+    return () => { window.removeEventListener("focus", back); document.removeEventListener("visibilitychange", back); };
+  }, []);
+  const check = async () => {
+    setChk({ busy: true });
+    try { const r = await api("/api/admin/lens/fyers/check", { method: "POST", json: {} }); setChk(r); await load(); }
+    catch (e) { setChk({ ok: false, message: e.message, checked_at: new Date().toISOString() }); }
+  };
+  useEffect(() => {
+    if (wait && st && st.settings.connected && st.settings.token_at && st.settings.token_at !== wait.from) {
+      setWait(null); notify("Fyers connected"); check();
+    }
+  }, [st, wait]);
   const post = async (path, json, ok) => {
     setBusy(true);
     try { const r = await api(`/api/admin/lens/fyers/${path}`, { method: "POST", json }); if (ok) notify(ok); await load(); return r; }
@@ -764,7 +788,8 @@ export function FyersLab({ api, notify, view = "data", onStatus }) {
             <option value="prime">Prime: 500 a minute, 5,00,000 a day · minute history from Jul 2017 · expired F&O from Oct 2018</option></select></label>
           <div className="fl-row"><button type="button" className="ln-btn go" id="fl-save" disabled={busy} onClick={async () => {
             const json = { app_id: form.app_id, redirect_uri: form.redirect_uri, plan: form.plan, ...(form.secret ? { secret: form.secret } : {}) };
-            if (await post("settings", json, "Saved")) setForm(f => ({ ...f, secret: "" }));
+            const r = await post("settings", json, null);
+            if (r) { setForm(f => ({ ...f, secret: "" })); setChk(null); notify(r.new_app ? "Saved — a new app: the old app's sign-ins were removed. Click Connect Fyers once." : "Saved"); }
           }}>Save</button></div>
         </div>
         <div className="fl-card"><h3>Connection</h3>
@@ -773,10 +798,15 @@ export function FyersLab({ api, notify, view = "data", onStatus }) {
           {s.token_bad && <div className="fl-warn">Fyers refused the last sign-in: {s.token_bad}</div>}
           <div className="fl-row">
             <button type="button" className="ln-btn go" id="fl-connect" disabled={busy || !s.app_id || !s.secret_set} onClick={async () => {
-              const r = await post("connect", {}); if (r && r.url) window.open(r.url, "_blank", "noopener");
+              const r = await post("connect", {}); if (r && r.url) { setChk(null); setWait({ from: s.token_at || null, until: Date.now() + 600000 }); window.open(r.url, "_blank", "noopener"); }
             }}>{s.connected ? "Reconnect Fyers" : "Connect Fyers"}</button>
+            {s.connected && <button type="button" className="ln-btn" id="fl-check" disabled={busy || (chk && chk.busy)} onClick={check}>{chk && chk.busy ? "Checking…" : "Check connection"}</button>}
             {s.connected && <button type="button" className="ln-btn" onClick={() => post("disconnect", {}, "Disconnected")}>Disconnect</button>}
           </div>
+          {wait && <div className="fl-note" id="fl-wait">Waiting for the Fyers sign-in in the other tab… this page updates by itself.
+            <button type="button" className="ln-btn" style={{ marginLeft: 8 }} onClick={() => setWait(null)}>Stop waiting</button></div>}
+          {chk && !chk.busy && <div className={chk.ok ? "fl-ok" : "fl-warn"} id="fl-check-res">{chk.ok ? "✓ " : "✗ "}{chk.message}
+            {chk.checked_at && <small style={{ color: "var(--t3)", marginLeft: 6 }}>· {fmtDT(chk.checked_at)}</small>}</div>}
           {s.redirect_uri === FYERS_PAGE ? <>
             <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--t2)", lineHeight: 1.7 }}>
               <li><b>Connect Fyers</b> opens Fyers in a new tab: sign in there.</li>
@@ -786,7 +816,7 @@ export function FyersLab({ api, notify, view = "data", onStatus }) {
             <div className="fl-row"><button type="button" className="ln-btn go" id="fl-finish" disabled={busy || !link.trim()} onClick={async () => {
               if (await post("code", { link: link.trim() }, "Fyers connected")) setLink("");
             }}>Finish connecting</button></div>
-          </> : <p>After you sign in on Fyers, it returns to Lens by itself and shows "Fyers connected"; then come back here.</p>}
+          </> : <p>After you sign in on Fyers, it returns to Lens by itself and shows "Fyers connected"; close that tab — this page turns Connected by itself and checks the connection.</p>}
         </div>
         <FyersAuto s={s} busy={busy} post={post}/>
       </div>}

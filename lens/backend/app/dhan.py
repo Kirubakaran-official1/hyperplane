@@ -174,10 +174,11 @@ def auto_renew(c, now=None):
     if not exp:
         return None
     if exp <= now:
-        if not (r.get("renew_note") or "").startswith("The token has ended"):
-            c.execute("UPDATE dhan_settings SET renew_note = %s, renew_at = now() WHERE id = 1",
-                      ("The token has ended — generate a new one on web.dhan.co and paste it here",))
-            c.commit()
+        if (r.get("renew_note") or "").startswith("The token has ended"):
+            return None                                          # said once already (was logged "failed" every 5 s)
+        c.execute("UPDATE dhan_settings SET renew_note = %s, renew_at = now() WHERE id = 1",
+                  ("The token has ended — generate a new one on web.dhan.co and paste it here",))
+        c.commit()
         return False
     if (exp - now).total_seconds() > RENEW_BEFORE_H * 3600:
         return None
