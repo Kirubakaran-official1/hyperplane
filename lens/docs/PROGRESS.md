@@ -16,8 +16,9 @@ _Last updated: 2026-12-14_
 - 2026-12-14 (night) **Entry orders at :59 / :00 / :01** — per deployment (Deploy → Entry timing; run page tile). Only entries (trade legs,
   adjustment new legs, time-of-day entries too); exits always at :00 / ticks. :59 = the running candle for that minute only, decisions
   pinned so later :00 runs never lose / move them; :00 = the backtest, sent at :00.05; :01 a second later. Tests: entry59_unit, entry59_replay
-  (whole live path, RSI + clock quants) ALL PASSED, regression 1,440 / 1,440, chaos 5,000 / 5,000, browser entryat_ui. NOT deployed (with the
-  hold fix): owner's go + lens-live restart while flat. CLAUDE.md "entry orders at :59 / :00 / :01".
+  (whole live path, RSI + clock quants) ALL PASSED. DEPLOYED + tested live on crude: :59 accepted at :59.045, :01 at :01.088, :00 at
+  :00.140 (was 0.66 s); hold → exit waits → Resume ✓; hand close ✓; new alert for a stop cancelled at the broker by hand (E73). Regression
+  1,460 / 1,460, chaos 5,000 / 5,000. CLAUDE.md "entry orders at :59 / :00 / :01".
 - 2026-12-14 (night) **Crude live test at Flattrade + the "exit on hold" fix** — stop filled at the broker ✓, Square off per leg ✓,
   Close everything ✓; bug: Stop all orders + the quant's exit cancelled the stop and left the position unprotected. Now the exit waits
   (stop kept) and goes out on Resume / sign-in. Tests: regression 1,440 / 1,440 (E71, E72 new), units, chaos 5,000 / 5,000. CLAUDE.md

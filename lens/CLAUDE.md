@@ -3478,4 +3478,21 @@ not for the exit or adj exit — those at the 00 … for the time-of-day entries
 - **Timing, what is known:** before this, entries reached Flattrade 0.66 – 1.05 s after the minute (deployment 64: woke :00.400, placed
   :00.661, filled :00.812). The new loop wakes at :00.05 and starts the orders before saving; not yet measured live (needs the deploy).
   Flattrade's own answer to an order (~100 ms) cannot be made shorter by Lens.
-- **Not deployed / not committed yet** (with the hold fix above): needs the owner's go + a lens-live restart while no deployment runs.
+- **Deployed 2026-12-14 ~22:43** (cbf75a0, owner's go; lens-live restarted flat). Live on Flattrade MCX, Q593 CRUDEOILM CE, 1 lot each:
+  | test | dep | decided | Flattrade accepted | filled | result |
+  |---|---|---|---|---|---|
+  | :59 (deployed after :45 → no :59 build, entered at the close instead) | 67 | 22:45:00.529 | .739 | .913 ₹74.50 | TP ₹82.55, +₹80.5 |
+  | :59 | 68 | 22:52:59.008 | :59.045 | :59.211 ₹61.75 | hold test below, +₹16.5 |
+  | :01 | 69 | 23:02:01.008 | .088 | .252 ₹64.45 | closed by the owner by hand |
+  | :00 | 70 | 23:10:00.062 | .140 | .271 ₹70.30 (signal 70.25) | end time ₹65.20, −₹51 |
+  Before: accepted 0.66 – 1.05 s after the minute. A deployment created after a minute's :45 prep is not built for that minute's :59 —
+  its first entry then goes at the close (never lost).
+- **Hold, live (68):** Stop all orders 22:55:37, exit 23:00:00 → "the exit waits", SL-LMT kept at Flattrade; Resume 23:00:16 → stop
+  cancelled, sold 23:00:23 ✓. **Hand close, live (69):** owner cancelled the SL 23:04:27, sold by hand → 23:04:37 "positions differ",
+  23:04:52 "closed at the broker (not by Lens)", nothing sent at the 23:08 exit ✓.
+- **Stop cancelled by hand, position kept (70)** — Lens keeps the stop level and, with none at the broker (`Desk.protected`), a touched
+  stop makes it send its own bounded exit (`Exec` tick kind 2 → `exit_leg`). It was silent about it: now `Desk.cx` (oids Lens cancelled)
+  and `Desk._cancelled_outside` → alert "its stop loss order was cancelled at the broker (not by Lens). Lens now watches …" (86f46a6,
+  deployed, lens-live restarted flat). Regression **E73** — written 1,460 / 1,460, units, chaos seed 40003 5,000 / 5,000. Lens never
+  re-places a stop the owner cancelled. Without a broker stop nothing exits while Lens is down, and on hold the exit waits.
+- Entry timing (i) is a table (`#dp-entryat-info`); `ui.Info` `wide` and every (i) now stays inside the screen (above when below is short).
