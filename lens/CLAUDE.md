@@ -3286,3 +3286,7 @@ connected, I need to refresh … need a validate button after login".
 - Tests: `tests/live/run.py` 1,040 cases (52 scenarios incl. new E52 "the default: stop rests, target watched") all pass, every money rule kept;
   `livetest_unit` ALL PASSED (no target order sent, the line ✓); new `tests/live/exec_ticks_unit.py` 9 (touched target / stop × what rests,
   trailing, closed leg). Server: needs `deploy.sh` + `lens/deploy/deploy.sh --live` (lens-live runs execute.py / orders.py).
+- **Third real run (11:29, after the deploy): stopped "No live price for NIFTY 15 Dec 26300 CE".** The picker takes a contract whose price is
+  ≤ 10 s old (`hub.snapshot` age = seconds since its last tick); a far contract with a 9-second-old price had none fresh a moment later. Now
+  `_lt_contract` prefers contracts that traded in the last 3 s (then the dearest under the cap), and `LiveTest.fresh` waits up to ~10 s
+  for a fresh price before stopping. `livetest_unit` case 8 (3 reads without a price → waits, finishes). lens-api only (no --live needed).

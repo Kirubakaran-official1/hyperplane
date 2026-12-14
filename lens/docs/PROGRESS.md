@@ -13,6 +13,7 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 **Live test: a quiet contract no longer stops it** — picks contracts trading in the last 3 s, waits ~10 s for a fresh price.
 - 2026-12-14 **Target watched by Lens while the stop rests** — Flattrade refused the target SELL as a short sale ("Margin Shortfall ₹1,84,936");
   now only the stop goes to the broker, a touched target is sold at once by Lens. Live regression 1,040 / 1,040, livetest_unit, exec_ticks_unit
   pass. Needs deploy incl. `lens/deploy/deploy.sh --live`.

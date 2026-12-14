@@ -174,9 +174,17 @@ class LiveTest:
         self.step(case, None, f"{what} — the broker accepted it ({o.status if o else 'not in the book'}); cancelled at once. Lens itself never "
                               "sends such an order (whole lots, prices on the step)", oid=oid)
 
+    def fresh(self, c, tries=10):
+        """the contract's live price, waiting up to ~10 s for a fresh one (a quiet contract can go 10 s without a trade)"""
+        for k in range(tries):
+            p = self.ltp(c)
+            if p or k == tries - 1:
+                return p
+            time.sleep(1.0)
+
     def part_never(self, avail):
         c, label = self.contract()
-        p = self.ltp(c)
+        p = self.fresh(c)
         if not p:
             raise Stopped(f"No live price for {label} — are the price feeds running?")
         if self.held(c.tsym):
@@ -389,7 +397,7 @@ class LiveTest:
         from .orders import Desk
         # a contract the free money carries with room (2026-12-14: the dearest under ₹800 was ₹799.50 against ₹881.70 free → stopped)
         c, label = self.contract(hi=min(CAP_RS, avail / 1.15) if avail is not None else CAP_RS)
-        p = self.ltp(c)
+        p = self.fresh(c)
         if not p:
             raise Stopped(f"No live price for {label} — are the price feeds running?")
         cost = p * c.lot

@@ -2159,10 +2159,12 @@ def _lt_contract(c, row, lo, hi):
             continue
         lot = int(inst["lot"])
         if m["ltp"] >= MIN_PX and lo <= m["ltp"] * lot <= hi:
-            cands.append((m["ltp"], r["label"], inst))
+            cands.append((m["ltp"], r["label"], inst, (m.get("age") or 99) <= 3))
     if not cands:
         raise RuntimeError(f"No NIFTY {tag} option with a fresh live price between ₹{lo:,.0f} and ₹{hi:,.0f} a lot — are the price feeds running?")
-    ltp, label, inst = max(cands, key=lambda x: x[0])
+    # a contract trading right now first (2026-12-14: NIFTY 26300 CE had a 9-second-old price when picked and none a moment later — "No
+    # live price"), then the dearest within the cap (nearest the money)
+    ltp, label, inst, _ = max(cands, key=lambda x: (x[3], x[0]))
     return Contract(exch=inst["exch"], tsym=inst[col], lot=int(inst["lot"]), tick=float(inst["tick"] or 0.05),
                     freeze=inst.get("freeze_qty"), label=label), label
 

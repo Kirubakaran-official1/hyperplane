@@ -127,6 +127,17 @@ def main():
     ok(asked and abs(asked[0] - 881.70 / 1.15) < 0.01, f"the contract asked for ≤ ₹{asked[0] if asked else 0:,.2f} a lot")
     ok(out == "done", f"real part done with ₹715 a lot ({out}, {summ})")
 
+    # 8. a quiet contract (2026-12-14: "No live price for NIFTY 15 Dec 26300 CE"): no fresh price for 3 reads → the test waits, then goes on
+    st, n, c = setup(si, "LT8", price=9.0)
+    reads = []
+    def quiet(cc):
+        reads.append(1)
+        return None if len(reads) <= 3 else st.ex.ltp.get(cc.tsym)
+    t = LiveTest(n, lambda hi=None: (c, c.label), quiet, settle=0.1)
+    t.funds = lambda: ({}, 881.70)
+    out, summ = t.run(["read", "never"])
+    ok(out == "done" and summ["failed"] == 0, f"a few seconds without a trade: waited and finished ({out}, {summ})")
+
     print("ALL PASSED" if not FAILS else f"{len(FAILS)} FAILED: {FAILS}", flush=True)
     raise SystemExit(1 if FAILS else 0)
 
