@@ -13,6 +13,9 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 **Brokers → Validate shows NSE and Commodity (MCX) funds** (`noren.funds(seg="COM")`, `broker_validate`; fbbd312, lens-api only).
+  Flattrade: NSE ₹131.70, Commodity ₹1,750 ✓. Shoonya: NSE ₹0.00 (the ₹500 not credited yet), the COM read timed out — Shoonya has one
+  ledger; to check if it answers seg COM at all (else drop the line for Shoonya).
 - 2026-12-14 23:31 **Shoonya :59 crude check** (Q594 OTM 5: no live price for 7450 CE → no trade, silently — to look at; Q595 OTM 2,
   SL 3 %, exit 8 min, deployment 72): order sent 23:30:59.035, Shoonya refused "Margin Shortfall ₹767, available ₹0" (the ₹500 not in
   the commodity segment / not enough) → 3 refusals → no trade, alert, nothing left open ✓. Broker-SL fill on Shoonya still untested.
