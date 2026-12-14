@@ -131,6 +131,27 @@ def clean_settings(d, positional=False):
     return out
 
 
+def from_deploy(s, started_at, today):
+    """2026-12-14 (the owner's LIVE CHECK quant, found before its first live run): a deployment started — or started again — in the middle of
+    today's session takes its first entry on the close of the minute it started in, never earlier. Before, its first step replayed the whole day
+    and every decision of the day was "new": Live would have bought and sold the morning's finished trades and entered the open one late, and
+    Paper counted the morning's trades against the day's maximum. Only today's entries move; a positional trade held from an earlier day is
+    managed as before (its entry was on an earlier day). s = the normalized strategy (changed in place); returns the start minute used."""
+    if started_at is None:
+        return s["options"]["start"]
+    try:
+        from .. import session as _ses
+        at = started_at.astimezone(fy.IST) if getattr(started_at, "tzinfo", None) else started_at
+        if at.date() != today:
+            return s["options"]["start"]
+        t0 = at.hour * 60 + at.minute - _ses.of(s["index"])["open_min"]
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return s["options"]["start"]
+    if t0 > s["options"]["start"]:
+        s["options"]["start"] = t0
+    return s["options"]["start"]
+
+
 def paper_ready(s):
     """why a quant can't run in Paper yet (None = it can)"""
     return None
@@ -234,6 +255,7 @@ class Deployment:
         st = row["strategy"]
         self.s = normalize({**st, "from": self.today.isoformat(), "to": self.today.isoformat()})
         self.idx = self.s["index"]
+        from_deploy(self.s, row.get("started_at"), self.today)
         self.lot = _lot(c, self.idx) * int(row["lot_mult"])
         self.why = paper_ready(self.s)
         self.hist = self._history()

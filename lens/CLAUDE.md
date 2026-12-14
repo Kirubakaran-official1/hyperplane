@@ -3290,3 +3290,27 @@ connected, I need to refresh … need a validate button after login".
   ≤ 10 s old (`hub.snapshot` age = seconds since its last tick); a far contract with a 9-second-old price had none fresh a moment later. Now
   `_lt_contract` prefers contracts that traded in the last 3 s (then the dearest under the cap), and `LiveTest.fresh` waits up to ~10 s
   for a fresh price before stopping. `livetest_unit` case 8 (3 reads without a price → waits, finishes). lens-api only (no --live needed).
+- **Fourth real run (11:39): PASSED — 45 ✓ · 0 ✗ · 3 notes** (no Algo ID, stop-limit skipped for funds ₹875, trips −₹9.75 before charges).
+  3 trips on NIFTY 15 Dec 26300 CE: filled 65 / 65, broker position +65, stop SL-LMT resting, target watched by Lens, trail modified and read
+  back at the broker, exit sold, stop cancelled, nothing left. What this does NOT prove (told the owner): sell legs and their margin,
+  multi-leg / straddles, positional overnight, MCX / BFO / stock options, a stop actually triggered at the broker, a lens-live restart
+  mid-trade, a whole day of a quant's own signals. Advice given: paper mode first on the chosen quant, then 1 lot live with enough money.
+
+## 2026-12-14: a deployment started mid-session trades only from that minute; the LIVE CHECK quants
+- **Found while building the owner's test quant (before its first live run):** a deployment's first step ran the engine over the whole day
+  and its `seen` set was empty, so every decision of the day was "new". Started at 12:00, Live would have bought and sold the morning's
+  finished trades and entered the open one hours late; Paper counted the morning's trades against the day's maximum (the always-true test
+  quant had used its 5 by 10:00). `paper.from_deploy(s, started_at, today)` (called in `Deployment.__init__`): when `started_at` (set at
+  Deploy and at Start) is today, the strategy's `options.start` = max(its own, the session minute it started in) → the first signal is that
+  minute's close, filled the next minute. A positional trade held from an earlier day is unchanged; a lens-live restart keeps the same
+  start (started_at does not change). Test `backend/tests/live/deploy_start_unit.py` (rule + the engine on the last stored NIFTY day:
+  deployed 12:00 → entries 12:01 …, 5 trades). Live regression 1,040 / 1,040, livetest_unit, exec_ticks_unit pass. Needs lens-live restarted
+  (`--live`).
+- **`deploy/live_check_quants.py`** (run once on the server: `docker compose exec -T lens-api python - < deploy/live_check_quants.py`) adds,
+  for the Lens user who owns the Flattrade account, folder LIVE CHECK: "LIVE CHECK - all exits" (Paper + Live: NIFTY nearest weekly,
+  always-true entry, 2 BUY legs CE / PE premium AT OR BELOW ₹6 — SL 10 / 12 %, TP 10 %, trails 5·3 / 4·2, re-entry after SL —, adjustments
+  close leg 2 at +6 % / open leg 3 when leg 2 is out, Exit when 6 minutes after leg 2, trade SL ₹60, day SL ₹300, 5 trades a day) and
+  "LIVE CHECK - sell legs (paper only)" (sold legs ≤ ₹20). "Nearest ₹5" was rejected: early in an expiry week no ₹5 option lies inside the
+  ±20 strikes and the nearest was ₹30 – 58 (₹6,750 for two legs); "at or below" never exceeds the cap — no option that cheap = no trade.
+  Backtest 1 – 11 Dec: 30 trades on 6 days, every path fired (SL 16, TP 20, trailing hit 5, re-entries 10, adjustment legs 13, Exit when,
+  trade SL). After the test the owner must STOP both deployments, or they trade again the next day.

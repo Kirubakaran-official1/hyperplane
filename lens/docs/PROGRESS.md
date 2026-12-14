@@ -13,6 +13,10 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## Done recently (newest first)
+- 2026-12-14 **Mid-session deployments start from their own minute** (`paper.from_deploy`): a fresh deployment replayed the whole day —
+  Live would have sent orders for the morning's finished signals. `deploy_start_unit` + live regression 1,040 / 1,040 pass. Needs push +
+  `lens/deploy/deploy.sh --live`. **LIVE CHECK quants** (`deploy/live_check_quants.py`): one buy-only quant for Paper + Live (₹6 cap, fits
+  ₹875) and a sell-legs one for Paper; every exit path fires in the 1 – 11 Dec backtest.
 - 2026-12-14 **Live test: a quiet contract no longer stops it** — picks contracts trading in the last 3 s, waits ~10 s for a fresh price.
 - 2026-12-14 **Target watched by Lens while the stop rests** — Flattrade refused the target SELL as a short sale ("Margin Shortfall ₹1,84,936");
   now only the stop goes to the broker, a touched target is sold at once by Lens. Live regression 1,040 / 1,040, livetest_unit, exec_ticks_unit
@@ -106,8 +110,13 @@ _Last updated: 2026-12-14_
 - Nothing. Laptop day-file shrinking finished 13 Dec 13:28: 250 / 250 scripts in format 2, `data/blocks` = 5.8 GB.
 
 ## Pending
-0. **14 Dec, market hours: the Flattrade Live test from the server** (₹1,000 loaded) — Read + Orders that cannot fill, then Real × 1 – 2;
-   Shoonya Read only. Look at every ✗ / note with the owner; the orders.py fixes reach lens-live with that deploy.
+0. **Flattrade Live test PASSED 14 Dec 11:39** (server, after the quiet-contract deploy): 45 ✓ · 0 ✗ · 3 notes (no Algo ID — not
+   needed; stop-limit skipped — ₹875 free; trips −₹9.75). 3 real NIFTY CE buy trips: fill, broker position, stop resting, target watched by
+   Lens, trail modified at the broker, exit, cleanup. Proves the wire for a 1-lot option BUY only. Not yet proven live: sell legs (margin),
+   multi-leg / straddles, positional overnight, MCX / BFO / stock options, a stop actually triggered at the broker, a restart mid-trade.
+   Advised: paper mode on the chosen quant first, then 1 lot live with enough funds; Shoonya Read only still to run.
+   **Today:** owner deploys the fix (--live), runs `deploy/live_check_quants.py`, deploys "LIVE CHECK - all exits" in Paper + Live
+   (Flattrade, 1 lot, day max loss ₹300) and the sell one in Paper; compare Paper vs Live trades; STOP all three afterwards.
 1. Owner: push the finder (both versions), improve one thing, the finder engine and the LENS Agent + deploy on the server (steps above).
 2. Owner follow-ups: real auto-login results on the server after the latest fixes; Telegram bot settings in the server's `lens/.env`.
 3. Aroon "equal = above" (strategy._aroon_equal): goes to the server with the owner's next push + deploy (lens-live too). Q550's run 1064 keeps
