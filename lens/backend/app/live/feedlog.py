@@ -2,7 +2,7 @@
 streaming — whatever is connected"). Reads live_feed_minutes (one row a vendor a minute, written by the hub) and gives each market minute of
 each vendor one state:
   ok    — connected the whole minute and its prices came in, no instrument left quiet while the other vendor's prices came;
-  gaps  — connected, but some instruments were quiet ≥ 3 s while the other vendor ticked them (more than GAP_MIN, or GAP_SHARE of subscribed);
+  gaps  — connected, but some instruments were quiet ≥ 3 s while the other vendor ticked them (more than GAP_MIN and more than GAP_SHARE of subscribed);
   down  — not connected for part of the minute (< UP_SHARE of it), or connected with no price at all;
   none  — no record: the live service itself was not running.
 A market minute = any vendor had prices in it, or a weekday minute of the NSE session (09:15 – 15:29) on a day some vendor had prices (so a
@@ -11,7 +11,8 @@ connected at some point that day ("whatever is connected")."""
 from datetime import date
 
 UP_SHARE = 0.8
-GAP_MIN, GAP_SHARE = 3, 0.02
+GAP_MIN, GAP_SHARE = 3, 0.15      # (measured on the server 2026-12-15: a healthy minute leaves 1 – 5 % of 4,488 instruments quiet on
+                                  # one feed — thin options; healthy days peak at ~10 %; real trouble 50 – 87 % — 11 Dec 2,224 – 2,509, 13 Dec 3,901)
 NSE = (9 * 60 + 15, 15 * 60 + 30)
 STATES = ("ok", "gaps", "down", "none")
 

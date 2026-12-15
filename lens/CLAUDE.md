@@ -3797,7 +3797,8 @@ went down.
   two delay histograms (Rust `lc_bars_hist`, core **VERSION 23**; `LiveBars.hist`) through `hub._pct` = live.rs `pct` (the same rule as the
   day's numbers). The schema is applied by lens-api at start (`db.py` runs `live_hub.SCHEMA`), the rows come only once lens-live runs this code.
 - **States** (`live/feedlog.py`, pure): each market minute of each vendor → ok (connected ≥ 80 % of the minute, prices came, quiet
-  instruments ≤ max(3, 2 % of subscribed) — quiet = no price for 3 s while the other vendor had one) · gaps (connected, more quiet) · down
+  instruments ≤ max(3, 15 % of subscribed — measured on the server: a healthy minute 1 – 5 % of 4,488, healthy days peak ~10 %,
+  real trouble 50 – 87 %) — quiet = no price for 3 s while the other vendor had one) · gaps (connected, more quiet) · down
   (connected < 80 % or no price) · none (no row: lens-live was not running; left out of the %). Market minutes = minutes any vendor had
   prices + the NSE session 09:15 – 15:29 on weekdays; a day no vendor had prices is skipped (holiday); a vendor is shown for a day only if it
   was connected at some point ("whatever is connected"). Per day: % fine of recorded minutes, down / gaps minutes, typical delay (median of

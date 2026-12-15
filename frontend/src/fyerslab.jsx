@@ -1400,8 +1400,8 @@ export function FeedReliability({ api }) {
       <p>Every minute the live service writes down, for each connected feed: how long it was connected, how many prices came in, how late they
         came (the typical delay and the worst 1%), and how many instruments went quiet for 3 seconds or more while the other feed still had prices
         for them.</p>
-      <p><b>Streaming</b>: connected the whole minute, prices came in, nothing missing. <b>Gaps</b>: connected, but more than 3 instruments (or 2% of
-        those subscribed) were quiet while the other feed had their prices. <b>Down</b>: not connected for more than a fifth of the minute, or no price
+      <p><b>Streaming</b>: connected the whole minute, prices came in, nothing missing. <b>Gaps</b>: connected, but more than 15% of the subscribed
+        instruments were quiet while the other feed had their prices (a few quiet ones are normal — thin options; a healthy minute has 1 – 5%). <b>Down</b>: not connected for more than a fifth of the minute, or no price
         at all. <b>No record</b>: the live service itself was not running (a restart or an update) — left out of the percentage.</p>
       <p>Market minutes: every minute either feed had prices, plus the NSE session (09:15 – 15:29) on weekdays — so a holiday never counts, and a
         feed that stays down through the session does. A feed is shown for a day only if it was connected at some point that day. Kept for 90 days.</p>
