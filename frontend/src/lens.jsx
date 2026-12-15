@@ -7,7 +7,7 @@
 import React, { useEffect, useState } from "react";
 import { exportRows } from "./access.jsx";
 import { fmtDay } from "./access/shared.jsx";
-import { FyersLab, DhanAdmin, UpstoxAdmin, LiveFeeds } from "./fyerslab.jsx";
+import { FyersLab, DhanAdmin, LiveFeeds } from "./fyerslab.jsx";
 
 const CSS = `
 .ln-adm{padding:14px 18px 40px;display:flex;flex-direction:column;gap:12px}
@@ -145,7 +145,7 @@ export function LensAdmin({ api, notify }) {
   useEffect(() => { loadSum(); }, []);
   const fs = fst && fst.settings, stored = fst ? fst.manifest.reduce((a, r) => a + (["done", "no_data"].includes(r.status) ? +r.bytes : 0), 0) : 0;
   const run = fst && fst.jobs.find(j => ["queued", "running"].includes(j.status) && ["bulk", "update", "nightly", "delete"].includes(j.kind));
-  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers & limits"], ["dhan", "Dhan"], ["upstox", "Upstox"], ["livefeeds", "Live feeds"], ["people", "People"], ["logins", "Sign-ins"]];
+  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers login"], ["dhan", "Dhan login"], ["livefeeds", "Live feeds"], ["people", "People"], ["logins", "Sign-ins"]];
   return (
     <div className="ln-adm" id="adm-lens">
       <style>{CSS}</style>
@@ -168,7 +168,6 @@ export function LensAdmin({ api, notify }) {
         {tab === "livefeeds" && <LiveFeeds api={api} notify={notify}/>}
         {tab === "people" && <People api={api} notify={notify} onChanged={loadSum} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
         {tab === "dhan" && <DhanAdmin api={api} notify={notify}/>}
-        {tab === "upstox" && <UpstoxAdmin api={api} notify={notify}/>}
         {tab === "logins" && <SignIns api={api} notify={notify} who={who} onClear={() => setWho(null)}/>}
         <FyersLab api={api} notify={notify} view={["data", "update", "blocks", "fyers"].includes(tab) ? tab : "none"} onStatus={setFst}/>
       </>}

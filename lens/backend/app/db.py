@@ -130,8 +130,6 @@ def init_db():
         _run(c, live_accounts.SCHEMA)
         from . import dhan                                # Dhan: the admin's second data source (sealed token)
         _run(c, dhan.SCHEMA)
-        from . import upstox                              # Upstox: the admin's source for expired contracts Fyers lacks
-        _run(c, upstox.SCHEMA)
         from . import futfill                             # missing futures days from Fyers' continuous series (2026-12-10)
         _run(c, futfill.SCHEMA)
         from .live import hub as live_hub                 # Lens Live: feed stats, the per-person Live switch (2026-12-10)

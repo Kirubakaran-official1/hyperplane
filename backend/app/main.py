@@ -1763,7 +1763,6 @@ def lens_fyers_job(jid: int, body: dict = Body(default={}), user=Depends(admin_u
 
 # Dhan (Lens, 2026-12-09): the admin's second data source beside Fyers — save / check / remove; the token never comes back
 LENS_DHAN_POST = {"settings", "check", "remove"}
-LENS_UPSTOX_POST = {"settings", "login", "code", "check", "remove"}
 
 
 @app.get("/api/admin/lens/dhan")
@@ -1778,18 +1777,6 @@ def lens_dhan_post(action: str, body: dict = Body(default={}), user=Depends(admi
     if action not in LENS_DHAN_POST:
         raise HTTPException(404, "Not found")
     return _lens(f"/internal/admin/dhan/{action}", "POST", body, who=user["name"])
-
-
-@app.get("/api/admin/lens/upstox")
-def lens_upstox_status(user=Depends(admin_user)):
-    return _lens("/internal/admin/upstox")
-
-
-@app.post("/api/admin/lens/upstox/{action}")
-def lens_upstox_post(action: str, body: dict = Body(default={}), user=Depends(admin_user)):
-    if action not in LENS_UPSTOX_POST:
-        raise HTTPException(404, "Not found")
-    return _lens(f"/internal/admin/upstox/{action}", "POST", body, who=user["name"])
 
 
 # the script list (Lens): indices + F&O stocks — refresh from Fyers' public lists, a stock's options on / off, a spot-only stock added

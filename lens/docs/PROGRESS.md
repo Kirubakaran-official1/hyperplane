@@ -21,6 +21,7 @@ _Last updated: 2026-12-15_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-15 **Lens admin**: switching prices Fyers ↔ Dhan now asks in a pop-up first; Upstox removed (tab, routes, code); tabs renamed **Fyers login** / **Dhan login**.
 - 2026-12-15 **Streaming reliability charts** (Hyperplane ⚙ Admin → Lens admin → Live feeds): every minute of each connected feed (Fyers, Dhan) is recorded — connected, prices, delay, gaps; a 30-day line per feed and a day view (minute strip + delay + the times not fine). Fills from the next lens-live start (`deploy.sh --live` after the close). Tests: feedlog 11, hub 11, browser 26.
 - 2026-12-15 **Timeframe rule**: a check box "Keep most indicators on one timeframe" + a slider (80 % default) in the template card, the genetic optimization, the genetic mutation and the adjustment research — every quant handed back keeps at least that share on one interval (or the starting quant's own share if it mixes more); the template maker composes per interval. Unticked = as before. Tests: tf_unit (all modes), tf_ui 35/35.
 - 2026-12-15 **Aroon = Quantman's** (the last n candles ÷ n − 1): found from Qubit's export of Q648 (the reverse CE's 30-min Aroon exit 30 min late in Lens, 12 of 12 fixed); Q550 vs Quantman identical 110 → 114, Lens-only 15 → 6. Aroon quants: Copy and edit → run for new numbers.

@@ -3814,3 +3814,14 @@ went down.
 - Tests (scratchpad): `feedlog_unit.py` (11: states, holidays, a feed never connected, Saturday, the percentile rule), `hub_minutes_unit.py`
   (11, the real Rust bar builder: the minute's ticks / own delay / seconds connected, stored and read back), `lfr_ui.py` (26, made-up rows
   dated Jan 2001, removed after: the API, refusals, both charts, tiles, tooltip, ‹, a Fyers-only day, (i), phone, console).
+
+## 2026-12-15: the price-vendor switch asks first; Upstox removed; tabs "Fyers login" / "Dhan login"
+- **Prices from Fyers / Dhan** (Hyperplane `fyerslab.jsx` `LiveFeeds`, owner: "a pop-up confirmation — don't switch directly"): clicking the
+  vendor not in use opens a centred pop-up `#lf-prim-pop` "Switch prices to Dhan?" — what changes (every running quant's bars, indicators and
+  stops from the next minute; the other becomes the backup), both feeds' state now (`#lf-prim-state`), a red warning when the new one is not
+  connected (`#lf-prim-warn`), Cancel `#lf-prim-no` / Escape send nothing, `#lf-prim-yes` sends the switch. The vendor already in use does
+  nothing. Test (scratchpad) `prim_ui.py` (16, a made-up health answer — lens-live does not run on the laptop — and the request caught).
+- **Upstox removed** (owner: "not useful"): `lens/backend/app/upstox.py`, its `/internal/admin/upstox*` routes, the schema call in `db.py`,
+  Hyperplane's `/api/admin/lens/upstox*` proxy and `UpstoxAdmin` (the round 2026-12-10 notes above are history). The table `upstox_settings`
+  is left in the database as it was (it may hold the sealed key; nothing reads it) — `DROP TABLE upstox_settings` if it should go too.
+- **Lens admin tab names**: "Fyers & limits" → **Fyers login**, "Dhan" → **Dhan login** (`lens.jsx` tabs; ids `ln-tab-fyers` / `ln-tab-dhan` unchanged).

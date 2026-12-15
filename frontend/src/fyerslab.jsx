@@ -901,7 +901,7 @@ export function FyersLab({ api, notify, view = "data", onStatus }) {
 
 // Dhan (owner 2026-12-09: "if Fyers is in the admin, keep Dhan there as well … only the admin can load the data … one data set, not two").
 // One account for the whole of Lens; the token and keys are saved encrypted and never come back to this page.
-// ── one pattern for every data vendor (owner 2026-12-10: "Fyers, Dhan and Upstox the same in UX, content and tabs"): a status strip
+// ── one pattern for every data vendor (owner 2026-12-10: "Fyers, Dhan … the same in UX, content and tabs"; Upstox removed 2026-12-15): a status strip
 // (Connection · Sign-in ends · Plan · Requests today), then the sub-tabs Connection · Usage & limits · Fill the gaps (Fyers keeps its extras) ──
 export function VendorStrip({ id, tiles }) {
   return <div className="fl-k dh-strip" id={id}>{tiles.map(([label, value, small, cls]) =>
@@ -987,91 +987,6 @@ export function DhanAdmin({ api, notify }) {
         ["Average answer time", `${u.avg_ms || 0} ms`, "today"],
         ["Last 60 minutes", `${peak}/min peak`, `${(u.per_min || []).length} busy minutes`]]}/>}
       {tab === "gaps" && <DhanFill d={d} busy={busy || busyJob} post={post}/>}
-    </div>);
-}
-
-// Upstox (owner 2026-12-10): the same pattern. The API key + secret are saved once (sealed); its sign-in needs your browser each day
-// (Connect → sign in at Upstox → paste the address the browser lands on), so Automatic is not offered.
-export function UpstoxAdmin({ api, notify }) {
-  const [d, setD] = useState(null), [f, setF] = useState({ api_key: "", api_secret: "", redirect_uri: "" }), [busy, setBusy] = useState(false), [link, setLink] = useState("");
-  const [tab, setTab] = useState("connect");
-  const load = () => api("/api/admin/lens/upstox").then(r => { setD(r); setF(x => ({ ...x, api_key: x.api_key || r.api_key, redirect_uri: x.redirect_uri || r.redirect_uri })); })
-    .catch(e => notify(e.message, "err"));
-  useEffect(() => { load(); }, []);
-  const post = async (path, json, ok) => {
-    setBusy(true);
-    try { const r = await api(`/api/admin/lens/upstox/${path}`, { method: "POST", json }); if (r && r.set) setD(r); if (ok) notify(ok); return r; }
-    catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
-  };
-  if (!d) return <div className="ln-empty">Loading…</div>;
-  const keys = d.api_key && d.set.api_secret, ex = d.expired || {}, mode = d.mode || "manual", lim = d.limits || {};
-  const ok = d.set.access_token && d.check_ok && !d.check_note;
-  const stateTxt = !keys ? "Not set up" : !d.set.access_token ? "Keys saved · sign in" : d.check_ok == null ? "Signed in · not checked" : ok ? "Working" : d.check_ok ? "Signed in · see the note" : "Not working";
-  const plus = Object.values(ex).some(v => v && !v.error && v.n);
-  const copy = t => navigator.clipboard && navigator.clipboard.writeText(t).then(() => notify("Copied"));
-  return (
-    <div className="fl" id="up">
-      <style>{CSS}</style>
-      <VendorStrip id="up-strip" tiles={[
-        ["Connection", stateTxt, (d.profile && d.profile.user_id ? `Client ${d.profile.user_id}` : "Sign in below") + (d.checked_at ? ` · checked ${fmtDT(d.checked_at)}` : ""), ok ? "dh-ok" : "dh-bad"],
-        ["Sign-in ends", d.token_at ? "03:30 next morning" : "—", d.token_at ? `signed in ${fmtDT(d.token_at)}` : mode === "paused" ? "paused" : "you sign in each day"],
-        ["Plan", plus ? "Upstox Plus" : "Upstox", plus ? "expired contracts available" : "expired contracts need Plus"],
-        ["Requests today", "—", "no data loads from Upstox yet"]]}/>
-      <VendorTabs id="up-tab" tab={tab} setTab={setTab} tabs={VTABS}/>
-      {d.check_note && <div className="fl-warn" id="up-note">{d.check_note}</div>}
-      {tab === "connect" && <div className="fl-grid3">
-        <div className="fl-card" id="up-acc"><h3>Upstox app</h3>
-          <p>Make an app at <b>account.upstox.com/developer/apps</b> (Upstox web → My Account → Apps → New app). Put this Redirect URL in it, exactly:</p>
-          <div className="fl-row"><code id="up-redir-show" style={{ fontSize: 12 }}>{f.redirect_uri || d.redirect_uri}</code>
-            <button type="button" className="ln-btn" onClick={() => copy(f.redirect_uri || d.redirect_uri)}>Copy</button></div>
-          <label className="fl-f"><span>API key</span><input id="up-key" value={f.api_key} onChange={e => setF({ ...f, api_key: e.target.value.trim() })} autoComplete="off" placeholder="From the app's page"/></label>
-          <label className="fl-f"><span style={{ display: "flex", alignItems: "center", gap: 6 }}>API secret{d.set.api_secret && <span className="fl-pill on">saved</span>}</span>
-            <input id="up-secret" type="password" value={f.api_secret} onChange={e => setF({ ...f, api_secret: e.target.value })} autoComplete="new-password"
-              placeholder={d.set.api_secret ? "Saved — type a new value to replace it" : "From the app's page"}/></label>
-          <label className="fl-f"><span>Redirect URL</span><input id="up-redir" value={f.redirect_uri} onChange={e => setF({ ...f, redirect_uri: e.target.value.trim() })} autoComplete="off"/>
-            <small style={{ fontWeight: 500, color: "var(--t3)" }}>Must be the same as in the Upstox app. The page does not need to open — you only copy its address.</small></label>
-          <div className="fl-row">
-            <button type="button" className="ln-btn go" id="up-save" disabled={busy || !f.api_key} onClick={async () => {
-              if (await post("settings", { api_key: f.api_key, redirect_uri: f.redirect_uri, ...(f.api_secret.trim() ? { api_secret: f.api_secret.trim() } : {}) }, "Saved")) setF(x => ({ ...x, api_secret: "" }));
-            }}>Save</button>
-            {keys && <button type="button" className="ln-btn" id="up-remove" disabled={busy} onClick={() => {
-              if (window.confirm("Remove Upstox from Lens? The saved keys and token are deleted.")) post("remove", {}, "Upstox removed").then(() => setF({ api_key: "", api_secret: "", redirect_uri: "" }));
-            }}>Remove Upstox</button>}
-          </div>
-        </div>
-        <div className="fl-card" id="up-conn"><h3>Connection</h3>
-          <div className="fl-row"><span className={`fl-pill ${ok ? "on" : "off"}`} id="up-state">{stateTxt}</span></div>
-          <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--t2)", lineHeight: 1.7 }}>
-            <li>Click <b>Connect Upstox</b> — Upstox's sign-in opens in a new tab.</li>
-            <li>Sign in there. The tab then goes to the Redirect URL (it may show "can't be reached" — that is fine).</li>
-            <li>Copy the whole address from that tab's address bar (it has <code>code=</code>) and paste it below within 10 minutes.</li></ol>
-          <div className="fl-row"><button type="button" className="ln-btn go" id="up-connect" disabled={busy || !keys} onClick={async () => {
-            const w = window.open("about:blank", "_blank"); const r = await post("login", {});
-            if (r && r.url) { if (w) w.location = r.url; else window.location.href = r.url; } else if (w) w.close(); }}>Connect Upstox</button></div>
-          <label className="fl-f"><span>Paste the address here</span><input id="up-link" value={link} onChange={e => setLink(e.target.value)} placeholder="https://127.0.0.1/upstox?code=…&state=…" autoComplete="off"/></label>
-          <div className="fl-row"><button type="button" className="ln-btn go" id="up-finish" disabled={busy || !link.trim()} onClick={async () => {
-              if (await post("code", { link: link.trim() }, "Upstox connected")) setLink(""); }}>Finish connecting</button>
-            <button type="button" className="ln-btn" id="up-check" disabled={busy || !d.set.access_token} onClick={() => post("check", {}, "Checked with Upstox")}>Check with Upstox</button></div>
-        </div>
-        <div className="fl-card" id="up-auto"><h3>Daily sign-in</h3>
-          <ModeSeg id="up-mode" mode={mode} busy={busy} off={["auto"]} onPick={m => post("settings", { mode: m }, "Saved")}/>
-          <p>{MODE_TXT[mode]} Automatic is not offered: Upstox's sign-in needs your browser every day.</p>
-          <p id="up-auto-t"><b>Last sign-in:</b> {d.token_at ? fmtDT(d.token_at) : "not yet"}</p>
-        </div>
-      </div>}
-      {tab === "usage" && <UsageTiles id="up-usage" tiles={[
-        ["Requests today", "—", "no data loads from Upstox yet"],
-        ["Per second", lim.per_sec || 50, "Upstox's limit"],
-        ["Per minute", lim.per_min || 500, "Upstox's limit"],
-        ["Per 30 minutes", inr(lim.per_30min || 2000), "Upstox's limit"]]}/>}
-      {tab === "gaps" && <div className="fl-card" id="up-exp"><h3>Fill the gaps from Upstox</h3>
-        <p>Needs <b>Upstox Plus</b> (Upstox app → Get Plus). Upstox's expired contracts start in Oct 2024, so it cannot fill the Sep 2023 days — Dhan does.
-          A loader from Upstox is not built yet; Fyers stays the one data set.</p>
-        {Object.keys(ex).length ? <table className="ln-t" id="up-exp-t"><thead><tr><th>Index</th><th>Expiries at Upstox</th><th>From</th><th>To</th></tr></thead><tbody>
-          {Object.entries(ex).map(([k, v]) => <tr key={k}><td><b>{k}</b></td>{v.error ? <td colSpan={3} style={{ color: "var(--t3)" }}>{v.error}</td>
-            : <><td>{v.n}</td><td>{v.first || "—"}</td><td>{v.last || "—"}</td></>}</tr>)}</tbody></table>
-          : <p style={{ color: "var(--t3)" }}>Shown after the first sign-in.</p>}
-      </div>}
     </div>);
 }
 
@@ -1193,8 +1108,8 @@ function FyersFill({ st, busy, run }) {
 // Lens Live — the two vendors' live feeds side by side (2026-12-10, owner: "two data sources is most trustable … compare the reliability,
 // trust and speed"): today's state of each feed and the last 30 days, with a plain verdict.
 export function LiveFeeds({ api, notify }) {
-  const [d, setD] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
-  const setPrim = async v => { setBusy(true); try { await api("/api/admin/lens/live/primary", { method: "POST", json: { primary: v } });
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [ask, setAsk] = useState(null);
+  const setPrim = async v => { setAsk(null); setBusy(true); try { await api("/api/admin/lens/live/primary", { method: "POST", json: { primary: v } });
     notify && notify(`Prices now from ${v === "fyers" ? "Fyers" : "Dhan"} (within a minute)`); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const load = () => api("/api/admin/lens/live/health").then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); const h = setInterval(load, 5000); return () => clearInterval(h); }, []);
@@ -1230,10 +1145,24 @@ export function LiveFeeds({ api, notify }) {
       <div className="fl-card" id="lf-primary"><h3>Prices from</h3>
         <span className="ln-chips fl-seg" role="radiogroup" aria-label="The vendor whose prices Lens uses">{["fyers", "dhan"].map(v =>
           <button key={v} type="button" id={`lf-prim-${v}`} className={(d.primary_set || "fyers") === v ? "on" : ""} disabled={busy}
-            onClick={() => setPrim(v)}>{v === "fyers" ? "Fyers" : "Dhan"}</button>)}</span>
+            onClick={() => v !== (d.primary_set || "fyers") && setAsk(v)}>{v === "fyers" ? "Fyers" : "Dhan"}</button>)}</span>
         <p>Lens uses this vendor's prices for every bar, indicator and stop. The other one is the backup: if this one goes quiet on an
           instrument for 3 seconds, the backup's prices carry on for it until this one is back. With only one connected, Lens still works.
           {d.primary && d.primary !== (d.primary_set || "fyers") ? " (Switching — the live service picks it up within a minute.)" : ""}</p></div></div>
+    {ask && (() => { const nm = x => x === "fyers" ? "Fyers" : "Dhan", from = d.primary_set || "fyers", to = ask, st = (f[to] || {}).status;
+      const up = st === "connected", other = (f[from] || {}).status === "connected";
+      return <Modal id="lf-prim-pop" title={`Switch prices to ${nm(to)}?`} onClose={() => setAsk(null)}
+        foot={<div className="fl-row" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="ln-btn" id="lf-prim-no" onClick={() => setAsk(null)}>Cancel</button>
+          <button type="button" className="ln-btn go" id="lf-prim-yes" disabled={busy} onClick={() => setPrim(to)}>Switch to {nm(to)}</button></div>}>
+        <p>Every bar, indicator and stop of every running quant will use <b>{nm(to)}</b>'s prices from the next minute (within a minute).
+          {other ? <> {nm(from)} becomes the backup: if {nm(to)} goes quiet on an instrument for 3 seconds, {nm(from)}'s prices carry on for it.</> : ""}</p>
+        <p id="lf-prim-state">{nm(to)} now: <b style={{ color: up ? "var(--long)" : "var(--short)" }}>{up ? "Connected" : (st || "not connected")}</b>
+          {up ? ` · ${inr((f[to] || {}).seen)} instruments ticking · delay ${ms((f[to] || {}).delay_p50)}` : ""}
+          {" · "}{nm(from)} now: {other ? "Connected" : ((f[from] || {}).status || "not connected")}</p>
+        {!up && <div className="fl-warn" id="lf-prim-warn">{nm(to)} is not connected right now. Until it is, Lens keeps going on {other ? `${nm(from)}'s prices (the backup)` : "no live prices"} — switch only if you are sure.</div>}
+        <p style={{ color: "var(--t3)" }}>Bars already closed today stay as they were; only the minutes from the switch on use the new prices.</p>
+      </Modal>; })()}
     <FeedReliability api={api}/>
     <div className="fl-card" id="lf-days"><h3>Reliability by day</h3>
       <table className="ln-t"><thead><tr><th>Day</th><th>Fyers delay</th><th>Dhan delay</th><th>Fyers gaps</th><th>Dhan gaps</th><th>Reconnects F · D</th><th>Verdict</th></tr></thead><tbody>

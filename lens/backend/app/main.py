@@ -27,7 +27,6 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import fyers as fy
-from . import upstox as _upstox                                                  # the admin's Upstox (expired contracts, 2026-12-10)
 from . import dhanfill as _dhanfill                                              # Dhan fills what Fyers lacks (2026-12-10)
 from . import dhan as _dhan                                                      # the admin's second data source (2026-12-09)
 from .db import init_db, pool
@@ -1391,74 +1390,6 @@ def dhan_remove(who=Depends(hp_admin)):
     with pool.connection() as c:
         _dhan.remove(c, who)
         return _dhan_view(c)
-
-
-# Upstox (owner 2026-12-10): the admin's source for what Fyers does not have — one account; secret and token sealed, never sent back
-class UpstoxIn(Model):
-    mode: str | None = Field(None, pattern="^(auto|manual|paused)$")
-    api_key: str | None = Field(None, max_length=200)
-    api_secret: str | None = Field(None, max_length=300)
-    redirect_uri: str | None = Field(None, max_length=300, pattern=r"^https?://\S+$")
-
-
-class UpstoxCode(Model):
-    link: str = Field(..., max_length=4000)
-
-
-@app.get("/internal/admin/upstox")
-def upstox_status(_=Depends(hp_admin)):
-    with pool.connection() as c:
-        return _upstox.out(_upstox.row(c))
-
-
-@app.post("/internal/admin/upstox/settings")
-def upstox_settings(body: UpstoxIn, who=Depends(hp_admin)):
-    with pool.connection() as c:
-        r = _upstox.row(c)
-        key, sec = (body.api_key or "").strip(), (body.api_secret or "").strip()
-        if body.mode and not key and not sec and not body.redirect_uri:              # only the sign-in switch
-            c.execute("UPDATE upstox_settings SET mode = %s, updated_by = %s, updated_at = now() WHERE id = 1", (body.mode, who))
-            return _upstox.out(_upstox.row(c))
-        if not (key or r["api_key"]):
-            raise HTTPException(422, "Give the API key")
-        if not (sec or "api_secret" in r["sealed"]):
-            raise HTTPException(422, "Give the API secret")
-        _upstox.save(c, key, sec, (body.redirect_uri or "").strip(), who)
-        return _upstox.out(_upstox.row(c))
-
-
-@app.post("/internal/admin/upstox/login")
-def upstox_login(_=Depends(hp_admin)):
-    with pool.connection() as c:
-        try:
-            return _upstox.login_url(c)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-
-
-@app.post("/internal/admin/upstox/code")
-def upstox_code(body: UpstoxCode, _=Depends(hp_admin)):
-    with pool.connection() as c:
-        try:
-            return _upstox.finish_from_link(c, body.link)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-
-
-@app.post("/internal/admin/upstox/check")
-def upstox_check(_=Depends(hp_admin)):
-    with pool.connection() as c:
-        try:
-            return _upstox.check(c)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-
-
-@app.post("/internal/admin/upstox/remove")
-def upstox_remove(who=Depends(hp_admin)):
-    with pool.connection() as c:
-        _upstox.remove(c, who)
-        return _upstox.out(_upstox.row(c))
 
 
 class FyersSettingsIn(Model):
