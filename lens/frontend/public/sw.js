@@ -14,6 +14,8 @@ self.addEventListener("push", e => {
   try { m = e.data ? e.data.json() : {}; } catch { m = { title: "Lens", body: e.data ? e.data.text() : "" }; }
   e.waitUntil(self.registration.showNotification(m.title || "Lens", {
     body: m.body || "", icon: "/icons/icon-192.png", badge: "/icons/badge-96.png", tag: m.tag || undefined, renotify: !!m.tag,
+    // a failure that needs you (owner 2026-12-15: "ring like a call"): stays until opened, a long call-like vibration
+    requireInteraction: !!m.urgent, vibrate: m.urgent ? [800, 400, 800, 400, 800, 400, 800, 400, 800] : [200],
     data: { url: typeof m.url === "string" && m.url.startsWith("/") ? m.url : "/inbox" } }));
 });
 self.addEventListener("notificationclick", e => {

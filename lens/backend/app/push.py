@@ -62,7 +62,7 @@ PUSH_HOSTS = ("fcm.googleapis.com", "android.googleapis.com", ".push.apple.com",
 MAX_TEXT = 300
 FCM_CREDENTIALS = os.environ.get("FCM_CREDENTIALS", "/run/lens-firebase/service-account.json")
 # the Android channels the Lens app makes: which one a message rings in
-CHANNELS = ("trades", "safety", "login", "research", "system")
+CHANNELS = ("urgent", "trades", "safety", "login", "research", "system")
 
 
 def b64u(b):
@@ -229,6 +229,16 @@ def fcm_send(sub, payload, ttl=3600):
         return 0
 
 
+URGENT_CATS = ("safety", "broker", "data", "system")
+
+
+def urgent(n):
+    """a failure that needs the person (owner 2026-12-15: "a call to my mobile if anything fails" → "the app rings like a call"): a notice
+    of Orders & safety / Broker login / Data login / System that needs a look or needs them now — the Lens app rings in its urgent channel
+    until it is opened; on Web Push it stays on screen and vibrates like a call"""
+    return n.get("sev") in ("warn", "alert") and n.get("cat") in URGENT_CATS
+
+
 def channel_of(cat):
     return {"live": "trades", "paper": "trades", "safety": "safety", "broker": "login", "data": "login", "research": "research"}.get(cat, "system")
 
@@ -275,7 +285,7 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
     c.execute("UPDATE lens_inbox n SET pushed_at = now() WHERE pushed_at IS NULL AND (read_at IS NOT NULL OR done_at IS NOT NULL "
               "OR updated_at < now() - interval '30 minutes' OR NOT (EXISTS (SELECT 1 FROM lens_push_web s WHERE s.user_id = n.user_id) "
               "OR EXISTS (SELECT 1 FROM lens_push_app a WHERE a.user_id = n.user_id)))")
-    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.title, n.body, p.phone FROM lens_inbox n LEFT JOIN lens_inbox_prefs p ON p.user_id = n.user_id "
+    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.sev, n.title, n.body, p.phone FROM lens_inbox n LEFT JOIN lens_inbox_prefs p ON p.user_id = n.user_id "
                      "WHERE n.pushed_at IS NULL ORDER BY n.id LIMIT %s FOR UPDATE OF n SKIP LOCKED", (limit,)).fetchall()
     if not rows:
         return 0, 0
@@ -287,6 +297,8 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
             continue
         head, text = phone_text(r)
         payload = {"title": head, "body": text, "url": f"/inbox?n={r['id']}", "tag": f"n{r['id']}", "cat": channel_of(r["cat"])}
+        if urgent(r):
+            payload.update(urgent=True, cat="urgent")
         subs = c.execute("SELECT id, endpoint, p256dh, auth FROM lens_push_web WHERE user_id = %s", (r["user_id"],)).fetchall() if keys else []
         apps = c.execute("SELECT id, token, key FROM lens_push_app WHERE user_id = %s", (r["user_id"],)).fetchall()
         res = [_settle(c, "lens_push_web", x["id"], sender(x, payload, keys)) for x in subs]

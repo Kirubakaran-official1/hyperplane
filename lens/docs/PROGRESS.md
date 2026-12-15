@@ -21,6 +21,7 @@ _Last updated: 2026-12-15_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-15 **Failures ring like a call**: urgent notices (safety / broker / data / system) stay on screen and vibrate like a call; the APK (waiting for the owner's Firebase file) will ring until opened.
 - 2026-12-15 **Lens Inbox = Hyperplane's Inbox** (three panes, Action · Updates · Done, groups, status flow, Mark done / Reopen). Test 27.
 - 2026-12-15 **Lens on the phone (Phase 3a)**: installable (Android Install app / iPhone Add to Home Screen), phone notifications for every Inbox notice (Web Push, per category), Account → Phone notifications, Mobile app pop-up. Tests: push 16, browser 19. **3b (APK like Hyperplane's) waits for the owner's Firebase file** for `in.quantfriday.lens`.
 - 2026-12-15 **Lens Inbox (Phase 2)**: every Live / Paper trade with P&L, orders & safety, broker sign-in reminders 08:00 – 09:30 every 15 min (until signed in), Fyers / Dhan data sign-in (admins), research and system notices; a Notifications bell on each deployment; Telegram only for the admin's own and system alerts. Tests: unit 22, browser 23.

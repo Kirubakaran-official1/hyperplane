@@ -3980,3 +3980,12 @@ the **status flow** (Raised → Seen → Done; a sign-in reminder: Reminder → 
 Phone: list → notice with ‹ All items (container queries, as Hyperplane). API: `POST /api/inbox/{id}/done {note}` and `/reopen` (own rows),
 the list takes up to 500. The row's parts are `ib-tt / ib-sm / ib-mt / ib-ag / ib-dd` (Lens has global `.mt` / `.sm` classes). Test (scratchpad)
 `inbox_ui2.py` (27).
+
+## 2026-12-15: failures ring like a call (owner: "a call to my mobile if anything fails" → chose "the app rings like a call")
+- `push.urgent(n)`: a notice of Orders & safety / Broker login / Data login / System with sev warn or alert → the phone message carries
+  `urgent: true`, channel `urgent`. Web Push (`sw.js`): `requireInteraction` (stays until opened) + a long call-like vibration. The Lens
+  Android app (3b, with the APK): an `urgent` channel that rings with the alarm sound, repeating until the notice is opened (FLAG_INSISTENT),
+  allowed through Do Not Disturb when the person permits it. Trades stay normal notifications. A real phone call (Exotel / Twilio) was offered
+  and not chosen. `push_unit.py` checks it.
+- **Still waiting for the owner** (3b): `secrets/android/lens-google-services.json` (Firebase → the existing project → Add app → Android
+  `in.quantfriday.lens`) and `lens/secrets/firebase/service-account.json` (a copy of the existing one, PC and server).
