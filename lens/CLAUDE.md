@@ -3966,3 +3966,17 @@ vendor login". Lens signs in on the phone like on a computer (email + password +
   `pwa_ui.py` (19: the manifest / icons / helper / offline page, Chrome's installability check = no errors, the helper active, Mobile app pop-up
   (computer, iPhone), Phone notifications states, categories saved, a phone that does not answer told why, the iPhone Home Screen hint, phone
   width, console).
+
+## 2026-12-15: the Lens Inbox = Hyperplane's Inbox (owner: "I want the exact UI and UX experience of the Hyperplane inbox")
+**SUPERSEDES** the Inbox screen above (chips + list + pane). `frontend/src/inbox.jsx` `InboxPage` is now Hyperplane's `frontend/app/src/inbox.jsx`
+layout and CSS (copied as it is; its swap / helpdesk parts left out): left — tabs **Action · Updates · Done** with counts (Action = a notice
+that needs you, sev warn / alert and not done; Updates = the rest; Done = settled or marked done), search (title, quant, #id) + **Read all**,
+the category filter and **group by** category / quant or account / none, collapsible groups with a coloured code (LT Live trades · PT Paper ·
+OS Orders & safety · BL Broker login · DL Data login · RS Research · SY System); each row: title · age, **who it is from** · summary, #id ·
+code · status · date. Middle — the type chip (TRADE ENTRY / TRADE EXIT / SIGN-IN NEEDED / OPTIMIZATION …), #id, title, category · raised ·
+age · status; the fact strip (deployment, trade, quantity, entry, exit, why, P&L …); **Overview** (the words, Open the deployment /
+Brokers / the optimization, **Mark done** with a note / **Reopen**) and **Activity** (raised, reminded again at …, seen, closed). Right —
+the **status flow** (Raised → Seen → Done; a sign-in reminder: Reminder → Reminded at 08:00 · 08:15 … → Seen → Signed in) and a help box.
+Phone: list → notice with ‹ All items (container queries, as Hyperplane). API: `POST /api/inbox/{id}/done {note}` and `/reopen` (own rows),
+the list takes up to 500. The row's parts are `ib-tt / ib-sm / ib-mt / ib-ag / ib-dd` (Lens has global `.mt` / `.sm` classes). Test (scratchpad)
+`inbox_ui2.py` (27).

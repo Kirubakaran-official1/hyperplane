@@ -1,95 +1,226 @@
-// The Lens Inbox (owner 2026-12-15: "a unified Inbox like Hyperplane's … every trade taken in live and paper … proper categories … broker
-// login reminders 8:00 – 9:30 … Fyers and Dhan daily login"). Own notices only (lens-api /api/inbox, row-level security). Information only —
-// approvals come later when colleagues have roles. The list on the left, the notice on the right (one column with Back on a phone);
-// /inbox?n=<id> opens one notice (a phone notification's tap).
-import React, { useEffect, useState } from "react";
+// The Lens Inbox — Hyperplane's Inbox, exactly (owner 2026-12-15: "I want the exact UI and UX experience of the Hyperplane inbox").
+// The same three panes and behaviour as frontend/app/src/inbox.jsx:
+//   left    tabs Action · Updates · Done, search, the category filter + group-by (always on screen), collapsible groups with a coloured code;
+//           each row: title · age, then **who it is from** · summary, then #id · code · status · date
+//   middle  the notice: type chip, reference, title, category · raised · age · status, a fact strip, Overview (the words, what to open,
+//           Mark done with a note / Reopen) and Activity (a timeline)
+//   right   the status flow (Raised → Seen → Done; a sign-in reminder: Reminded → Signed in) and a help box
+// Lens's notices are information (approvals come later, when colleagues have roles): Action = a notice that needs you (a broker not signed
+// in, a refused order, prices down); Updates = everything else; Done = settled or marked done. Own notices only (/api/inbox, row-level security).
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./ui.jsx";
 
-const SHORT = { live: "Live", paper: "Paper", safety: "Safety", broker: "Broker", data: "Data", research: "Research", system: "System" };
-const when = t => {
-  const d = new Date(t), now = new Date();
-  return d.toDateString() === now.toDateString() ? d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+const META = {
+  live: { code: "LT", name: "Live trades", c: "var(--acc)" },
+  paper: { code: "PT", name: "Paper trades", c: "#4c6ef5" },
+  safety: { code: "OS", name: "Orders & safety", c: "#e03131" },
+  broker: { code: "BL", name: "Broker login", c: "#e8590c" },
+  data: { code: "DL", name: "Data login", c: "#ae3ec9" },
+  research: { code: "RS", name: "Research", c: "#0f9f8f" },
+  system: { code: "SY", name: "System", c: "#64748b" },
 };
-const full = t => new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const ORDER = ["live", "paper", "safety", "broker", "data", "research", "system"];
+const TABS = [["action", "Action"], ["info", "Updates"], ["done", "Done"]];
+const KIND = { entry: "TRADE ENTRY", exit: "TRADE EXIT", day: "DAY SUMMARY", status: "DEPLOYMENT", not_placed: "NOT PLACED", by_hand: "CLOSED BY HAND",
+  alert: "ALERT", halted: "ORDERS STOPPED", step: "STEP FAILED", exit_stopped: "EXIT WAITING", login: "SIGN-IN NEEDED", login_stop: "SIGN-IN NEEDED",
+  fyers_15d: "SIGN-IN ENDING", optimise: "OPTIMIZATION", tpl: "TEMPLATES", agent: "LENS AGENT", portfolio: "PORTFOLIO ANALYSIS", backtest: "BACKTEST",
+  feeds: "LIVE PRICES", disk: "DISK SPACE", test: "TEST" };
+const tabOf = x => x.done_at ? "done" : x.sev !== "info" ? "action" : "info";
+const age = iso => {
+  const m = Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000);
+  return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : m < 10080 ? `${Math.round(m / 1440)}d` : m < 43200 ? `${Math.round(m / 10080)}W` : `${Math.round(m / 43200)}M`;
+};
+const day = iso => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+const dt = iso => iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 const rupee = v => `₹${Math.abs(+v).toLocaleString("en-IN", { minimumFractionDigits: +v % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const money = v => v == null ? "—" : `${v < 0 ? "-" : v > 0 ? "+" : ""}${rupee(v)}`;
+const refOf = x => `#${x.id}`;
+const subjOf = x => (x.title.split(":")[0] || "").trim();            // the deployment / account a notice is about ("Live BN: exit …")
+const fromOf = x => ({ live: subjOf(x), paper: subjOf(x), safety: subjOf(x), broker: "Broker sign-in", data: "Data sign-in", research: "Lens research", system: "Lens" })[x.cat] || "Lens";
+const summary = x => { const b = x.body || {}; return b.text || (b.pnl != null ? `P&L ${money(b.pnl)}` : "Tap to open it"); };
+const groupName = x => x.cat === "broker" || x.cat === "data" || x.cat === "research" || x.cat === "system" ? (META[x.cat] || {}).name : subjOf(x);
 
-function openOf(n) {
-  const r = n.ref || {};
+const Ic = ({ n, s = 14 }) => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{{
+  check: <path d="M20 6 9 17l-5-5"/>, chevron: <path d="m9 18 6-6-6-6"/>, search: <><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></>,
+  bell: <><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></>, list: <><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></>,
+}[n]}</svg>;
+
+function openOf(x) {
+  const r = x.ref || {};
   if (r.dep) return [`/live/${r.dep}`, "Open the deployment"];
-  if (r.acc) return ["/brokers", "Open Brokers"];
-  if (r.run && r.quant && n.kind === "optimise") return [`/quants/${r.quant}/optimise?job=${r.run}`, "Open the optimization"];
+  if (r.acc || x.cat === "broker") return ["/brokers", "Open Brokers"];
+  if (r.run && r.quant && x.kind === "optimise") return [`/quants/${r.quant}/optimise?job=${r.run}`, "Open the optimization"];
   if (r.run && r.quant) return [`/quants/${r.quant}`, "Open the quant"];
   if (r.run) return [`/runs/${r.run}`, "Open the result"];
   return null;
 }
 
-function Facts({ n }) {
-  const b = n.body || {}, rows = [];
-  if (b.side && b.contract) rows.push(["Trade", `${b.side} ${b.contract}`]);
-  else if (b.contract) rows.push(["Contract", b.contract]);
-  if (b.qty != null) rows.push(["Quantity", b.qty]);
-  if (b.entry != null) rows.push(["Entry", rupee(b.entry)]);
-  if (b.price != null) rows.push([n.kind === "exit" ? "Exit" : "Price", rupee(b.price)]);
-  if (b.reason) rows.push(["Why", b.reason]);
-  if (b.pnl != null) rows.push(["P&L", <b key="p" className={b.pnl >= 0 ? "up" : "down"}>{money(b.pnl)}</b>]);
-  if (b.exits != null) rows.push(["Closed legs", b.exits]);
-  if (b.deps != null) rows.push(["Live quants waiting", b.deps]);
-  if (b.reminded && b.reminded.length) rows.push(["Reminded at", b.reminded.join(" · ")]);
-  if (b.done) rows.push(["Now", b.done]);
-  return rows.length ? <dl className="ib-facts">{rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}</dl> : null;
+function factsOf(x) {
+  const b = x.body || {}, m = META[x.cat] || META.system, f = [];
+  if (x.cat === "live" || x.cat === "paper" || x.cat === "safety") {
+    f.push(["Deployment", subjOf(x) || "—"]);
+    if (b.side && b.contract) f.push(["Trade", `${b.side} ${b.contract}`]); else if (b.contract) f.push(["Contract", b.contract]);
+    if (b.qty != null) f.push(["Quantity", b.qty]);
+    if (b.entry != null) f.push(["Entry", rupee(b.entry)]);
+    if (b.price != null) f.push([x.kind === "exit" ? "Exit" : "Price", rupee(b.price)]);
+    if (b.reason) f.push(["Why", b.reason]);
+    if (b.pnl != null) f.push(["P&L", money(b.pnl)]);
+    if (b.exits != null) f.push(["Closed legs", b.exits]);
+  } else if (x.cat === "broker" || x.cat === "data") {
+    f.push(["Application", m.name]);
+    if (b.deps != null) f.push(["Live quants waiting", b.deps]);
+    if ((b.reminded || []).length) f.push(["Reminded", `${b.reminded.length} time${b.reminded.length > 1 ? "s" : ""}`]);
+  } else {
+    f.push(["Application", m.name]);
+    if (b.status) f.push(["Result", b.status === "done" ? "Finished" : "Failed"]);
+  }
+  f.push(["Raised on", day(x.created_at)]);
+  return f;
+}
+
+function Flow({ x }) {
+  const b = x.body || {}, login = x.cat === "broker" || x.cat === "data";
+  const steps = login
+    ? [["Reminder from Lens", dt(x.created_at), true], ["Reminded", (b.reminded || []).length ? b.reminded.join(" · ") : "Once", (b.reminded || []).length > 0 || !!x.done_at],
+       ["Seen", x.read_at ? dt(x.read_at) : "Not yet", !!x.read_at], ["Signed in", x.done_at ? `${dt(x.done_at)}${b.done ? ` · ${b.done}` : ""}` : "Not yet", !!x.done_at]]
+    : [["Raised by Lens", dt(x.created_at), true], ["Seen", x.read_at ? dt(x.read_at) : "Not yet", !!x.read_at],
+       ["Done", x.done_at ? `${dt(x.done_at)}${b.note ? ` · ${b.note}` : b.done ? ` · ${b.done}` : ""}` : "Open", !!x.done_at]];
+  const firstOpen = steps.findIndex(s => !s[2]);
+  return <div className="ib-flow" id="ib-flow">{steps.map(([t, s, ok], i) => (
+    <div key={t} className={`ib-step ${ok ? "fin" : i === firstOpen ? "now" : ""}`}><i>{ok ? <Ic n="check" s={13}/> : i + 1}</i><div><b>{t}</b><small>{s}</small></div></div>))}</div>;
+}
+
+function Activity({ x }) {
+  const b = x.body || {}, ev = [[x.created_at, (META[x.cat] || META.system).name === "Broker login" ? "Reminder from Lens" : "Raised by Lens", x.title, "a"]];
+  (b.reminded || []).slice(1).forEach(t => ev.push([`${(x.created_at || "").slice(0, 11)}${t}:00`, `Reminded again at ${t}`, "", ""]));
+  if (x.updated_at && x.updated_at !== x.created_at && !(b.reminded || []).length) ev.push([x.updated_at, "Updated", "", ""]);
+  if (x.read_at) ev.push([x.read_at, "Seen by you", "", ""]);
+  if (x.done_at) ev.push([x.done_at, "Closed", b.note || b.done || "", "g"]);
+  ev.sort((a, c) => String(a[0]).localeCompare(String(c[0])));
+  return <ol className="ib-tl" id="ib-activity">{ev.map(([at, t, s, k], i) => (
+    <li key={i} className={k}><i><Ic n={k === "g" ? "check" : k === "a" ? "bell" : "list"} s={12}/></i><div><b>{t}</b><small>{dt(at)}{s ? ` · ${s}` : ""}</small></div></li>))}</ol>;
+}
+
+function Detail({ x, go, onChange, onBack }) {
+  const [tab, setTab] = useState("overview"), [note, setNote] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  useEffect(() => { setTab("overview"); setNote(""); setErr(""); }, [x.id]);
+  const b = x.body || {}, m = META[x.cat] || META.system, t = tabOf(x), o = openOf(x);
+  const set = async path => {
+    setBusy(true); setErr("");
+    try { onChange(await api(`/api/inbox/${x.id}/${path}`, { method: "POST", json: path === "done" ? { note } : undefined })); setNote(""); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const help = x.cat === "broker" ? ["The broker's session ends every day (SEBI's daily sign-in). Sign in on the Brokers page; Lens also tries by itself.", "/brokers", "Open Brokers"]
+    : x.cat === "data" ? ["Fyers and Dhan are connected in Hyperplane ⚙ Admin → Lens admin → Fyers login / Dhan login.", null, null]
+    : x.cat === "safety" ? ["The run page shows its orders, positions and the broker's own words.", (x.ref || {}).dep ? `/live/${x.ref.dep}` : "/live", "Open Live"]
+    : ["Every live and paper trade, sign-in reminder and finished optimization comes here.", "/live", "Open Live"];
+  return (<>
+    <div className="ib-m" id="ib-detail" data-item={x.id}>
+      <div className="ib-mh">
+        <button type="button" className="ib-back" id="ib-back" onClick={onBack}><span aria-hidden="true">‹</span> All items</button>
+        <div className="l1"><span className="ib-chip" style={{ background: `color-mix(in srgb,${m.c} 14%,transparent)`, color: m.c }}>{KIND[x.kind] || x.kind.toUpperCase()}</span><span>{refOf(x)}</span></div>
+        <h2 id="ib-title">{x.title}</h2>
+        <div className="l3"><span>{m.name}</span><span>·</span><span>Raised {day(x.created_at)}</span><span className="sp"/>
+          <span title="Age">{age(x.updated_at)}</span><span className={`ib-st s-${t}`} id="ib-status"><i/>{t === "done" ? "Done" : t === "action" ? "Action" : "Update"}</span></div>
+      </div>
+      <div className="ib-facts" id="ib-facts">{factsOf(x).map(([k, v]) => <div key={k}><span>{k}</span><b className={k === "P&L" ? (b.pnl >= 0 ? "up" : "down") : ""}>{v}</b></div>)}</div>
+      <div className="ib-dt" role="tablist">{[["overview", "Overview"], ["activity", "Activity"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} id={`ib-tab-${k}`}>{l}</button>)}</div>
+      <div className="ib-body">
+        {tab === "activity" ? <Activity x={x}/> : <>
+          <div className="ib-msg" id="ib-text">{b.text || x.title}</div>
+          {(b.reminded || []).length > 0 && <p className="ib-note" id="ib-reminded">Reminded at {b.reminded.join(" · ")}.{x.done_at ? "" : " The next reminder comes in 15 minutes, until 09:30."}</p>}
+          <div className="ib-act">
+            {o && <button type="button" className="primary sm" id="ib-open" onClick={() => go(o[0])}>{o[1]}</button>}
+            {x.done_at ? <button type="button" className="ghost sm" onClick={() => set("reopen")} disabled={busy} id="ib-reopen">Reopen</button>
+              : <><input value={note} onChange={e => setNote(e.target.value.slice(0, 200))} placeholder="Add a note (optional)" aria-label="Note" maxLength={200} id="ib-note"/>
+                <button type="button" className="ghost sm" onClick={() => set("done")} disabled={busy} id="ib-done"><Ic n="check"/> Mark done</button></>}
+          </div>
+          {err && <div className="err-box" role="alert">{err}</div>}
+          {(x.cat === "live" || x.cat === "paper") && <p className="ib-note">Worked out from the deployment's own log{x.cat === "live" ? " and the broker's fills" : ""}. Past results do not promise future returns.</p>}
+        </>}
+      </div>
+    </div>
+    <aside className="ib-r" aria-label="Status">
+      <div className="ib-rh">Status flow</div><Flow x={x}/>
+      <div className="ib-help">{help[0]}{help[1] && <button type="button" className="ghost sm" onClick={() => go(help[1])}>{help[2]}</button>}</div>
+    </aside>
+  </>);
 }
 
 export function InboxPage({ open: openId, go }) {
-  const [d, setD] = useState(null), [cat, setCat] = useState(""), [sel, setSel] = useState(openId || null), [err, setErr] = useState("");
-  const load = () => api(`/api/inbox${cat ? `?cat=${cat}` : ""}`).then(x => { setD(x); setErr(""); }).catch(e => setErr(e.message));
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [cat]);
-  const items = d ? d.items : [];
-  const cur = items.find(n => n.id === sel) || null;
-  useEffect(() => {                                               // reading a notice marks it read
-    if (cur && !cur.read_at) api("/api/inbox/read", { method: "POST", json: { ids: [cur.id] } }).then(() => { load(); window.dispatchEvent(new Event("lens-inbox")); }).catch(() => {});
-  }, [cur && cur.id]);
-  useEffect(() => { if (openId && d && !items.find(n => n.id === openId) && cat) setCat(""); }, [d]);
-  const allRead = async () => { await api("/api/inbox/read", { method: "POST", json: { all: true, ...(cat && cat !== "unread" ? { cat } : {}) } }).catch(() => {});
-    load(); window.dispatchEvent(new Event("lens-inbox")); };
-  if (!d) return <p className="muted">{err || "Loading…"}</p>;
-  const total = d.cats.reduce((a, c) => a + c.n, 0);
-  const o = cur && openOf(cur);
+  const [items, setItems] = useState(null), [err, setErr] = useState("");
+  const [tab, setTab] = useState("action"), [q, setQ] = useState(""), [group, setGroup] = useState("cat"), [only, setOnly] = useState(null);
+  const [shut, setShut] = useState(() => new Set()), [sel, setSel] = useState(null), [cats, setCats] = useState([]);
+  const load = useCallback(() => api("/api/inbox?limit=500").then(r => { setItems(r.items); setCats(r.cats); setErr(""); }).catch(e => setErr(e.message)), []);
+  useEffect(() => { load(); const t = setInterval(() => document.visibilityState === "visible" && load(), 30000); return () => clearInterval(t); }, [load]);
+  const pick = x => {
+    setSel(x.id);
+    if (!x.read_at) { setItems(o => o.map(i => i.id === x.id ? { ...i, read_at: new Date().toISOString() } : i));
+      api("/api/inbox/read", { method: "POST", json: { ids: [x.id] } }).then(() => window.dispatchEvent(new Event("lens-inbox"))).catch(() => {}); }
+  };
+  useEffect(() => {                                                    // opened from a phone notification / the bell: that notice, on its tab
+    if (!openId || !items) return;
+    const x = items.find(i => i.id === openId); if (x) { setTab(tabOf(x)); pick(x); }
+  }, [openId, !!items]);
+  useEffect(() => {                                                    // first visit: start where something is (Action, else Updates)
+    if (!items || openId) return;
+    if (!items.some(x => tabOf(x) === "action") && items.some(x => tabOf(x) === "info")) setTab("info");
+  }, [!!items]);
+  const ql = q.trim().toLowerCase();
+  const base = useMemo(() => (items || []).filter(x => (!only || x.cat === only) && (!ql || `${x.title} ${summary(x)} ${refOf(x)} ${fromOf(x)}`.toLowerCase().includes(ql))), [items, only, ql]);
+  const counts = Object.fromEntries(TABS.map(([k]) => [k, base.filter(x => tabOf(x) === k).length]));
+  const shown = base.filter(x => tabOf(x) === tab);
+  const groups = useMemo(() => {
+    if (group === "none") return [{ k: "all", label: "All items", code: "ALL", c: "var(--t3)", list: shown }];
+    const mp = new Map();
+    shown.forEach(x => { const k = group === "cat" ? x.cat : `${x.cat}:${groupName(x)}`; if (!mp.has(k)) mp.set(k, []); mp.get(k).push(x); });
+    return [...mp.entries()].map(([k, list]) => { const a = list[0].cat, me = META[a] || META.system;
+      return { k, label: group === "cat" ? me.name : groupName(list[0]), code: me.code, c: me.c, list, o: ORDER.indexOf(a) }; })
+      .sort((a, c) => a.o - c.o || a.label.localeCompare(c.label));
+  }, [shown, group]);
+  const cur = (items || []).find(x => x.id === sel);
+  const changed = r => { if (r) setItems(o => o.map(i => i.id === r.id ? r : i)); load(); window.dispatchEvent(new Event("lens-inbox")); };
+  const catsIn = ORDER.filter(a => (items || []).some(x => x.cat === a) || cats.some(c => c.key === a && c.n));
+  const allRead = async () => { await api("/api/inbox/read", { method: "POST", json: { all: true } }).catch(() => {}); load(); window.dispatchEvent(new Event("lens-inbox")); };
+  const unread = (items || []).filter(x => !x.read_at).length;
   return (
-    <div className={`ib ${cur ? "ib-reading" : ""}`} id="inbox">
-      <div className="ib-bar">
-        <div className="ib-chips" id="ib-cats" role="tablist">
-          <button type="button" role="tab" className={cat === "" ? "on" : ""} onClick={() => { setCat(""); setSel(null); }}>All <em>{total}</em></button>
-          <button type="button" role="tab" id="ib-cat-unread" className={cat === "unread" ? "on" : ""} onClick={() => { setCat("unread"); setSel(null); }}>Unread <em>{d.unread}</em></button>
-          {d.cats.map(c => <button key={c.key} type="button" role="tab" id={`ib-cat-${c.key}`} className={cat === c.key ? "on" : ""} data-cat={c.key}
-            onClick={() => { setCat(c.key); setSel(null); }}>{c.label}{c.unread > 0 ? <em className="ib-new">{c.unread}</em> : <em>{c.n}</em>}</button>)}
+    <div className="ib-wrap"><div className={`ib ${cur ? "sel" : ""}`} id="inbox">
+      <div className="ib-l">
+        <div className="ib-tabs" role="tablist">{TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} id={`ib-t-${k}`}>{l}{counts[k] > 0 && <em>({counts[k]})</em>}</button>)}</div>
+        <div className="ib-tools">
+          <div className="ib-srch"><label><Ic n="search" s={15}/><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search title, quant, #id" aria-label="Search inbox" id="ib-q"/></label>
+            <button type="button" className="ghost sm" id="ib-allread" disabled={!unread} onClick={allRead} title="Mark every notice read">Read all</button></div>
+          <div className="ib-sel">
+            <select value={only || ""} onChange={e => setOnly(e.target.value || null)} aria-label="Category" id="ib-app">
+              <option value="">All categories</option>
+              {catsIn.map(a => <option key={a} value={a}>{META[a].name} ({(items || []).filter(x => x.cat === a && tabOf(x) === tab).length})</option>)}
+            </select>
+            <select value={group} onChange={e => setGroup(e.target.value)} aria-label="Group by" id="ib-group">
+              <option value="cat">By category</option><option value="quant">By quant / account</option><option value="none">No grouping</option>
+            </select>
+          </div>
         </div>
-        <button type="button" className="ghost sm" id="ib-allread" disabled={!d.unread} onClick={allRead}>Mark all read</button>
-      </div>
-      {err && <div className="err-box" role="alert">{err}</div>}
-      <div className="ib-panes">
-        <div className="ib-list card" id="ib-list">{items.length ? items.map(n => (
-          <button type="button" key={n.id} className={`ib-it ${n.read_at ? "" : "unread"} ${sel === n.id ? "on" : ""} sev-${n.sev}`} data-n={n.id} onClick={() => setSel(n.id)}>
-            <i className="ib-dot" aria-hidden="true"/>
-            <span className="ib-it-b"><span className="ib-it-t">{n.done_at ? "✓ " : ""}{n.title}</span>
-              <small><span className={`ib-cat c-${n.cat}`}>{SHORT[n.cat] || n.cat}</span>{(n.body || {}).text ? ` · ${(n.body.text || "").slice(0, 90)}` : ""}</small></span>
-            <time>{when(n.updated_at)}</time></button>))
-          : <p className="muted ib-empty" id="ib-empty">{cat ? "Nothing here." : "Nothing yet. Trades, broker sign-ins, reminders and finished optimizations will show here."}</p>}
+        <div className="ib-list" id="ib-list">
+          {!items ? <div className="ib-none">{err || "Loading…"}</div>
+            : !shown.length ? <div className="ib-none" id="ib-none">{tab === "action" ? "Nothing needs you — every broker is signed in and no order was refused." : tab === "info" ? "No updates yet. Your trades, finished optimizations and daily summaries show here." : "Nothing completed yet."}</div>
+            : groups.map(g => { const off = shut.has(g.k); return (
+              <div key={g.k} data-group-of={g.k}>
+                <button type="button" className={`ib-gh ${off ? "shut" : ""}`} onClick={() => setShut(s => { const n = new Set(s); n.has(g.k) ? n.delete(g.k) : n.add(g.k); return n; })} aria-expanded={!off}>
+                  <span className="chev"><Ic n="chevron" s={13}/></span><span className="ib-badge" style={{ "--c": g.c }}>{g.code}</span><b>{g.label}</b><em>({g.list.length})</em></button>
+                {!off && g.list.map(x => (
+                  <button key={x.id} type="button" className={`ib-row ${sel === x.id ? "on" : ""} ${x.read_at ? "" : "un"}`} onClick={() => pick(x)} data-ib={x.id}>
+                    <span className="ib-tt"><span>{x.title}</span></span><span className="ib-ag" title="Age">{age(x.updated_at)}</span>
+                    <span className="ib-sm"><b>{fromOf(x)}</b> · {summary(x)}</span>
+                    <span className="ib-mt"><span>{refOf(x)}</span><span className="ib-ap" style={{ color: (META[x.cat] || META.system).c }}>{(META[x.cat] || META.system).code}</span>
+                      <span>{tabOf(x) === "done" ? "Done" : tabOf(x) === "action" ? "Action" : "Update"}</span><span className="ib-dd">{dt(x.updated_at)}</span></span>
+                  </button>))}
+              </div>); })}
         </div>
-        <div className="ib-read card c-pad" id="ib-read">{cur ? <>
-          <button type="button" className="ghost sm ib-back" id="ib-back" onClick={() => setSel(null)}>‹ Inbox</button>
-          <div className="ib-r-h"><span className={`ib-cat c-${cur.cat}`}>{(d.cats.find(c => c.key === cur.cat) || {}).label || cur.cat}</span>
-            {cur.sev !== "info" && !cur.done_at && <span className={`chip ${cur.sev === "alert" ? "bad" : "wait"}`}>{cur.sev === "alert" ? "Needs you now" : "Needs a look"}</span>}
-            {cur.done_at && <span className="chip ok">Settled</span>}</div>
-          <h3 id="ib-title">{cur.title}</h3>
-          <small className="muted">{full(cur.created_at)}{cur.updated_at !== cur.created_at ? ` · updated ${full(cur.updated_at)}` : ""}</small>
-          {(cur.body || {}).text && <p className="ib-text" id="ib-text">{cur.body.text}</p>}
-          <Facts n={cur}/>
-          {o && <div className="row"><button type="button" className="primary sm" id="ib-open" onClick={() => go(o[0])}>{o[1]}</button></div>}
-        </> : <p className="muted ib-pick">Choose a notice to read it.</p>}</div>
       </div>
-    </div>);
+      {cur ? <Detail x={cur} go={go} onChange={changed} onBack={() => setSel(null)}/>
+        : <><div className="ib-m"><div className="ib-empty"><div><b>Select an item</b>Pick anything on the left to see the details and its history.</div></div></div>
+          <aside className="ib-r"><div className="ib-rh">Status flow</div><div className="ib-empty">The steps of the item you pick show here.</div></aside></>}
+    </div></div>);
 }
 
 // the bell in the top bar: unread notices (red when one needs you now); it follows every reading
@@ -109,38 +240,82 @@ export function InboxBell({ go }) {
     {c.unread > 0 && <em className={c.alerts ? "alert" : ""} id="ib-badge">{c.unread > 99 ? "99+" : c.unread}</em>}</button>;
 }
 
+// Hyperplane's Inbox CSS (frontend/app/src/inbox.jsx), copied as it is — the swap / helpdesk parts Lens has no use for left out
 export const INBOX_CSS = `
-.ib{display:flex;flex-direction:column;gap:12px}
-.ib-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.ib-chips{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:0}
-.ib-chips button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;border:1px solid var(--b1);background:var(--s1);color:var(--t2);font:600 12.5px var(--sans);cursor:pointer}
-.ib-chips button.on{border-color:var(--acc);color:var(--acc);background:var(--adim)}
-.ib-chips em{font-style:normal;font-weight:600;font-size:11px;color:var(--t3)}.ib-chips em.ib-new{color:#fff;background:var(--acc);border-radius:9px;padding:0 6px;line-height:17px}
-.ib-panes{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:12px;min-height:420px}
-.ib-list{display:flex;flex-direction:column;max-height:calc(100vh - 220px);overflow:auto;padding:4px}
-.ib-it{display:grid;grid-template-columns:10px 1fr auto;gap:10px;align-items:start;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:none;color:var(--t2);cursor:pointer;width:100%}
-.ib-it:hover{background:var(--s2)}.ib-it.on{background:var(--adim)}
-.ib-it .ib-dot{width:8px;height:8px;border-radius:50%;margin-top:6px;background:transparent}
-.ib-it.unread .ib-dot{background:var(--acc)}.ib-it.unread.sev-warn .ib-dot{background:var(--mixed)}.ib-it.unread.sev-alert .ib-dot{background:var(--short)}
-.ib-it-b{display:flex;flex-direction:column;gap:3px;min-width:0}
-.ib-it-t{font:500 13px/1.35 var(--sans);color:var(--t1)}.ib-it.unread .ib-it-t{font-weight:700}
-.ib-it small{font-size:11.5px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ib-it time{font-size:11px;color:var(--t3);white-space:nowrap;font-feature-settings:"tnum"}
-.ib-cat{font:700 10px var(--sans);text-transform:uppercase;letter-spacing:.4px;color:var(--t2)}
-.ib-cat.c-live{color:var(--acc)}.ib-cat.c-safety{color:var(--short)}.ib-cat.c-broker,.ib-cat.c-data{color:var(--mixed)}
-.ib-read{display:flex;flex-direction:column;gap:10px}.ib-read h3{margin:0;font-size:17px;line-height:1.35}
-.ib-r-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.ib-text{margin:0;font-size:13.5px;line-height:1.6;color:var(--t1);white-space:pre-wrap}
-.ib-facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:4px 0;font-size:13px}.ib-facts dt{color:var(--t3)}.ib-facts dd{margin:0;color:var(--t1);font-feature-settings:"tnum"}
-.ib-back{display:none;align-self:flex-start}.ib-pick,.ib-empty{padding:16px}
+.ib{display:grid;grid-template-columns:minmax(300px,360px) minmax(0,1fr) minmax(260px,320px);min-height:calc(100vh - 150px);border:1px solid var(--b1);border-radius:12px;background:var(--s1);overflow:hidden}
+.ib-wrap{container-type:inline-size;min-width:0}
+.ib-l{display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--b1)}
+.ib-tabs{display:flex;border-bottom:1px solid var(--b1)}
+.ib-tabs button{flex:1;height:44px;white-space:nowrap;padding:0 6px;border:0;border-bottom:2px solid transparent;background:none;color:var(--t2);font:600 13px var(--sans);cursor:pointer}
+.ib-tabs button.on{color:var(--acc);border-bottom-color:var(--acc)}.ib-tabs button em{font-style:normal;margin-left:4px;font-weight:700}
+.ib-tools{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-bottom:1px solid var(--b1)}
+.ib-srch{display:flex;gap:8px;align-items:center}
+.ib-sel{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:8px}
+.ib-sel select{width:100%;height:34px;padding:0 8px;border:1px solid var(--b2);border-radius:8px;background:var(--bg);color:var(--t1);font:500 12.5px var(--sans);cursor:pointer}
+.ib-srch label{flex:1;display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;border:1px solid var(--b2);border-radius:8px;background:var(--bg);color:var(--t3)}
+.ib-srch input{flex:1;min-width:0;border:0;background:none;outline:0;color:var(--t1);font:400 13px var(--sans)}
+.ib-list{flex:1;overflow-y:auto}
+.ib-gh{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-bottom:1px solid var(--b1);background:var(--s2);cursor:pointer;color:var(--t1);text-align:left}
+.ib-gh .chev{color:var(--t3);transform:rotate(90deg);transition:transform .2s}.ib-gh.shut .chev{transform:none}
+.ib-badge{flex:none;display:inline-grid;place-items:center;min-width:30px;height:22px;padding:0 6px;border-radius:6px;background:var(--c);color:#fff;font:700 11px var(--sans);letter-spacing:.03em}
+.ib-gh b{flex:1;min-width:0;font:600 12.5px var(--sans);text-transform:uppercase;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ib-gh em{font-style:normal;color:var(--t3);font-weight:600}
+.ib-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;width:100%;padding:10px 12px 10px 14px;border:0;border-bottom:1px solid var(--b1);border-left:3px solid transparent;background:none;text-align:left;cursor:pointer;color:inherit;font:inherit}
+.ib-row:hover{background:color-mix(in srgb,var(--acc) 4%,transparent)}.ib-row.on{background:var(--adim);border-left-color:var(--acc)}
+.ib-row .ib-rf{font:500 11.5px var(--sans);color:var(--t3);font-feature-settings:"tnum"}.ib-row .ib-ag{display:inline-flex;align-items:center;gap:4px;font:500 11.5px var(--sans);color:var(--t3);justify-self:end}
+.ib-row .ib-tt{grid-column:1;display:flex;align-items:center;gap:6px;font:500 13.5px/19px var(--sans);color:var(--t1);min-width:0}.ib-row .ib-tt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-row.un .ib-tt{font-weight:700}.ib-row.un .ib-tt::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--acc)}
+.ib-row .ib-sm{grid-column:1/-1;font-size:12.5px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ib-row .ib-sm b{font-weight:600;color:var(--t2)}
+.ib-row .ib-mt{grid-column:1/-1;display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--t3)}.ib-row .ib-mt .ib-ap{font-weight:600}.ib-row .ib-mt .ib-proc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ib-row .ib-mt .ib-dd{margin-left:auto}.ib-row .ib-dd{font-size:11.5px;color:var(--t3);justify-self:end;white-space:nowrap}
+.ib-none{padding:28px 16px;text-align:center;font-size:13px;color:var(--t3)}
+.ib-m{min-width:0;display:flex;flex-direction:column;overflow-y:auto}
+.ib-mh{display:flex;flex-direction:column;gap:6px;padding:16px 20px;border-bottom:1px solid var(--b1)}
+.ib-mh .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--t3)}
+.ib-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:5px;background:var(--adim);color:var(--acc);font:700 10.5px var(--sans);letter-spacing:.05em}
+.ib-mh h2{margin:0;font:700 19px/26px var(--sans);color:var(--t1)}
+.ib-mh .l3{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--t2)}.ib-mh .l3 .sp{flex:1}
+.ib-st{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--sans)}.ib-st i{width:8px;height:8px;border-radius:50%;background:currentColor}
+.ib-st.s-action{color:var(--mixed)}.ib-st.s-info{color:var(--acc)}.ib-st.s-done{color:var(--long)}
+.ib-facts{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--b1)}
+.ib-facts div{padding:10px 20px;border-right:1px solid var(--b1);min-width:0}.ib-facts div:last-child{border-right:0}
+.ib-facts span{display:block;font:600 10.5px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--t3)}.ib-facts b{display:block;margin-top:2px;font:600 13.5px var(--sans);color:var(--t1);font-feature-settings:"tnum"}
+.ib-dt{display:flex;gap:4px;padding:0 20px;border-bottom:1px solid var(--b1)}
+.ib-dt button{height:42px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--t2);font:600 13.5px var(--sans);cursor:pointer}.ib-dt button.on{color:var(--acc);border-bottom-color:var(--acc)}
+.ib-body{padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.ib-act{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.ib-act input{flex:1;min-width:180px;height:36px;border:1px solid var(--b2);border-radius:6px;background:var(--bg);color:var(--t1);padding:0 10px;font:13px var(--sans)}
+.ib-msg{white-space:pre-wrap;font-size:14px;line-height:22px;color:var(--t1);padding:14px 16px;border:1px solid var(--b1);border-radius:10px;background:var(--bg)}
+.ib-note{font-size:12px;color:var(--t3)}
+.ib-tl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.ib-tl li{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding-bottom:16px}
+.ib-tl li::before{content:"";position:absolute;left:10px;top:20px;bottom:0;width:2px;background:var(--b1)}.ib-tl li:last-child::before{display:none}
+.ib-tl li i{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--s3);color:var(--t2)}.ib-tl li.g i{background:var(--longd);color:var(--long)}.ib-tl li.a i{background:var(--adim);color:var(--acc)}
+.ib-tl b{display:block;font:600 13px var(--sans);color:var(--t1)}.ib-tl small{display:block;font-size:12px;color:var(--t3)}
+.ib-r{min-width:0;border-left:1px solid var(--b1);display:flex;flex-direction:column;overflow-y:auto;background:var(--s1)}
+.ib-rh{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--b1);font:700 12px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--t2)}
+.ib-flow{padding:14px 16px;display:flex;flex-direction:column;gap:0}
+.ib-step{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;position:relative;padding-bottom:14px}
+.ib-step::before{content:"";position:absolute;left:11px;top:24px;bottom:0;width:2px;background:var(--b1)}.ib-step:last-child::before{display:none}.ib-step.fin::before{background:var(--long)}
+.ib-step i{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--b2);background:var(--s1);color:var(--t3)}
+.ib-step.fin i{border-color:var(--long);background:var(--long);color:#fff}.ib-step.now i{border-color:var(--mixed);color:var(--mixed)}
+.ib-step b{display:block;font:600 13px var(--sans);color:var(--t1)}.ib-step small{display:block;font-size:12px;color:var(--t3)}
+.ib-help{margin:4px 16px 16px;padding:12px;border-radius:10px;background:var(--s2);font-size:12.5px;color:var(--t2);display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.ib-empty{flex:1;display:grid;place-items:center;padding:40px 20px;text-align:center;color:var(--t3);font-size:13px}.ib-empty b{display:block;font:600 15px var(--sans);color:var(--t1);margin-bottom:4px}
+.ib-back{display:none}
+@container (max-width:1180px){.ib{grid-template-columns:minmax(280px,330px) minmax(0,1fr)}.ib-r{grid-column:2;border-left:0;border-top:1px solid var(--b1)}.ib-m{grid-row:1}}
+@container (max-width:760px){
+  .ib{grid-template-columns:minmax(0,1fr)}.ib-l{border-right:0}.ib-r{grid-column:1}
+  .ib.sel .ib-l{display:none}.ib:not(.sel) .ib-m,.ib:not(.sel) .ib-r{display:none}
+  .ib-back{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;height:30px;padding:0 10px;margin-bottom:4px;border:1px solid var(--b2);border-radius:999px;background:var(--s1);color:var(--t2);font:600 12px var(--sans);cursor:pointer}
+  .ib-facts{display:grid;grid-template-columns:1fr 1fr}.ib-facts div{border-right:0;border-bottom:1px solid var(--b1);padding:8px 16px}
+  .ib-hm{display:none}.ib-mh,.ib-body{padding-left:16px;padding-right:16px}.ib-dt{padding:0 12px}
+}
+.ib-gh .chev{display:inline-grid}.ib-act input{flex:1;min-width:180px;height:32px;border:1px solid var(--b2);border-radius:6px;background:var(--bg);color:var(--t1);padding:0 10px;font:13px var(--sans)}.ib-facts b.up{color:var(--long)}.ib-facts b.down{color:var(--short)}
+.ib-srch .ghost{flex:none}
 .ib-bell{position:relative;width:34px;height:34px;border-radius:8px;border:1px solid var(--b1);background:var(--s1);color:var(--t2);display:grid;place-items:center;cursor:pointer;flex:none}
 .ib-bell:hover{color:var(--acc);border-color:var(--acc)}
 .ib-bell em{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--acc);color:#fff;font:700 10.5px/18px var(--sans);font-style:normal;text-align:center}
 .ib-bell em.alert{background:var(--short)}
 .dp-bell{display:inline-grid;place-items:center;width:30px;height:28px;border-radius:7px;border:1px solid var(--b1);background:var(--s1);color:var(--t3);cursor:pointer;padding:0}
 .dp-bell.on{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 40%,var(--b1))}
-@media (max-width:860px){.ib-panes{grid-template-columns:1fr}.ib-list{max-height:none}.ib .ib-read{display:none}.ib.ib-reading .ib-read{display:flex}
-  .ib.ib-reading .ib-list{display:none}.ib-back{display:inline-flex}}
 `;
 
 // the deployment's Inbox switch (the Live list's rows and the run page): a bell on / off — Live and Shadow on by default, Paper off

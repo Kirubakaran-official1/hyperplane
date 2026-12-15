@@ -1040,7 +1040,7 @@ INBOX_COLS = "id, cat, kind, sev, title, body, ref, created_at, updated_at, read
 
 @app.get("/api/inbox")
 def inbox_list(cat: str = Query("", pattern=r"^(|live|paper|safety|broker|data|research|system|unread)$"), before: int | None = None,
-               limit: int = Query(60, ge=1, le=200), u=Depends(current)):
+               limit: int = Query(60, ge=1, le=500), u=Depends(current)):
     from . import inbox as _ib
     where, args = ["user_id = %s"], [u["id"]]
     if cat == "unread":
@@ -1181,6 +1181,31 @@ class InboxReadIn(Model):
     ids: list[int] = Field(default_factory=list, max_length=500)
     all: bool = False
     cat: str | None = Field(None, pattern=r"^(live|paper|safety|broker|data|research|system)$")
+
+
+class InboxDoneIn(Model):
+    note: str = Field("", max_length=200)
+
+
+@app.post("/api/inbox/{nid}/done")
+def inbox_done(nid: int, body: InboxDoneIn, u=Depends(current)):
+    """Mark done (with an optional note) — Hyperplane's Inbox, the owner's choice of look 2026-12-15"""
+    with udb(u) as c:
+        r = c.execute(f"UPDATE lens_inbox SET done_at = now(), read_at = coalesce(read_at, now()), body = body || %s::jsonb WHERE id = %s AND user_id = %s "
+                      f"RETURNING {INBOX_COLS}", (json.dumps({"note": body.note} if body.note else {}), nid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
+
+
+@app.post("/api/inbox/{nid}/reopen")
+def inbox_reopen(nid: int, u=Depends(current)):
+    with udb(u) as c:
+        r = c.execute(f"UPDATE lens_inbox SET done_at = NULL, body = body - 'note' WHERE id = %s AND user_id = %s RETURNING {INBOX_COLS}",
+                      (nid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
 
 
 @app.post("/api/inbox/read")
