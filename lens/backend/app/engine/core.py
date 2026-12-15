@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 22                                    # 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 23                                    # 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
@@ -720,6 +720,7 @@ def live_sigs():
     LIB.lc_bars_current.argtypes, LIB.lc_bars_current.restype = [p, i, p], i64
     LIB.lc_bars_last.argtypes, LIB.lc_bars_last.restype = [p, i, p], i64
     LIB.lc_bars_stats.argtypes, LIB.lc_bars_stats.restype = [p, i, i64, i64, p], i64
+    LIB.lc_bars_hist.argtypes, LIB.lc_bars_hist.restype = [p, i, p], i64
     LIB.lc_bars_set.argtypes, LIB.lc_bars_set.restype = [p, i, i64], i64
     LIB.lc_bars_first.argtypes, LIB.lc_bars_first.restype = [p, i64, p], i64
     LIB.lc_watch_put.argtypes, LIB.lc_watch_put.restype = [p, C.c_double, i64, p], i64
@@ -778,6 +779,12 @@ class LiveBars:
     def stats(self, src, now_ms, silent_ms=3000):
         out = np.empty(6, dtype=np.float64)
         LIB.lc_bars_stats(self.h, int(src), int(now_ms), int(silent_ms), _addr(out))
+        return out
+
+    def hist(self, src):
+        """the vendor's delay histogram so far today: 600 counts, bucket k = k × 100 ms … (k + 1) × 100 ms (the last one = 60 s and more)"""
+        out = np.empty(600, dtype=np.float64)
+        LIB.lc_bars_hist(self.h, int(src), _addr(out))
         return out
 
     def set(self, key, val):

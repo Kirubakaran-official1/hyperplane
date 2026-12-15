@@ -1720,6 +1720,11 @@ def lens_live_health(user=Depends(admin_user)):
     return _lens("/internal/admin/live/health")
 
 
+@app.get("/api/admin/lens/live/minutes")
+def lens_live_minutes(day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), user=Depends(admin_user)):
+    return _lens("/internal/admin/live/minutes" + (f"?day={day}" if day else ""))
+
+
 class LensPrimaryIn(BaseModel):
     primary: str = Field(pattern="^(fyers|dhan)$")
 

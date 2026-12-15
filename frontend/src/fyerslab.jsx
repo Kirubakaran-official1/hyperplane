@@ -2,7 +2,7 @@
 // through /api/admin/lens/fyers/* (main.py → lens-api /internal/admin/fyers/*). The Fyers app secret and the daily token never come here.
 //   Connection · Data console (what is stored, load, delete, upkeep, the log) · Usage & limits · Tests · Data checks · Depth & coverage ·
 //   Backtest data · Compliance
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { exportRows } from "./access.jsx";
 
 const CSS = `
@@ -1198,7 +1198,8 @@ export function LiveFeeds({ api, notify }) {
     notify && notify(`Prices now from ${v === "fyers" ? "Fyers" : "Dhan"} (within a minute)`); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const load = () => api("/api/admin/lens/live/health").then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); const h = setInterval(load, 5000); return () => clearInterval(h); }, []);
-  if (err && !d) return <div className="ln-empty" id="lf-err">{err}</div>;
+  if (err && !d) return <div className="fl"><style>{CSS}</style><div className="ln-empty" id="lf-err">{err}</div>
+    <FeedReliability api={api}/></div>;                                    // (the record stays readable while the live service is down)
   if (!d) return <div className="ln-empty">Loading…</div>;
   const f = d.feeds || {}, ms = v => v == null ? "—" : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`;
   const tile = v => { const s = f[v] || {}; const ok = s.status === "connected";
@@ -1233,10 +1234,177 @@ export function LiveFeeds({ api, notify }) {
         <p>Lens uses this vendor's prices for every bar, indicator and stop. The other one is the backup: if this one goes quiet on an
           instrument for 3 seconds, the backup's prices carry on for it until this one is back. With only one connected, Lens still works.
           {d.primary && d.primary !== (d.primary_set || "fyers") ? " (Switching — the live service picks it up within a minute.)" : ""}</p></div></div>
+    <FeedReliability api={api}/>
     <div className="fl-card" id="lf-days"><h3>Reliability by day</h3>
       <table className="ln-t"><thead><tr><th>Day</th><th>Fyers delay</th><th>Dhan delay</th><th>Fyers gaps</th><th>Dhan gaps</th><th>Reconnects F · D</th><th>Verdict</th></tr></thead><tbody>
         {Object.keys(byDay).length ? Object.entries(byDay).map(([day, v]) => <tr key={day}><td>{day}</td><td>{ms((v.fyers || {}).delay_p50)}</td><td>{ms((v.dhan || {}).delay_p50)}</td>
           <td>{(v.fyers || {}).silent_max ?? "—"}</td><td>{(v.dhan || {}).silent_max ?? "—"}</td><td>{(v.fyers || {}).reconnects ?? "—"} · {(v.dhan || {}).reconnects ?? "—"}</td>
           <td>{verdict(v.fyers, v.dhan)}</td></tr>) : <tr><td colSpan={7}>The first day is written after a minute of live data.</td></tr>}</tbody></table></div>
   </div>);
+}
+
+
+// Streaming reliability by day (owner 2026-12-15: "every day a Fyers and Dhan chart to track the reliability of the streaming — whatever is
+// connected"): lens-live writes one row a vendor a minute (live_feed_minutes); lens-api live/feedlog.py gives each market minute a state.
+// The 30-day line = the share of recorded market minutes that streamed without trouble; the day view = every minute of each vendor + its
+// delay, and the list of the stretches that were not fine. Colours: the feeds = --lf-f / --lf-d (validated, dataviz); states = the status set.
+const LF_CSS = `
+.app-shell.theme-dark .lfr{--lf-f:#0e93ad;--lf-d:#a259ff}.app-shell.theme-light .lfr{--lf-f:#0891b2;--lf-d:#7c3aed}
+.lfr{--lf-f:#0891b2;--lf-d:#7c3aed}
+.lfr .lfr-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.lfr .lfr-h h3{margin-right:auto}
+.lfr .lfr-i{width:20px;height:20px;border-radius:50%;border:1px solid var(--b2);background:transparent;color:var(--t2);font-size:11px;cursor:pointer;padding:0}
+.lfr .lfr-day{display:flex;align-items:center;gap:4px}.lfr .lfr-day select{height:30px;border-radius:6px;border:1px solid var(--b1);background:var(--s2);color:var(--t1);padding:0 8px}
+.lfr .lfr-day button{height:30px;min-width:30px;border-radius:6px;border:1px solid var(--b1);background:var(--s2);color:var(--t1);cursor:pointer}
+.lfr .lfr-day button:disabled{opacity:.4;cursor:default}
+.lfr .lfr-leg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--t2);align-items:center}
+.lfr .lfr-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.lfr .lfr-leg .ln{width:16px;height:2px;border-radius:1px;vertical-align:3px}
+.lfr .lfr-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
+.lfr .lfr-tile{border:1px solid var(--b1);border-left:3px solid var(--c);border-radius:8px;padding:10px 12px;display:grid;grid-template-columns:repeat(3,1fr);gap:6px 12px}
+.lfr .lfr-tile h4{grid-column:1/-1;margin:0;font-size:13px;color:var(--t1)}
+.lfr .lfr-tile span{font-size:10.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;display:block}.lfr .lfr-tile b{font-size:15px;color:var(--t1);font-feature-settings:"tnum"}
+.lfr .lfr-chart{position:relative}.lfr svg{display:block;overflow:visible}
+.lfr svg text{fill:var(--t3);font-size:10.5px;font-feature-settings:"tnum"}
+.lfr .lfr-tip{position:absolute;pointer-events:none;background:var(--s2);border:1px solid var(--b2);border-radius:8px;padding:7px 10px;font-size:12px;color:var(--t1);
+  box-shadow:0 4px 14px rgba(0,0,0,.18);white-space:nowrap;z-index:2;transform:translate(-50%,-100%)}
+.lfr .lfr-tip div{display:flex;align-items:center;gap:6px}.lfr .lfr-tip i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.lfr .lfr-out{max-height:220px;overflow:auto}
+.lfr .lfr-empty{font-size:12.5px;color:var(--t2)}
+`;
+const LF_V = { fyers: ["Fyers", "var(--lf-f)"], dhan: ["Dhan", "var(--lf-d)"] };
+const LF_ST = { ok: ["Streaming", "var(--long)", "✓"], gaps: ["Gaps — some prices missing", "var(--mixed)", "!"], down: ["Down", "var(--short)", "✕"],
+  none: ["No record — the live service was off", "var(--b2)", "–"] };
+const hm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const lfMs = v => v == null ? "—" : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`;
+const dayTxt = d => d ? new Date(d + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" }) : "—";
+
+function useWidth() {
+  const ref = useRef(null), [w, setW] = useState(800);
+  useEffect(() => { if (!ref.current) return; const ro = new ResizeObserver(e => setW(Math.max(280, Math.floor(e[0].contentRect.width))));
+    ro.observe(ref.current); return () => ro.disconnect(); }, []);
+  return [ref, w];
+}
+
+// the last 30 days: one line a vendor, share of the recorded market minutes that streamed fine (click a day = open it)
+function LfTrend({ trend, day, onPick }) {
+  const [ref, W] = useWidth(), [hov, setHov] = useState(null);
+  const days = [...new Set(trend.map(r => r.day))].sort(), vs = ["fyers", "dhan"].filter(v => trend.some(r => r.vendor === v));
+  if (!days.length) return null;
+  const H = 170, L = 40, R = 56, T = 10, B = 24, iw = W - L - R, ih = H - T - B;
+  const lo = Math.min(90, Math.floor(Math.min(...trend.map(r => r.pct ?? 100)) / 10) * 10), x = i => L + (days.length === 1 ? iw / 2 : i * iw / (days.length - 1));
+  const y = p => T + ih - (p - lo) / (100 - lo) * ih, at = (d, v) => trend.find(r => r.day === d && r.vendor === v);
+  const ticks = [lo, (lo + 100) / 2, 100], step = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(iw / 70))));
+  const move = e => { const b = e.currentTarget.getBoundingClientRect(), px = e.clientX - b.left;
+    const i = Math.max(0, Math.min(days.length - 1, Math.round(days.length === 1 ? 0 : (px - L) / iw * (days.length - 1)))); setHov(i); };
+  return <div className="lfr-chart" ref={ref} id="lfr-trend">
+    <svg width={W} height={H} role="img" aria-label="Streaming without trouble, share of market minutes, by day" onMouseMove={move} onMouseLeave={() => setHov(null)}
+      onClick={() => hov != null && onPick(days[hov])} style={{ cursor: "pointer" }}>
+      {ticks.map(t => <g key={t}><line x1={L} x2={L + iw} y1={y(t)} y2={y(t)} stroke="var(--b1)"/><text x={L - 6} y={y(t) + 3.5} textAnchor="end">{Math.round(t)}%</text></g>)}
+      {days.map((d, i) => i % step === 0 || i === days.length - 1 ? <text key={d} x={x(i)} y={H - 6} textAnchor="middle">{d.slice(8)}/{d.slice(5, 7)}</text> : null)}
+      {day && days.includes(day) && <line x1={x(days.indexOf(day))} x2={x(days.indexOf(day))} y1={T} y2={T + ih} stroke="var(--t3)" strokeDasharray="3 3"/>}
+      {hov != null && <line x1={x(hov)} x2={x(hov)} y1={T} y2={T + ih} stroke="var(--b2)"/>}
+      {vs.map(v => { const pts = days.map((d, i) => [i, at(d, v)]).filter(([, r]) => r && r.pct != null);
+        const last = pts[pts.length - 1];
+        return <g key={v}>
+          <polyline fill="none" stroke={LF_V[v][1]} strokeWidth="2" strokeLinejoin="round" points={pts.map(([i, r]) => `${x(i)},${y(r.pct)}`).join(" ")}/>
+          {pts.map(([i, r]) => <circle key={i} cx={x(i)} cy={y(r.pct)} r={hov === i ? 5 : 4} fill={LF_V[v][1]} stroke="var(--s1)" strokeWidth="2"/>)}
+          {last && <text x={x(last[0]) + 8} y={y(last[1].pct) + (v === "dhan" && vs.length > 1 && Math.abs(y(at(days[last[0]], "fyers")?.pct ?? -99) - y(last[1].pct)) < 12 ? 12 : 3.5)}
+            style={{ fill: "var(--t2)" }}>{LF_V[v][0]}</text>}</g>; })}
+    </svg>
+    {hov != null && <div className="lfr-tip" style={{ left: Math.min(W - 90, Math.max(90, x(hov))), top: T + 4 }}>
+      <b>{dayTxt(days[hov])}</b>
+      {vs.map(v => { const r = at(days[hov], v); return <div key={v}><i style={{ background: LF_V[v][1] }}/>{LF_V[v][0]}: {r ? `${r.pct ?? "—"}% fine · ${r.down} min down · ${r.gaps} min gaps · ${lfMs(r.delay)}` : "not connected"}</div>; })}
+      <div style={{ color: "var(--t3)" }}>Click to open this day</div></div>}
+  </div>;
+}
+
+// one day: a strip a vendor (every market minute in its state) + each vendor's delay that minute, one crosshair
+function LfDay({ v: view }) {
+  const [ref, W] = useWidth(), [hov, setHov] = useState(null);
+  const vs = view.vendors, [m0, m1] = view.market || [0, 0];
+  if (!vs.length) return null;
+  const L = 48, R = 12, SH = 16, GAP = 6, DH = 110, T = 4, iw = W - L - R, span = Math.max(1, m1 + 1 - m0);
+  const x = m => L + (m - m0) / span * iw, cw = Math.max(1, iw / span);
+  const top = T + vs.length * (SH + GAP) + 10, H = top + DH + 22;
+  const by = {}; vs.forEach(v => { by[v] = {}; (view.minutes[v] || []).forEach(r => { by[v][r[0]] = r; }); });
+  const all = vs.flatMap(v => (view.minutes[v] || []).map(r => r[2]).filter(d => d != null)).sort((a, b) => a - b);
+  const ymax = Math.max(500, all.length ? all[Math.min(all.length - 1, Math.floor(all.length * 0.98))] * 1.15 : 500);
+  const y = d => top + DH - Math.min(d, ymax) / ymax * DH;
+  const hours = []; for (let h = Math.ceil(m0 / 60) * 60; h <= m1; h += 60) hours.push(h);
+  const hstep = Math.max(1, Math.ceil(hours.length / Math.max(2, Math.floor(iw / 56))));
+  const runs = v => { const out = []; (view.minutes[v] || []).forEach(([m, st]) => { const l = out[out.length - 1];
+    if (l && l.st === st && l.b === m) l.b = m + 1; else out.push({ st, a: m, b: m + 1 }); }); return out; };
+  const lines = v => { const segs = []; let cur = []; (view.minutes[v] || []).forEach(r => { if (r[2] == null || (cur.length && r[0] !== cur[cur.length - 1][0] + 1)) { if (cur.length) segs.push(cur); cur = []; }
+    if (r[2] != null) cur.push(r); }); if (cur.length) segs.push(cur); return segs; };
+  const move = e => { const b = e.currentTarget.getBoundingClientRect(); const m = Math.floor(m0 + (e.clientX - b.left - L) / iw * span);
+    setHov(m >= m0 && m <= m1 ? m : null); };
+  return <div className="lfr-chart" ref={ref} id="lfr-daychart">
+    <svg width={W} height={H} role="img" aria-label={`Each minute of ${view.day}: streaming state and delay`} onMouseMove={move} onMouseLeave={() => setHov(null)}>
+      {vs.map((v, k) => <g key={v} id={`lfr-strip-${v}`}><text x={L - 6} y={T + k * (SH + GAP) + SH - 4} textAnchor="end" style={{ fill: "var(--t2)" }}>{LF_V[v][0]}</text>
+        {runs(v).map((r, i) => <rect key={i} x={x(r.a)} y={T + k * (SH + GAP)} width={Math.max(1, x(r.b) - x(r.a) - (r.st === "ok" ? 0 : 0))} height={SH}
+          rx="2" fill={LF_ST[r.st][1]} data-st={r.st}/>)}</g>)}
+      {[0, ymax / 2, ymax].map(t => <g key={t}><line x1={L} x2={L + iw} y1={y(t)} y2={y(t)} stroke="var(--b1)"/><text x={L - 6} y={y(t) + 3.5} textAnchor="end">{lfMs(t)}</text></g>)}
+      {hours.map((h, i) => i % hstep === 0 ? <text key={h} x={x(h)} y={H - 6} textAnchor="middle">{hm(h)}</text> : null)}
+      {vs.map(v => lines(v).map((sg, i) => <polyline key={v + i} fill="none" stroke={LF_V[v][1]} strokeWidth="2" strokeLinejoin="round"
+        points={sg.map(r => `${x(r[0]) + cw / 2},${y(r[2])}`).join(" ")}/>))}
+      {hov != null && <line x1={x(hov) + cw / 2} x2={x(hov) + cw / 2} y1={T} y2={top + DH} stroke="var(--t3)" strokeDasharray="2 3"/>}
+    </svg>
+    {hov != null && <div className="lfr-tip" style={{ left: Math.min(W - 130, Math.max(130, x(hov))), top: T + 2 }}>
+      <b>{hm(hov)}</b>
+      {vs.map(v => { const r = by[v][hov]; const st = r ? r[1] : null;
+        return <div key={v}><i style={{ background: LF_V[v][1] }}/>{LF_V[v][0]}: {st ? `${LF_ST[st][0].split(" — ")[0]} · delay ${lfMs(r[2])}${r[5] ? ` · ${r[5]} quiet` : ""}` : "not a market minute"}</div>; })}</div>}
+  </div>;
+}
+
+export function FeedReliability({ api }) {
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [day, setDay] = useState(null), [help, setHelp] = useState(false);
+  const load = k => api("/api/admin/lens/live/minutes" + (k ? `?day=${k}` : "")).then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
+  useEffect(() => { load(day); const h = setInterval(() => load(day), 60000); return () => clearInterval(h); }, [day]);   // (each minute: today's strip grows)
+  const days = d ? d.days : [], i = d ? days.indexOf(d.day) : -1;
+  const outs = !d ? [] : d.vendors.flatMap(v => { const o = []; (d.minutes[v] || []).forEach(([m, st]) => { if (st === "ok") return; const l = o[o.length - 1];
+    if (l && l.st === st && l.b === m) l.b = m + 1; else o.push({ v, st, a: m, b: m + 1 }); }); return o; }).sort((a, b) => a.a - b.a);
+  return <div className="fl-card lfr" id="lfr"><style>{LF_CSS}</style>
+    <div className="lfr-h"><h3>Streaming reliability</h3>
+      <button type="button" className="lfr-i" id="lfr-help" aria-label="How it is measured" onClick={() => setHelp(true)}>i</button>
+      {days.length > 0 && <span className="lfr-day">
+        <button type="button" id="lfr-prev" aria-label="Day before" disabled={i < 0 || i >= days.length - 1} onClick={() => setDay(days[i + 1])}>‹</button>
+        <select id="lfr-day" value={d.day || ""} onChange={e => setDay(e.target.value)}>{days.map(k => <option key={k} value={k}>{dayTxt(k)}</option>)}</select>
+        <button type="button" id="lfr-next" aria-label="Day after" disabled={i <= 0} onClick={() => setDay(days[i - 1])}>›</button></span>}</div>
+    {err && <div className="fl-warn">{err}</div>}
+    {!d ? !err && <div className="lfr-empty">Loading…</div>
+      : !days.length ? <div className="lfr-empty" id="lfr-none">Nothing recorded yet. The live service records every minute of each connected feed from its next start
+        (the evening update, or after the market closes) — the first chart appears after a few minutes of market data.</div>
+      : <>
+        <div className="lfr-leg">{["fyers", "dhan"].filter(v => d.trend.some(r => r.vendor === v)).map(v => <span key={v}><i className="ln" style={{ background: LF_V[v][1] }}/>{LF_V[v][0]}</span>)}
+          <span style={{ color: "var(--t3)" }}>Share of market minutes that streamed without trouble · last 30 days · click a day to open it</span></div>
+        <LfTrend trend={d.trend} day={d.day} onPick={setDay}/>
+        {!d.vendors.length ? <div className="lfr-empty">{dayTxt(d.day)}: no feed had prices that day (a holiday, or the feeds were not connected).</div> : <>
+          <div className="lfr-tiles" id="lfr-tiles">{d.vendors.map(v => { const s = d.summary[v];
+            return <div key={v} className="lfr-tile" id={`lfr-t-${v}`} style={{ "--c": LF_V[v][1] }}><h4>{LF_V[v][0]} · {dayTxt(d.day)}</h4>
+              <div><span>Streamed fine</span><b>{s.pct == null ? "—" : `${s.pct}%`}</b></div>
+              <div><span>Down</span><b>{s.down} min</b></div>
+              <div><span>Gaps</span><b>{s.gaps} min</b></div>
+              <div><span>Delay (typical)</span><b>{lfMs(s.delay)}</b></div>
+              <div><span>Delay (worst 1%)</span><b>{lfMs(s.worst)}</b></div>
+              <div><span>Longest down · drops</span><b>{s.longest_down} min · {s.reconnects ?? "—"}</b></div></div>; })}</div>
+          <div className="lfr-leg">{Object.entries(LF_ST).map(([k, [t, c, ic]]) => <span key={k}><i style={{ background: c }}/>{ic} {t}</span>)}
+            <span><i className="ln" style={{ background: "var(--t2)" }}/>Lines: each feed's delay that minute</span></div>
+          <LfDay v={d}/>
+          <details id="lfr-outs"><summary className="lfr-empty">Times not fine that day ({outs.length})</summary>
+            <div className="lfr-out"><table className="ln-t"><thead><tr><th>Feed</th><th>From</th><th>To</th><th>Minutes</th><th>What</th></tr></thead><tbody>
+              {outs.length ? outs.map((o, k) => <tr key={k}><td>{LF_V[o.v][0]}</td><td>{hm(o.a)}</td><td>{hm(o.b - 1)}</td><td>{o.b - o.a}</td><td>{LF_ST[o.st][2]} {LF_ST[o.st][0]}</td></tr>)
+                : <tr><td colSpan={5}>Every market minute streamed fine.</td></tr>}</tbody></table></div></details>
+        </>}
+      </>}
+    {help && <Modal id="lfr-help-pop" title="How streaming reliability is measured" onClose={() => setHelp(false)}>
+      <p>Every minute the live service writes down, for each connected feed: how long it was connected, how many prices came in, how late they
+        came (the typical delay and the worst 1%), and how many instruments went quiet for 3 seconds or more while the other feed still had prices
+        for them.</p>
+      <p><b>Streaming</b>: connected the whole minute, prices came in, nothing missing. <b>Gaps</b>: connected, but more than 3 instruments (or 2% of
+        those subscribed) were quiet while the other feed had their prices. <b>Down</b>: not connected for more than a fifth of the minute, or no price
+        at all. <b>No record</b>: the live service itself was not running (a restart or an update) — left out of the percentage.</p>
+      <p>Market minutes: every minute either feed had prices, plus the NSE session (09:15 – 15:29) on weekdays — so a holiday never counts, and a
+        feed that stays down through the session does. A feed is shown for a day only if it was connected at some point that day. Kept for 90 days.</p>
+    </Modal>}
+  </div>;
 }

@@ -5,6 +5,7 @@ health (ticks, trades, delay p50 / p99, instruments seen, silent while the other
 import collections
 import csv
 import json
+import math
 import os
 import tempfile
 import threading
@@ -31,9 +32,24 @@ CREATE TABLE IF NOT EXISTS live_feed_stats (
   day date NOT NULL, vendor text NOT NULL, ticks bigint NOT NULL DEFAULT 0, trades bigint NOT NULL DEFAULT 0, delay_p50 double precision,
   delay_p99 double precision, seen int NOT NULL DEFAULT 0, silent_max int NOT NULL DEFAULT 0, reconnects int NOT NULL DEFAULT 0,
   connected_s int NOT NULL DEFAULT 0, subscribed int NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (day, vendor));
+-- the feeds' minute log (owner 2026-12-15: "every day a Fyers and Dhan chart to track the reliability of the streaming"): one row a vendor a
+-- minute — seconds connected in it, its ticks, its own delay (half / worst 1 %), instruments silent while the other vendor ticked; 90 days
+CREATE TABLE IF NOT EXISTS live_feed_minutes (
+  day date NOT NULL, vendor text NOT NULL, m smallint NOT NULL, secs real NOT NULL, up_s real NOT NULL, status text NOT NULL,
+  ticks int NOT NULL, seen int NOT NULL, silent int NOT NULL, subscribed int NOT NULL, d50 real, d99 real, PRIMARY KEY (day, vendor, m));
 ALTER TABLE lens_users ADD COLUMN IF NOT EXISTS live_on boolean NOT NULL DEFAULT false;
 ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS live_primary text NOT NULL DEFAULT 'fyers';
 """
+
+
+def _pct(h, q):
+    """the delay at share q of a histogram of 100 ms buckets — the Rust bar builder's own rule (live.rs pct); None when it is empty"""
+    tot = float(h.sum())
+    if tot <= 0:
+        return None
+    want = math.ceil(q * tot)
+    k = int(np.searchsorted(np.cumsum(h), want - 1e-9))
+    return (min(k, len(h)) + 0.5) * 100.0
 
 
 class Hub:
@@ -47,6 +63,9 @@ class Hub:
         self.feed = {v: {"status": "off", "since": None, "reconnects": 0, "error": "", "subscribed": 0, "up_s": 0.0, "up_at": None}
                      for v in ("fyers", "dhan")}
         self.health = {}
+        self.mprev = {}                                           # the minute log: each vendor's totals at the last sample
+        self.mrows = []
+        self.mclean = None
         self.lock = threading.Lock()
         # today's minute bars (merged) per instrument, the stored blocks' layout: o, h, l, c, volume, oi — NSE 375 minutes from 09:15, MCX 895
         # from 09:00 (Phase 4: the deployments read "today so far" from here)
@@ -291,6 +310,7 @@ class Hub:
         now = int(time.time() * 1000)
         with self.lock:
             st = {SRC[s]: self.bars.stats(s, now, 3000) for s in (0, 1)}
+            hs = {SRC[s]: self.bars.hist(s) for s in (0, 1)}
         out = {}
         for v, a in st.items():
             f = self.feed[v]
@@ -300,7 +320,33 @@ class Hub:
                       "status": f["status"], "since": f["since"], "reconnects": f["reconnects"], "error": f["error"], "subscribed": f["subscribed"],
                       "connected_s": int(up)}
         self.health = out
+        self._minute_rows(now / 1000.0, out, hs)
         return out
+
+    def _minute_rows(self, t, out, hs):
+        """each vendor's numbers for the time since the last sample (about a minute) → self.mrows, labelled with the IST minute in its middle;
+        the first sample after a start only sets the totals"""
+        rows = []
+        for v, s in out.items():
+            p = self.mprev.get(v)
+            self.mprev[v] = {"t": t, "up": self._up(v), "ticks": s["ticks"], "h": hs[v]}
+            if not p:
+                continue
+            secs = t - p["t"]
+            if secs <= 0 or secs > 600:
+                continue
+            mid = datetime.fromtimestamp(t - secs / 2, fy.IST)
+            m = mid.hour * 60 + mid.minute
+            if m < 9 * 60:                                        # (before the first session: nothing to watch)
+                continue
+            dh = hs[v] - p["h"]
+            rows.append((v, m, round(secs, 1), round(max(0.0, min(secs, self.mprev[v]["up"] - p["up"])), 1), s["status"],
+                         max(0, s["ticks"] - p["ticks"]), s["seen"], s["silent"], s["subscribed"], _pct(dh, 0.5), _pct(dh, 0.99)))
+        self.mrows = rows
+
+    def _up(self, v):
+        f = self.feed[v]
+        return f["up_s"] + ((time.time() - f["up_at"]) if f["up_at"] else 0.0)
 
     def store_stats(self, c, day):
         for v, s in self.health.items():
@@ -311,6 +357,15 @@ class Hub:
                       "connected_s = EXCLUDED.connected_s, subscribed = EXCLUDED.subscribed, updated_at = now()",
                       (day, v, s["ticks"], s["trades"], s["delay_p50"], s["delay_p99"], s["seen"], s["silent"], s["reconnects"], s["connected_s"],
                        s["subscribed"]))
+        for r in self.mrows:
+            c.execute("INSERT INTO live_feed_minutes (day, vendor, m, secs, up_s, status, ticks, seen, silent, subscribed, d50, d99) "
+                      "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (day, vendor, m) DO UPDATE SET secs = EXCLUDED.secs, "
+                      "up_s = EXCLUDED.up_s, status = EXCLUDED.status, ticks = EXCLUDED.ticks, seen = EXCLUDED.seen, silent = EXCLUDED.silent, "
+                      "subscribed = EXCLUDED.subscribed, d50 = EXCLUDED.d50, d99 = EXCLUDED.d99", (day, *r))
+        self.mrows = []
+        if self.mclean != day:                                    # once a day: the minute log keeps 90 days
+            c.execute("DELETE FROM live_feed_minutes WHERE day < %s::date - 90", (day,))
+            self.mclean = day
         c.commit()
 
     def snapshot(self, kind=None, q=None, limit=600):

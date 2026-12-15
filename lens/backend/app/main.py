@@ -362,6 +362,14 @@ def admin_live_health(_=Depends(hp_admin)):
     return out
 
 
+@app.get("/internal/admin/live/minutes")
+def admin_live_minutes(day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), _=Depends(hp_admin)):
+    """the feeds' reliability: one day minute by minute + the last 30 days (live/feedlog.py)"""
+    from .live import feedlog
+    with pool.connection() as c:
+        return feedlog.load(c, day)
+
+
 def _live_user(u):
     if not u.get("live_on"):
         raise HTTPException(403, "Lens Live is not switched on for your account")

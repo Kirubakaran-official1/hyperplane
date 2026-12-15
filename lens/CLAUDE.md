@@ -3786,3 +3786,30 @@ default … the most different timeframes can lose the validity of the alpha".
   `tf_ui.py` (35: the four controls, unticked → no tf_same, ticked → the slider's share in the request, a real genetic optimization with 75 %
   → the chip, Edit keeps 75 %, the control inside its card at 400 px, console). Known, not from this change: the Optimizer page is ~511 px
   wide at a 400 px phone (its runs table / ranking tables).
+
+## 2026-12-15: streaming reliability charts — Fyers and Dhan every day (Hyperplane ⚙ Admin → Lens admin → Live feeds)
+Owner: "in the Lens admin I need every day a Fyers and Dhan chart to track the reliability of the streaming — whatever is connected".
+Before: `live_feed_stats` kept one row a vendor a day with the day's LAST numbers (a lens-live restart reset them) — nothing said WHEN a feed
+went down.
+- **The minute log** (`live/hub.py`): table `live_feed_minutes (day, vendor, m = IST minute, secs, up_s, status, ticks, seen, silent,
+  subscribed, d50, d99)`, written by the stats loop every minute (`Hub._minute_rows` after `stats()`, stored by `store_stats`), from 09:00;
+  the first sample after a start only sets the totals; kept 90 days (deleted once a day). Its delay is that minute's own: the difference of
+  two delay histograms (Rust `lc_bars_hist`, core **VERSION 23**; `LiveBars.hist`) through `hub._pct` = live.rs `pct` (the same rule as the
+  day's numbers). The schema is applied by lens-api at start (`db.py` runs `live_hub.SCHEMA`), the rows come only once lens-live runs this code.
+- **States** (`live/feedlog.py`, pure): each market minute of each vendor → ok (connected ≥ 80 % of the minute, prices came, quiet
+  instruments ≤ max(3, 2 % of subscribed) — quiet = no price for 3 s while the other vendor had one) · gaps (connected, more quiet) · down
+  (connected < 80 % or no price) · none (no row: lens-live was not running; left out of the %). Market minutes = minutes any vendor had
+  prices + the NSE session 09:15 – 15:29 on weekdays; a day no vendor had prices is skipped (holiday); a vendor is shown for a day only if it
+  was connected at some point ("whatever is connected"). Per day: % fine of recorded minutes, down / gaps minutes, typical delay (median of
+  the minutes' d50), worst 1 % (max d99), longest outage, drops (`live_feed_stats.reconnects`).
+- **API**: Lens `GET /internal/admin/live/minutes?day=YYYY-MM-DD` (hp_admin; default the newest day) → days (90), the day minute by
+  minute, summary, trend (30 days); Hyperplane `GET /api/admin/lens/live/minutes` (admin_user).
+- **Screen** (Hyperplane `frontend/src/fyerslab.jsx` `FeedReliability`, in `LiveFeeds` above "Reliability by day"; also shown when the
+  live service is down): `#lfr` — (i) pop-up `#lfr-help`, day picker `#lfr-day` + ‹ › ; the 30-day line chart `#lfr-trend` (share of
+  market minutes fine per feed, hover tooltip, click a day = open it); tiles per connected feed `#lfr-t-<vendor>`; the day chart
+  `#lfr-daychart` (a strip per feed — `#lfr-strip-<vendor>`, every minute in its state colour — and each feed's delay line, one crosshair
+  tooltip); "Times not fine that day" `#lfr-outs`. Colours: feeds `--lf-f` / `--lf-d` (dark #0e93ad / #a259ff, light #0891b2 / #7c3aed —
+  dataviz validator pass), states = `--long` / `--mixed` / `--short` / `--b2` with ✓ ! ✕ – and words. Refreshes every minute.
+- Tests (scratchpad): `feedlog_unit.py` (11: states, holidays, a feed never connected, Saturday, the percentile rule), `hub_minutes_unit.py`
+  (11, the real Rust bar builder: the minute's ticks / own delay / seconds connected, stored and read back), `lfr_ui.py` (26, made-up rows
+  dated Jan 2001, removed after: the API, refusals, both charts, tiles, tooltip, ‹, a Fyers-only day, (i), phone, console).

@@ -589,6 +589,22 @@ pub unsafe extern "C" fn lc_bars_last(h: *mut Bars, src: i32, out: *mut f64) -> 
     bars.n as i64
 }
 
+/// the vendor's delay histogram so far today (HIST buckets of 100 ms, 0 … 60 s) → out (HIST numbers); the minute log takes the
+/// difference of two of them for that minute's own delay (2026-12-15)
+#[no_mangle]
+pub unsafe extern "C" fn lc_bars_hist(h: *mut Bars, src: i32, out: *mut f64) -> i64 {
+    if h.is_null() || out.is_null() || !(0..2).contains(&src) {
+        return 0;
+    }
+    let bars = &*h;
+    let s = src as usize;
+    let o = slice::from_raw_parts_mut(out, HIST);
+    for (k, v) in bars.hist[s * HIST..s * HIST + HIST].iter().enumerate() {
+        o[k] = *v as f64;
+    }
+    HIST as i64
+}
+
 fn pct(h: &[u64], q: f64) -> f64 {
     let tot: u64 = h.iter().sum();
     if tot == 0 {
