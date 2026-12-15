@@ -254,7 +254,13 @@ class Desk:
             L.sent += 1
 
     def _refused(self, tag, reason):
-        """the broker refused an order (at once, or in the order book after taking it)"""
+        """the broker refused an order (at once, or in the order book after taking it). 2026-12-15 (owner's live CRUDEOILM at Shoonya: three
+        entries refused for margin stopped the whole account until Resume): a refused ENTRY is not counted — it is never sent again
+        (Desk._enter) and the deployment waits for its next entry signal (execute.Exec._wait_next). Stops, targets, exits and fixes still
+        count: refusals of those in a row stop the account (the 14 Dec runaway exit)"""
+        parts = str(tag).split(":")
+        if len(parts) > 3 and parts[3].startswith("in"):
+            return
         self.refused_row += 1
         if self.refused_row >= self.max_row:
             self.halt(f"the broker refused {self.refused_row} orders in a row (last: {reason or 'no reason given'})")
@@ -793,6 +799,9 @@ class Desk:
                 for o in now:
                     await self._cancel(o)
                 await self._wait(now, 10)
+                rej = [self.book[o] for o in now if o in self.book and self.book[o].status == "rejected"]
+                if rej and not err:                              # 2026-12-15: taken, then refused by the broker (margin, price band …) —
+                    err = f"the broker refused the order: {rej[-1].reason or 'no reason given'}"     # never sent again
             if err:
                 why = err
                 break

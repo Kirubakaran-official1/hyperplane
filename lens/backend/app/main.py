@@ -381,7 +381,8 @@ def live_health(u=Depends(current)):
     _live_user(u)
     h = _live("/health")
     return {"ready": h.get("ready"), "instruments": h.get("instruments"), "kinds": h.get("kinds"),
-            "feeds": {v: {k: s.get(k) for k in ("status", "since", "delay_p50", "delay_p99", "seen", "silent", "ticks", "subscribed")}
+            "feeds": {v: {**{k: s.get(k) for k in ("status", "since", "delay_p50", "delay_p99", "seen", "silent", "ticks", "subscribed")},
+                          "error": str(s.get("error") or "")[:160]}   # (why it is off: market closed, not signed in … — the header light)
                       for v, s in (h.get("feeds") or {}).items()}}
 
 
@@ -450,7 +451,7 @@ def _dep_out(r, full=False):
     out["phase"], out["phase_text"] = _phase(r, r.get("idx") or (r.get("strategy") or {}).get("index"))
     out.update(day=st.get("day"), at=st.get("at"), time=st.get("time"), error=st.get("error"), today=on_day,
                pnl=st.get("pnl") if on_day else None, realized=st.get("realized") if on_day else None, mtm=st.get("mtm") if on_day else None,
-               open=st.get("open") if on_day else 0, count=st.get("count") if on_day else 0,
+               open=st.get("open") if on_day else 0, count=st.get("count") if on_day else 0, not_placed=st.get("not_placed") or 0 if on_day else 0,
                held=bool(r.get("hold_day") and str(r["hold_day"]) == today) or r["status"] == "paused")
     if full:
         out.update(alerts=st.get("alerts") or [] if on_day else [])
@@ -583,13 +584,30 @@ def _dep_history(c, did, idx, mode):
     from .live.execute import parse_ref  # noqa: F401
     hm = lambda m: (lambda o: f"{o // 60:02d}:{o % 60:02d}")(_session.of(idx)["open_min"] + int(m)) if m is not None else None
     trades = {}
+    # 2026-12-15 (owner: "keep the errored transaction on the live quant page"): a trade the broker did not take is kept, its legs "not placed"
+    # with the broker's words — never open, no P&L. One the deployment waited past (live_failed "void") gave its number to the next trade: it
+    # is kept apart under its own key, and an order up to that moment is its own.
+    failed, voided = {}, {}
 
-    def leg(day, tno, k):
-        t = trades.setdefault((day, int(tno)), {"day": day, "no": int(tno), "legs": {}})
+    def leg(day, tno, k, at=None):
+        key = (day, int(tno))
+        for v_at, vkey in voided.get(key, ()):
+            if at is not None and at <= v_at:
+                key = vkey
+                break
+        t = trades.setdefault(key, {"day": day, "no": int(tno), "legs": {}})
         return t["legs"].setdefault(int(k), {"k": int(k), "orders": [], "signal_in": None, "signal_out": None, "by_hand": False})
-    for e in c.execute("SELECT day, kind, detail, at FROM live_events WHERE dep_id = %s AND kind IN ('paper_in', 'paper_out', 'paper_fix', 'closed_by_hand') "
-                       "ORDER BY id", (did,)).fetchall():
+    for e in c.execute("SELECT day, kind, detail, at FROM live_events WHERE dep_id = %s AND kind IN ('paper_in', 'paper_out', 'paper_fix', 'closed_by_hand', "
+                       "'live_failed') ORDER BY id", (did,)).fetchall():
         day, d = e["day"].isoformat(), e["detail"] or {}
+        if e["kind"] == "live_failed":
+            key = (day, int(d.get("tno") or 0))
+            failed.setdefault(key, []).append(d)
+            if d.get("void") and key in trades:
+                vkey = (day, key[1], f"x{len(voided.get(key, []))}")
+                trades[vkey] = {**trades.pop(key), "failed": True, "why": d.get("why")}
+                voided.setdefault(key, []).append((e["at"], vkey))
+            continue
         if e["kind"] == "closed_by_hand":
             leg(day, d["tno"], d["k"])["by_hand"] = True
             continue
@@ -610,7 +628,7 @@ def _dep_history(c, did, idx, mode):
                 continue
             day = _ist_day(o["at"])
             if o["kind"] == "manual_close":
-                leg(day, parts[1], parts[2])["by_hand"] = True
+                leg(day, parts[1], parts[2], o["at"])["by_hand"] = True
                 continue
             if not o["oid"] or len(parts) < 4:
                 continue
@@ -621,7 +639,7 @@ def _dep_history(c, did, idx, mode):
                 r = oids[o["oid"]] = {"id": o["oid"], "role": kind, "side": None, "qty": None, "type": None, "price": None, "trigger": None,
                                       "status": "placed", "filled": 0, "avg": None, "reason": None, "placed_at": None, "done_at": None,
                                       "cancelled_at": None, "moves": 0, "tsym": None, "product": None}
-                leg(day, parts[1], parts[2])["orders"].append(r)
+                leg(day, parts[1], parts[2], o["at"])["orders"].append(r)
             if o["kind"] == "placed":
                 r.update(side=d.get("side"), qty=d.get("qty"), type=d.get("kind"), price=d.get("price"), trigger=d.get("trigger"), tsym=d.get("tsym"),
                          placed_at=o["at"].isoformat())
@@ -635,7 +653,10 @@ def _dep_history(c, did, idx, mode):
             elif o["kind"] == "modify":
                 r.update(moves=r["moves"] + 1, price=d.get("price", r["price"]), trigger=d.get("trigger", r["trigger"]))
     out = []
-    for (day, no), t in sorted(trades.items()):
+    for key, t in sorted(trades.items()):
+        day, no = t["day"], t["no"]
+        why_t = t.get("why") or next((x.get("why") for x in failed.get(key, ()) if not x.get("void")), None)
+        miss = bool(t.get("failed")) or any(not x.get("void") for x in failed.get(key, ()))
         legs, pnl, open_ = [], 0.0, False
         for k, L in sorted(t["legs"].items()):
             sign = 1 if (L.get("action") or "buy") == "buy" else -1
@@ -649,6 +670,9 @@ def _dep_history(c, did, idx, mode):
                 L["closed"] = bool(ins) and (q_out >= q_in or L["by_hand"])
                 L["pnl"] = round((wavg(outs) - wavg(ins)) * min(q_in, q_out) * sign, 2) if ins and outs else None
                 L["instrument"] = next((o["tsym"] for o in L["orders"] if o["tsym"]), None) or L.get("label")
+                if miss and not ins and not any(o["role"] == "entry" and o["status"] in ("placed", "open") for o in L["orders"]):
+                    rej = [o["reason"] for o in L["orders"] if o["role"] == "entry" and o["reason"]]
+                    L.update(failed=True, closed=True, pnl=None, why=rej[-1] if rej else (why_t or "not placed at the broker"))
             else:
                 si, so = L["signal_in"], L["signal_out"]
                 L["closed"] = so is not None
@@ -659,8 +683,11 @@ def _dep_history(c, did, idx, mode):
             legs.append(L)
         times_in = [L["signal_in"]["time"] for L in legs if L.get("signal_in")]
         times_out = [L["signal_out"]["time"] for L in legs if L.get("signal_out")]
-        out.append({"day": day, "no": no, "legs": legs, "open": open_, "pnl": None if open_ else round(pnl, 2),
-                    "entry_time": min(times_in) if times_in else None, "exit_time": max(times_out) if times_out and not open_ else None})
+        nope = bool(legs) and all(L.get("failed") for L in legs)
+        out.append({"day": day, "no": no, "key": ":".join(str(x) for x in key), "legs": legs, "open": open_,
+                    "pnl": None if open_ or nope else round(pnl, 2), "entry_time": min(times_in) if times_in else None,
+                    "exit_time": max(times_out) if times_out and not open_ and not nope else None,
+                    **({"failed": True, "why": why_t} if nope else {}), **({"apart": True} if len(key) > 2 else {})})
     cum, peak, daily = 0.0, 0.0, {}
     for t in out:
         if t["pnl"] is not None:
@@ -673,7 +700,7 @@ def _dep_history(c, did, idx, mode):
     done = [t for t in out if t["pnl"] is not None]
     txn = _txn_map(c, did)
     for t in out:
-        t["txn"] = txn.get((t["day"], t["no"]))
+        t["txn"] = None if t.get("apart") else txn.get((t["day"], t["no"]))
     return {"trades": list(reversed(out)), "equity": eq, "drawdown": dd, "daily": [[d_, v] for d_, v in sorted(daily.items())],
             "summary": {"closed": len(done), "pnl": round(cum, 2), "won": sum(1 for t in done if t["pnl"] > 0), "lost": sum(1 for t in done if t["pnl"] < 0),
                         "max_dd": round(min([x[1] for x in dd] or [0.0]), 2)}}
@@ -3060,12 +3087,19 @@ class SmartAllow(Model):                                              # the smar
     focus: str = Field("both", pattern="^(entry|exit|both)$")
 
 
+class GoalTargets(Model):
+    """owner 2026-12-15: the optional targets of two goals — empty = as before"""
+    trades: int | None = Field(None, ge=1, le=100000)                    # "trades around N" (with Fewer trades)
+    kelly: float | None = Field(None, ge=0, le=5)                        # "Kelly at least K" (with Good Kelly), on the 0 – 5 scale of the row
+
+
 class OptIn(Model):
     knobs: list[KnobIn] = Field([], max_length=8)
-    method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers
+    method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut|adjres)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers · adjres: the Adjustment Research (2026-12-15)
     allow: SmartAllow = SmartAllow()
     target: str = Field("smooth", pattern="^(smooth|sharpe|profit|kelly|ratio|win_pct)$")
     goals: list[str] | None = Field(None, max_length=8)                   # several goals in priority order (then the target is their score)
+    goal_targets: GoalTargets | None = None
     slippage_pct: float | None = Field(None, ge=0, le=5)                  # the search's slippage on every entry and exit
     budget: int = Field(300, ge=20, le=_opt.SMART_MAX)
     oos_pct: int = Field(30, ge=10, le=50)
@@ -3079,6 +3113,12 @@ class OptIn(Model):
     corr_target: float = Field(0.3, ge=0.0, le=0.9)                      # … at most this correlation of daily P&L (the ranked days)
     period_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")   # 2026-12-13 the finder's questions: the period to search on
     period_to: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    # 2026-12-15 the Adjustment Research (engine/adjres.py): which families to try and each one's share of the budget (empty = equal)
+    adj_focus: list[str] | None = Field(None, max_length=4)
+    adj_shares: dict[str, int] | None = None
+    adj_mode: str = Field("ready", pattern="^(ready|optimize|mutate)$")   # ready-made numbers · + Optimization · + Mutation (owner 2026-12-15)
+    adj_math: bool = True                                                # (older requests: the Mutation's Math — now allow.math)
+    adj_when: str = Field("after", pattern="^(after|any)$")             # a reverse trade only after your trade closes (the same money) · any time (owner 2026-12-15)
 
 
 @app.post("/api/quants/{qid}/optimise")
@@ -3089,6 +3129,8 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
         _check_strategy(q["strategy"])
         if body.method in ("smartauto", "genmut"):
             return _smart_start(c, q, body, u)
+        if body.method == "adjres":
+            return _adjres_start(c, q, body, u)
         if not body.knobs:
             raise HTTPException(422, "Tick at least one number to optimize")
         try:
@@ -3118,7 +3160,7 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
         job = {"base": base, "knobs": knobs, "method": method, "target": "score" if body.goals else body.target, "goals": body.goals or [],
                "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
                "no_fade": body.no_fade, "budget": total if method == "grid" else min(body.budget, total), "seconds": int(lim["opt_max_hours"] * 3600),
-               "request": body.model_dump()}                     # the setup as asked: "Edit and run again" opens it filled in (owner 2026-11-27)
+               "request": body.model_dump(), **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}                     # the setup as asked: "Edit and run again" opens it filled in (owner 2026-11-27)
         rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
                         (f"Search: {q['name']}"[:80], json.dumps(job), u["id"], qid)).fetchone()["id"]
     return {"ok": True, "id": rid}
@@ -3155,7 +3197,8 @@ def _smart_start(c, q, body, u):
     job = {"base": base, "knobs": [], "method": "genmut" if gm else "smartauto", "target": "score", "goals": body.goals or ["smooth", "drawdown", "profit"],
            "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
            "no_fade": body.no_fade, "budget": body.budget, "allow": body.allow.model_dump(), "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
-           "aim": body.aim, **({"focus": body.focus} if body.focus else {})}
+           "aim": body.aim, **({"focus": body.focus} if body.focus else {}),
+           **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
     if body.corr_refs:                                              # owner 2026-12-13: "a non-correlated strategy against the quant … same segment and type"
         if not gm:
             raise HTTPException(422, "The non-correlated finder runs on the genetic mutation (it adds and removes indicators)")
@@ -3174,6 +3217,61 @@ def _smart_start(c, q, body, u):
     return {"ok": True, "id": rid}
 
 
+def _adjres_start(c, q, body, u):
+    """the Adjustment Research (owner 2026-12-15: "the money from the adjustment legs … in my control rather than the random loops"): the
+    quant's entry, exit and legs stay as they are; ready-made adjustments (reverse trade, quick exit, scaling, straddle / strangle repair) are
+    added and only their numbers searched, each family within its share of the budget"""
+    from .engine import adjres as _adj
+    lim = _limits(c)
+    if not 1_000 <= body.budget <= lim["opt_max_combos"]:
+        raise HTTPException(422, f"The Adjustment Research tests between 1,000 and {lim['opt_max_combos']:,} settings (the admin's limit)")
+    if body.goals is not None and (not body.goals or any(g not in _opt.GOALS for g in body.goals) or len(set(body.goals)) != len(body.goals)):
+        raise HTTPException(422, f"Goals are one or more of {', '.join(_opt.GOALS)}, each once")
+    focus = body.adj_focus or list(_adj.ORDER)
+    if body.focus:                                                  # improve one thing: that one is the goal, the rest are kept (optimise.beat)
+        body.goals, body.aim = [body.focus], "better"
+    if any(f not in _adj.FAMS for f in focus) or len(set(focus)) != len(focus):
+        raise HTTPException(422, f"Choose the adjustments from: {', '.join(_adj.FAMS.values())}")
+    sh = body.adj_shares or {}
+    if any(k not in focus or not 0 <= v <= 100 for k, v in sh.items()):
+        raise HTTPException(422, "Each share is 0 – 100 % and belongs to a chosen adjustment")
+    strat = q["strategy"]
+    base = strat if body.slippage_pct is None else {**strat, "options": {**(strat.get("options") or {}), "slippage_pct": body.slippage_pct}}
+    s0 = _strat.normalize(base)
+    why = {f: _adj.family_ways(base, s0, f, body.adj_when)[1] for f in focus}
+    if all(why.values()):                                           # (none of the chosen ones fits this quant — said before it starts)
+        raise HTTPException(422, "None of the chosen adjustments fits this quant: " + "; ".join(f"{_adj.FAMS[f]} — {w}" for f, w in why.items()))
+    if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running')", (u["id"],)).fetchone():
+        raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+        raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+    job = {"base": base, "knobs": [], "method": "adjres", "target": "score", "goals": body.goals or ["profit", "drawdown", "smooth"],
+           "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
+           "no_fade": body.no_fade, "budget": body.budget, "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
+           "adj_focus": focus, "adj_shares": sh, "adj_mode": body.adj_mode, "adj_when": body.adj_when, "aim": body.aim, "focus": body.focus,
+           "allow": {**body.allow.model_dump(), **({"math": body.adj_math} if body.adj_mode == "mutate" and not body.adj_math else {})},
+           **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
+    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
+                    (f"Adjustment research: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+@app.get("/api/quants/{qid}/adjustments")
+def quant_adjustments(qid: int, u=Depends(current)):
+    """the quant's own adjustments as the Adjustment Research senses them (owner 2026-12-15: "it must sense my existing reversal"): each unit
+    (an adjustment that opens a leg + the ones that close it, or one that only closes your legs) with its family and plain words"""
+    from .engine import adjres as _adj
+    with pool.connection() as c:
+        q = _quant(c, qid, u["id"])
+    try:
+        _strat.normalize(q["strategy"])
+        us = _adj.units(q["strategy"])                           # (as saved: the indicators' and Signals' own names in the words)
+    except _strat.Invalid:
+        us = []
+    return {"units": [{"fam": x["fam"], "fam_name": _adj.UNIT_FAMS.get(x["fam"], x["fam"]), "name": x["name"], "words": x["words"], "after": x["after"]}
+                      for x in us]}
+
+
 def _limits(c):
     return c.execute("SELECT opt_max_combos, opt_max_hours, dl_at_once, engine_workers, search_cores, machine, profile, updated_by, updated_at FROM lens_limits "
                      "WHERE id = 1").fetchone() or {"opt_max_combos": 200000, "opt_max_hours": 12}
@@ -3185,7 +3283,7 @@ def quant_optimise_list(qid: int, u=Depends(current)):
         _quant(c, qid, u["id"])
         return c.execute("SELECT id, status, progress, message, created_at, ended_at, ms, starred, strategy -> 'target' AS target, strategy -> 'method' AS method, "
                          "(SELECT jsonb_agg(k -> 'label') FROM jsonb_array_elements(strategy -> 'knobs') k) AS knobs, strategy -> 'goals' AS goals, "
-                         "strategy -> 'corr' -> 'names' AS corr, result -> 'summary' AS summary "
+                         "strategy -> 'corr' -> 'names' AS corr, strategy -> 'adj_mode' AS adj_mode, strategy -> 'budget' AS budget, result -> 'summary' AS summary "
                          "FROM bt_runs WHERE quant_id = %s AND user_id = %s AND kind = 'optimise' ORDER BY id DESC LIMIT 200", (qid, u["id"])).fetchall()
 
 

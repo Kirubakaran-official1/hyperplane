@@ -90,7 +90,7 @@ export function DeployDialog({ quant, name, positional, onClose }) {
             <label className="chk"><input type="checkbox" id="dp-margin" checked={s.margin_seq} onChange={e => setS({ ...s, margin_seq: e.target.checked })}/>Buy legs first (margin benefit)
               <Info label="About buy legs first">With buy and sell legs, the buys are placed first and the sells after they fill — the broker then asks for less margin.</Info></label>
             <label className="chk"><input type="checkbox" id="dp-sqoff" checked={s.squareoff_on_fail} onChange={e => setS({ ...s, squareoff_on_fail: e.target.checked })}/>Square off if any leg's entry fails
-              <Info label="About squaring off on a failed entry">When one leg cannot be entered after its retries, the legs already filled are closed, so no half trade is left open.</Info></label>
+              <Info label="About squaring off on a failed entry">When one leg cannot be entered (not filled, or refused by the broker), the legs already filled are closed, so no half trade is left open. The quant then looks for its next entry from the next minute — only the day's max loss stops it for the day.</Info></label>
             <Num id="dp-maxloss" label="Stop for the day after a loss of" k="day_max_loss" s={s} set={setS} min={0} unit="₹" info="Optional. Once the day's loss reaches this, the deployment closes what is open and takes no new trades today."/>
           </div></details>
         {err && <div className="err-box" role="alert" id="dp-err">{err}</div>}
@@ -228,13 +228,17 @@ function RunPage({ id }) {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [ask, setAsk] = useState(null), [busy, setBusy] = useState(false);
   const [tab, setTabS] = useState(tabOf), [sq, setSq] = useState(null), [sqRun, setSqRun] = useState({}), [sqMsg, setSqMsg] = useState(null), [legLog, setLegLog] = useState(null);
   const alive = React.useRef(true);
+  // owner 2026-12-15: "if any issues occurred, give the cross button to remove the warning" — hidden until its text changes (kept per deployment)
+  const hideKey = `lens.dp.hide.${id}`;
+  const [hid, setHid] = useState(() => { try { return JSON.parse(localStorage.getItem(`lens.dp.hide.${id}`) || "{}"); } catch { return {}; } });
+  const hide = (k, v) => { const x = { ...hid, [k]: v }; setHid(x); try { localStorage.setItem(hideKey, JSON.stringify(x)); } catch { /* private mode */ } };
   const load = () => api(`/api/live/deployments/${id}`).then(x => { if (alive.current) { setD(x); setErr(""); } }).catch(e => { if (alive.current) setErr(e.message); });
   useEffect(() => { alive.current = true; load(); const t = setInterval(load, 3000); return () => { alive.current = false; clearInterval(t); }; }, [id]);
   const setTab = t => { setTabS(t); const u = new URL(window.location.href); if (t === "overview") u.searchParams.delete("tab"); else u.searchParams.set("tab", t); window.history.replaceState(window.history.state, "", u); };
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
   const trades = d.trades || [], open = trades.filter(t => t.open);
   const txnOf = no => (d.txn || {})[`${d.day}:${no}`];
-  const legsOpen = open.flatMap(t => t.legs.filter(l => l.exit == null).map(l => ({ ...l, no: t.no, txn: txnOf(t.no) })));
+  const legsOpen = open.flatMap(t => t.legs.filter(l => l.exit == null && !l.failed).map(l => ({ ...l, no: t.no, txn: txnOf(t.no) })));   // (a leg never placed at the broker is never open)
   const on = ["running", "paused"].includes(d.status), live = d.mode === "live" && !(d.settings || {}).shadow;
   const act = async a => { setBusy(true); try { await api(`/api/live/deployments/${id}`, { method: "POST", json: a === "stop" && legsOpen.length ? { action: a, by: "square off all" } : { action: a } }); setAsk(null); if (a === "delete") go("/live"); else await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   // a leg squared off: the request, then its answer (the live service acts within ~2 s; up to 90 s with a slow broker)
@@ -280,8 +284,11 @@ function RunPage({ id }) {
         {d.held && d.status !== "stopped" ? " Paused for today: no new trades until the next trading day." : ""}</small>
     </div>
     {(err || d.error) && <div className={d.stale && !err ? "note-box" : "err-box"} role="alert" id="dp-error">{err || d.error}</div>}
-    {d.day_stop && <div className="note-box" id="dp-daystop">{d.day_stop}</div>}
-    {(d.alerts || []).length > 0 && <div className="err-box" id="dp-alerts">{d.alerts.slice(-5).map((a, i) => <div key={i}>{a}</div>)}</div>}
+    {d.day_stop && hid.day_stop !== d.day_stop && <div className="note-box dp-msg" id="dp-daystop"><span>{d.day_stop}</span>
+      <button type="button" className="x" id="dp-daystop-x" onClick={() => hide("day_stop", d.day_stop)} aria-label="Hide this note">×</button></div>}
+    {(d.alerts || []).length > 0 && hid.alerts !== d.alerts.slice(-5).join("\n") && <div className="err-box dp-msg" id="dp-alerts">
+      <span>{d.alerts.slice(-5).map((a, i) => <div key={i}>{a}</div>)}</span>
+      <button type="button" className="x" id="dp-alerts-x" onClick={() => hide("alerts", d.alerts.slice(-5).join("\n"))} aria-label="Hide these alerts">×</button></div>}
     {sqMsg && <div className={sqMsg.ok ? "note-box dp-msg" : "err-box dp-msg"} role="status" id="dp-sq-res" data-ok={String(sqMsg.ok)}>
       <span><b>{sqMsg.leg.instrument}</b> (Leg {sqMsg.leg.leg + 1}{sqMsg.leg.txn ? ` · #${sqMsg.leg.txn}` : ""}) — {sqMsg.ok ? "squared off" : "not squared off"}: {sqMsg.text}</span>
       <button type="button" className="x" onClick={() => setSqMsg(null)} aria-label="Close">×</button></div>}
@@ -300,7 +307,7 @@ function RunPage({ id }) {
       <div className="tiles" id="dp-run-tiles">
         <div className="tile" id="dp-pnl"><span>Today's P&L</span><b className={(d.pnl || 0) >= 0 ? "up" : "down"}>{d.today ? inr(d.pnl) : "—"}</b>
           <small>{d.today ? `booked ${inr(d.realized)} · open ${inr(d.mtm)}` : "no step today yet"}</small></div>
-        <div className="tile"><span>Trades today</span><b>{d.today ? d.count : 0}</b><small>{open.length ? `${open.length} open now` : "none open"}</small></div>
+        <div className="tile"><span>Trades today</span><b>{d.today ? d.count : 0}</b><small>{open.length ? `${open.length} open now` : "none open"}{d.not_placed ? <span className="down" id="dp-notplaced"> · {d.not_placed} not placed (see Transactions)</span> : null}</small></div>
         <div className="tile"><span>Lots</span><b>{d.lot_mult}×</b><small>the quant's lots × {d.lot_mult}</small></div>
         <div className="tile" id="dp-entryat-tile"><span>Entry orders</span><b>{({ "59": "hh:mm:59", "01": "hh:mm:01" })[(d.settings || {}).entry_at] || "hh:mm:00"}</b>
           <small>{({ "59": "1 second before the candle closes", "01": "1 second after the close" })[(d.settings || {}).entry_at] || "the moment the candle closes"}</small></div>
@@ -459,6 +466,7 @@ const side = a => a === "B" || a === "buy" ? <span className="dp-side b">BUY</sp
 function legSide(L, entry) { const buy = (L.action || "buy") === "buy"; return side(entry ? (buy ? "B" : "S") : (buy ? "S" : "B")); }
 function Pill({ st }) { return st ? <span className={`chip ${st[0]} dp-st`}>{st[1]}</span> : null; }
 function legState(L, live) {
+  if (L.failed) return ["bad", "Not placed"];
   if (L.by_hand) return ["", "Closed at broker"];
   if (L.closed) return ["", "Closed"];
   if (live && !L.traded_in && (L.orders || []).some(o => o.role === "entry")) return ["bad", "Not filled"];
@@ -479,10 +487,10 @@ export function LiveHistory({ id, d }) {
   const openChart = async t => { setChart({ t, path: null, err: "" });
     try { setChart({ t, path: await api(`/api/live/deployments/${id}/chart?day=${t.day}&no=${t.no}`), err: "" }); } catch (e) { setChart({ t, path: null, err: e.message }); } };
   const all = T.flatMap(t => t.legs.map((L, i) => {
-    const si = L.traded_in || L.signal_in, so = L.traded_out || L.signal_out, stt = legState(L, live);
+    const si = L.traded_in || L.signal_in, so = L.failed ? null : L.traded_out || L.signal_out, stt = legState(L, live);
     return { t, L, i, first: i === 0, txn: t.txn, day: t.day, ins: L.instrument || L.label || "", act: L.action || "buy", qty: (L.traded_in || {}).qty || L.qty,
-      inT: (L.signal_in || {}).time, inP: si ? si.price : null, outT: (L.signal_out || {}).time, outP: so ? so.price : null,
-      why: (L.signal_out || {}).reason || (L.by_hand ? "closed at the broker by hand" : ""), pnl: L.pnl, st: stt };
+      inT: (L.signal_in || {}).time, inP: si ? si.price : null, outT: L.failed ? null : (L.signal_out || {}).time, outP: so ? so.price : null,
+      why: L.failed ? `Not placed — ${L.why || "the broker did not take it"}` : (L.signal_out || {}).reason || (L.by_hand ? "closed at the broker by hand" : ""), pnl: L.pnl, st: stt };
   }));
   const w = q.trim().toLowerCase();
   const keep = r => (!from || r.day >= from) && (!to || r.day <= to)
@@ -517,15 +525,15 @@ export function LiveHistory({ id, d }) {
       {rows.length ? <div className="tw dp-tall"><table className="t dp-tx" id="dp-tx"><thead><tr><th>#</th><th>Day</th><th>Leg</th><th>Instrument</th><th>Side</th><th className="num">Qty</th>
         <th>Entry</th><th className="num">Entry price</th><th>Exit</th><th className="num">Exit price</th><th>Why closed</th><th className="num">Leg P&L</th><th>Status</th>
         <th className="num" title="The transaction's profit (all its legs)">Txn P&L</th><th className="num" title="The running total of the closed transactions">Cumulative</th><th/></tr></thead>
-        <tbody>{rows.slice(0, n).map(r => { const k = `${r.day}:${r.t.no}:${r.L.k}`; return (
-          <tr key={k} className={`dp-txr ${r.first ? "dp-t1" : ""}`} data-leg={k} data-txn={r.txn || ""} onClick={() => setLeg({ t: r.t, L: r.L })} title="The leg's orders and log">
+        <tbody>{rows.slice(0, n).map(r => { const k = `${r.t.key || `${r.day}:${r.t.no}`}:${r.L.k}`; return (
+          <tr key={k} className={`dp-txr ${r.first ? "dp-t1" : ""}`} data-leg={k} data-txn={r.txn || ""} data-failed={r.L.failed ? "1" : undefined} onClick={() => setLeg({ t: r.t, L: r.L })} title="The leg's orders and log">
             <td>{r.txn ? <b>#{r.txn}</b> : "–"}</td><td>{dayTxt(r.day)}</td><td>Leg {r.L.k + 1}</td><td><b>{r.ins}</b></td><td>{side(r.act)}</td><td className="num">{r.qty ?? "–"}</td>
             <td>{r.inT || "–"}</td><td className="num">{px(r.inP)}</td><td>{r.outT || "–"}</td><td className="num">{r.outP != null ? px(r.outP) : "–"}</td>
             <td className="dp-why" title={r.why}>{r.why || "–"}</td>
             <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.pnl != null ? inr(r.pnl) : "–"}</td><td><Pill st={r.st}/></td>
             <td className={`num ${(r.t.pnl || 0) >= 0 ? "up" : "down"}`}>{r.first && r.t.pnl != null ? <b>{inr(r.t.pnl)}</b> : ""}</td>
             <td className={`num ${(r.t.cum || 0) >= 0 ? "up" : "down"}`}>{r.first && r.t.cum != null ? inr(r.t.cum) : ""}</td>
-            <td>{r.first ? <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); openChart(r.t); }} id={`dp-chart-${r.day}:${r.t.no}`}>Chart</button> : null}</td></tr>); })}</tbody></table></div>
+            <td>{r.first && !r.t.failed ? <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); openChart(r.t); }} id={`dp-chart-${r.day}:${r.t.no}`}>Chart</button> : null}</td></tr>); })}</tbody></table></div>
         : <p className="muted" id="dp-tx-none">{all.length ? "Nothing matches — change the search or the days." : "No transactions yet."}</p>}
       {rows.length > n && <button type="button" className="ghost sm" onClick={() => setN(n + 200)} id="dp-tx-more">Show more ({n} of {rows.length})</button>}</div>
     {leg && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setLeg(null)}><div className="modal wide dp-legm" role="dialog" aria-label="The leg" id="dp-leg">

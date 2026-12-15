@@ -16,6 +16,8 @@ import json
 from .brokers.base import Contract
 from .orders import Desk
 
+MAX_FAILED_ENTRIES = 5          # entries the broker refused in a day after which the deployment stops taking new trades for the day
+
 
 def parse_ref(s):
     try:
@@ -31,6 +33,8 @@ class Exec:
         self.s = dep.row.get("settings") or {}
         self.real = {}          # (tno, k) → {"qty", "avg", "side", "key", "state": open | closed | failed}
         self.failed = set()     # trade numbers not taken
+        self.voids = 0          # today's entries not taken that the deployment waited past (looking for its next entry: _wait_next)
+        self.not_placed = 0     # today's trades not placed at the broker (shown on the run page; the Transactions tab keeps each one)
         self.col = "shoonya" if account["broker"] == "shoonya" else "flattrade"
         self.product = "M" if self.s.get("product", "NRML") == "NRML" else "I"
         self.busy = set()
@@ -236,11 +240,13 @@ class Exec:
 
     async def _enter_trade(self, tno, legs):
         done = []
+        first = not any(t2 == tno for t2, _ in self.real)         # the trade's own entry (not an adjustment's new leg or a re-entry)
         for e in legs:
             _, _, k, _, ref_s, action, qty, _px = e[:8]
             ref = parse_ref(ref_s)
             L = self.leg(tno, k)
             c, why = self.contract(ref, (L or {}).get("script")) if ref else (None, "no contract")
+            why2, by_desk = why, False
             if c is None:
                 self.alert(f"Trade {tno} leg {k + 1}: {why}")
                 n = 0
@@ -251,6 +257,7 @@ class Exec:
                 key = self.key(tno, k)
                 bq = int(round(float(qty) * c.mult))                 # the broker's quantity (NSE: the same number)
                 n, avg, why2 = await self.desk.enter(key, c, "B" if action == "buy" else "S", bq, self.s, self.product)
+                by_desk = True
                 if n:
                     self.real[(tno, k)] = {"qty": n, "avg": avg, "key": key, "state": "open", "side": action}
                     if n < bq:
@@ -263,18 +270,75 @@ class Exec:
                     self.alert(f"Trade {tno} leg {k + 1}: not filled — {why2}")
             if not n:
                 self.failed.add(tno)
-                self.event("live_failed", {"tno": tno, "t": getattr(self.d, "last_t", 0)})
+                self.not_placed = getattr(self, "not_placed", 0) + 1
                 if self.s.get("squareoff_on_fail", True):
                     for k2, key2 in done:                        # the trade is not taken: what filled goes out again
                         await self.desk.exit(key2, self.s, "an entry leg failed")
                         L2 = self.desk.legs.get(key2)
                         self.real[(tno, k2)]["state"] = "stuck" if L2 is not None and L2.qty > 0 else "closed"
-                    self.alert(f"Trade {tno} was not taken — the legs that filled were squared off; no new trades today")
+                        self.real[(tno, k2)]["unwound"] = True   # (the run page: squared off because the trade was not taken)
+                no = self._wait_next(tno, int(e[3]), first, by_desk, done)
+                if no is None:                                   # 2026-12-15 (owner): not stopped for the day — the next entry from the next minute
+                    self._void(tno, int(e[3]), why2)
+                    self.alert(f"Trade {tno} was not taken" + (" — the legs that filled were squared off" if done else "")
+                               + ". Lens looks for the next entry from the next minute")
+                    return
+                self.event("live_failed", {"tno": tno, "t": getattr(self.d, "last_t", 0), "why": no})
+                if self.s.get("squareoff_on_fail", True):
+                    self.alert(f"Trade {tno} was not taken" + (" — the legs that filled were squared off" if done else "")
+                               + f"; no new trades today ({no})")
                 else:
-                    self.alert(f"Trade {tno}: a leg failed — the others are kept (the setting)")
+                    self.alert(f"Trade {tno}: a leg failed — the others are kept (the setting); no new trades today")
                 if self.d.day_stop is None:                      # no new trades today (from this minute)
                     self.d.day_stop = getattr(self.d, "last_t", 0)
+                    self.d.day_stop_why = f"No new trades today: trade {tno} was not taken ({no})"
                 return
+
+    def _wait_next(self, tno, em, first, by_desk, done):
+        """2026-12-15 (owner, his live CRUDEOILM at Shoonya: three entries refused for margin, then "no new trades today"): "if the live entry
+        failed, don't stop the trade for the day — wait for any entry condition from the next minutes". → None when the deployment just looks
+        for its next entry (the signal minute is dropped: _void), else why it takes no new trades today. Waits only when nothing of the trade
+        is held or in doubt at the broker, the failed legs were the trade's own entry, no later trade exists, and fewer than
+        MAX_FAILED_ENTRIES entries failed today. A day's max loss still stops the day (paper._finish)."""
+        if not self.s.get("squareoff_on_fail", True):
+            return "its other legs are kept (the setting)"
+        if any((self.real.get((tno, k2)) or {}).get("state") == "stuck" for k2, _ in done):
+            return "a leg of it is still held at the broker — check the broker"
+        if not first:
+            return "an adjustment or re-entry leg of it was not filled"
+        if not by_desk:
+            return "its contract could not be sent"
+        if self.desk.blocked:
+            return "Lens stopped sending orders for this account"
+        if self.voids >= MAX_FAILED_ENTRIES:
+            return f"{MAX_FAILED_ENTRIES} entries were not taken today"
+        run = getattr(self.d, "last_run", None)
+        tr = run._trs.get(tno) if run is not None else None
+        if tr is None or any(L.get("carried") for L in tr["legs"]) or any(x > tno for x in run._trs):
+            return "another trade is open beside it"
+        if min(L["eg"] for L in tr["legs"]) != (len(run.mk.days) - 1) * run.N + em:
+            return "an adjustment or re-entry leg of it was not filled"
+        keys = {self.key(tno, k) for k in range(len(tr["legs"]))}
+        lost = {k for k, _ in self.desk.lost.values()} | {v[0] for v in self.desk.adopt.values()}
+        if keys & lost or any((self.desk.legs.get(x) is not None and (self.desk.legs[x].qty > 0 or self.desk.legs[x].doubt)) for x in keys):
+            return "Lens is not sure what the account holds for it — check the broker"
+        return None
+
+    def _void(self, tno, em, why):
+        """the trade not taken is dropped from today's replay: its signal minute (em - 1) no longer enters its case (paper.apply_voids, at the
+        next step) — the deployment looks for its next entry from the next minute. Its trade number is free again (the next trade gets it)."""
+        from .hours import now_ist
+        n = now_ist()
+        upto = n.hour * 60 + n.minute - self.d.open_min
+        ci = self.d.last_run._trs[tno].get("ci")
+        self.voids += 1
+        self.failed.discard(tno)
+        for x in [x for x in self.real if x[0] == tno]:
+            del self.real[x]
+        if getattr(self.d, "void_q", None) is None:
+            self.d.void_q = []
+        self.d.void_q.append((em - 1, ci, tno, upto))
+        self.event("live_failed", {"tno": tno, "t": em - 1, "void": True, "case": ci, "upto": upto, "why": why})
 
     async def exit_leg(self, tno, k, why):
         ev = self.pending.get((tno, k))

@@ -987,3 +987,39 @@ async def e73(t):
     t.ok(n == t.qty and t.held() == 0, f"the stop reached: Lens's own exit closed {n}, held {t.held()}")
     t.end = "flat"
 
+
+# ── 2026-12-15: the owner's live CRUDEOILM at Shoonya — three entries taken, then refused for margin, stopped the whole account ──
+MARGIN = "RED:Margin Shortfall:INR 99999.00 Available:INR 0.00"
+
+
+def _refuse_entries(ex, o):
+    if ":in" in o.tag:
+        o.status, o.reason = "rejected", MARGIN
+
+
+@ev("E74", "Entry", "Entry taken, then refused by the broker for margin (Shoonya 15 Dec)", "nothing held, the order not sent again, the "
+    "broker's words kept; the account is NOT stopped (no Resume needed)", "A refused entry never stops the account (2026-12-15)")
+async def e74(t):
+    t.ex.hook = _refuse_entries
+    n, avg, why = await t.enter()
+    per = len(slices(t.qty, t.c))
+    t.ok(n == 0, f"nothing filled ({n})")
+    t.ok(len(t.placed(":in")) == per, f"{len(t.placed(':in'))} entry orders ({per} expected: not sent again)")
+    t.ok("margin shortfall" in why.lower(), f"the broker's words kept: {why}")
+    t.ok(not t.desk.halted and t.desk.refused_row == 0, f"the account keeps sending ({t.desk.halted}, refusals in a row {t.desk.refused_row})")
+    t.end = "none"
+
+
+@ev("E75", "Entry", "Three entry signals refused for margin, then the next signal", "no account stop after the three refusals; the next "
+    "entry is sent and fills; refused exits still count toward the account stop", "A refused entry never stops the account (2026-12-15)")
+async def e75(t):
+    t.ex.hook = _refuse_entries
+    for i in (1, 2, 3):
+        n, _, why = await t.enter(key=f"7:{i}:0")
+        t.ok(n == 0, f"signal {i}: nothing filled ({why})")
+    t.ok(not t.desk.halted, f"not stopped after three refused entries ({t.desk.halted})")
+    t.ex.hook = None
+    t.key = "7:4:0"
+    n, _, why = await t.enter()
+    t.ok(n == t.qty, f"the next signal fills {n} of {t.qty} ({why})")
+    t.end = "held"

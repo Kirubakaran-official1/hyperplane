@@ -358,6 +358,8 @@ class Deployment:
         self.armed = {}                                           # (trade no, leg place) → what the watcher holds for it
         self.unwatched = []                                       # open legs whose contract is not streamed (their stops cannot be watched)
         self.day_stop = None                                      # the day's max loss reached: no new trades today
+        self.day_stop_why = None                                  # … in words (the run page)
+        self.void_q = []                                          # Live: entries not taken → their signal minute dropped (apply_voids)
         # a positional trade held overnight: the state it ended yesterday with (kept as "carry_in" all day, so a restart starts from it again)
         st0 = row.get("state") or {}
         self.carry_in = (st0.get("carry_in") if st0.get("day") == self.today.isoformat() else st0.get("carry")) if self.s["options"].get("positional") else None
@@ -584,6 +586,8 @@ class Deployment:
         """the engine on the day up to minute t (shared in the minute by deployments of the same strategy, lots, ticks and :59 decisions)
         → [run, trades, checklist]"""
         b = new_minute(self.mkt, t, self.peek_on)
+        if self.void_q:
+            self.apply_voids()
         live = {key: list(v) for key, v in self.ticks.items()}
         if getattr(self, "skey", None) is None:
             self.skey = json.dumps([{k: v for k, v in self.s.items() if k != "name"}, self.lot, self.hkey], sort_keys=True, default=str)
@@ -632,6 +636,21 @@ class Deployment:
                "a": {str(ci): {str(k): v for k, v in ks.items()} for ci, ks in c["a"].items()},
                "ref": [[em, no, ref, px] for (em, no), (ref, px) in refs.items()]}
         return {"minute": t, "new": [list(e) for e in new], "peek": True}, [("pin", pin)]
+
+    def apply_voids(self):
+        """Live, 2026-12-15 (owner: "if the live entry failed, don't stop for the day — wait for any entry condition from the next minutes"):
+        an entry the broker refused (execute.Exec._void) — its signal minute no longer enters that case (a pin, like the :59 decisions), so
+        today's replay drops the trade and the quant looks for its next entry from the next minute. Its trade number's ticks logged until
+        then belonged to the trade not taken (the next trade gets the number)."""
+        while self.void_q:
+            t, ci, tno, upto = self.void_q.pop(0)
+            p = self.pins["c"].get(t) or {}
+            e = dict(p.get("e") or {})
+            for c in ([int(ci)] if ci is not None else range(len(self.s["cases"]))):
+                e[c] = [False, False]
+            self.pins["c"][t] = {"e": e, "a": p.get("a") or {}}
+            for key in [x for x in self.ticks if x[0] == tno]:
+                self.ticks[key] = [x for x in self.ticks[key] if x[0] > upto]
 
     def load_pins(self, rows):
         """today's :59 decisions from the log (a restart / a rebuild keeps them)"""
@@ -725,6 +744,7 @@ class Deployment:
         with self.hub.lock:
             last = self.hub.bars.last(2)
         shown, realized, mtm = [], 0.0, 0.0
+        ex = getattr(self, "exec", None)
         for tr in trades:
             if tr.get("em", 0) > t + 1:
                 continue
@@ -734,6 +754,17 @@ class Deployment:
                     continue
                 if L.get("closed_before"):
                     continue
+                if ex is not None and tr["no"] in ex.failed:
+                    # 2026-12-15 (owner: "why the square off for a leg whose order was never placed?"): Live, a trade not taken — a leg with
+                    # no order filled at the broker is shown "not placed" (never open: no Square off, no P&L); one filled and squared off
+                    # because the trade was not taken says so. A leg really held (stuck) stays open.
+                    r = ex.real.get((tr["no"], k))
+                    if r is None or (r.get("unwound") and r.get("state") == "closed"):
+                        legs.append({"leg": k, "instrument": L.get("instrument"), "action": L.get("action"), "qty": L.get("qty"), "entry": None,
+                                     "entry_time": L.get("entry_time"), "exit": None, "exit_time": None, "pnl": None, "ltp": None, "mtm": None,
+                                     "reason": "not placed at the broker" if r is None else "squared off — the trade was not taken",
+                                     "failed": True})
+                        continue
                 done = L.get("xm") is not None and L["xm"] <= t + 1 and L.get("exit") == L.get("exit")
                 x = {"leg": k, "instrument": L.get("instrument"), "action": L.get("action"), "qty": L.get("qty"), "entry": L.get("entry"),
                      "entry_time": L.get("entry_time") or ("earlier day" if L.get("carried") else None), "exit": L.get("exit") if done else None, "exit_time": L.get("exit_time") if done else None,
@@ -758,15 +789,18 @@ class Deployment:
                         else:
                             mtm += x["mtm"]
                 legs.append(x)
-            closed = all(x["exit"] is not None for x in legs)
+            closed = all(x["exit"] is not None or x.get("failed") for x in legs)
+            nope = bool(legs) and all(x.get("failed") for x in legs)
             shown.append({"no": tr["no"], "case": tr.get("case"), "entry_time": tr.get("entry_time"),
-                          "exit_time": (tr.get("exit_time") if not stop else now) if closed else None,
-                          "pnl": round(sum(float(x["pnl"] or 0) for x in legs), 2) if closed else None, "open": not closed, "legs": legs})
+                          "exit_time": (tr.get("exit_time") if not stop else now) if closed and not nope else None,
+                          "pnl": round(sum(float(x["pnl"] or 0) for x in legs), 2) if closed and not nope else None, "open": not closed,
+                          "legs": legs, **({"failed": True} if nope else {})})
         # the day's max loss (the deployment's setting): square off now, no new trades today
         ml = (self.row.get("settings") or {}).get("day_max_loss")
         if not stop and ml and realized + mtm <= -float(ml) and any(x["open"] for x in shown):
             self.day_stop = t
-            return {**self.step(t, hold=t, stop=True), "day_stop": f"The day's max loss (₹{float(ml):,.0f}) was reached — squared off, no new trades today"}
+            self.day_stop_why = f"The day's max loss (₹{float(ml):,.0f}) was reached — squared off, no new trades today"
+            return {**self.step(t, hold=t, stop=True), "day_stop": self.day_stop_why}
         if stop:
             self.disarm()
         else:
@@ -779,10 +813,11 @@ class Deployment:
         fu = round(float(last[self.fut_i][0]), 2) if self.fut_i is not None and last[self.fut_i][0] == last[self.fut_i][0] else None
         return {"minute": t, "time": now, "stored_to": self.last_stored.isoformat(), "held": hold is not None,
                 "new": [list(e) for e in new], "trades": shown, "checklist": check, "realized": round(realized, 2), "mtm": round(mtm, 2),
-                "pnl": round(realized + mtm, 2), "open": sum(1 for x in shown if x["open"]), "count": len(shown), "rows": rows,
+                "pnl": round(realized + mtm, 2), "open": sum(1 for x in shown if x["open"]), "count": sum(1 for x in shown if not x.get("failed")),
+                "not_placed": getattr(ex, "not_placed", 0), "rows": rows,
                 "prices": {"spot": sp, "fut": fu, "primary": self.hub.primary, "feeds": feeds},
                 "watched": len(self.armed), "unwatched": self.unwatched, "alerts": getattr(self, "alerts", []),
-                **({"day_stop": "No new trades today (the day's max loss was reached, or a live entry failed)"} if self.day_stop is not None else {})}
+                **({"day_stop": self.day_stop_why or "No new trades today"} if self.day_stop is not None else {})}
 
     def arm_again_only(self, now_state):
         """no step this minute (stale prices): the legs the watcher held stay watched as they were"""
@@ -995,10 +1030,19 @@ async def run(hub, stop, pool):
                         d.exec = await live_exec(d, r)
                         with pool.connection() as c:
                             lost = [x["detail"] for x in c.execute(
-                                "SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'live_failed'", (k, today)).fetchall()]
-                        await d.exec.recover([int(x["tno"]) for x in lost])   # what it holds at the broker (after a restart, or a rebuild)
-                        if lost and d.day_stop is None:           # a trade not taken earlier today: still no new trades today
-                            d.day_stop = min(int(x.get("t") or 0) for x in lost)
+                                "SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'live_failed' ORDER BY id",
+                                (k, today)).fetchall()]
+                        hard = [x for x in lost if not x.get("void")]
+                        d.exec.not_placed = len(lost)
+                        await d.exec.recover([int(x["tno"]) for x in hard])   # what it holds at the broker (after a restart, or a rebuild)
+                        for x in lost:                            # 2026-12-15: entries not taken that it waited past — dropped again
+                            if x.get("void"):
+                                d.exec.voids += 1
+                                d.void_q.append((int(x["t"]), x.get("case"), int(x["tno"]), int(x.get("upto", int(x["t"]) + 1))))
+                        if hard and d.day_stop is None:           # a trade not taken earlier today that stopped the day: still no new trades
+                            d.day_stop = min(int(x.get("t") or 0) for x in hard)
+                            d.day_stop_why = (f"No new trades today: trade {hard[0]['tno']} was not taken ({hard[0]['why']})" if hard[0].get("why")
+                                              else "No new trades today: a trade was not taken earlier today")
                     deps[k] = d
                     failed.pop(k, None)
                     with pool.connection() as c:                # shown on the run page at once (not only from 09:15): why it cannot trade, or nothing
