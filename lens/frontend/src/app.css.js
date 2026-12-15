@@ -402,4 +402,7 @@ export const APP_CSS = `
 .tw.dp-tall{max-height:min(640px,70vh);overflow:auto}.tw.dp-tall thead th{position:sticky;top:0;z-index:1}.t tr.dp-t1>td{border-top:2px solid var(--b2)}.t td.dp-wrap{white-space:normal;min-width:260px;max-width:620px;line-height:1.45}.t td.dp-why{max-width:220px;overflow:hidden;text-overflow:ellipsis}.dp-rowacts{display:flex;gap:6px;justify-content:flex-end}.dp-msg{display:flex;gap:10px;align-items:flex-start}.dp-msg>span{flex:1;min-width:0}.dp-h4{margin:16px 0 8px;font:600 13px var(--sans);color:var(--t2)}.dp-indt td small{color:var(--t2)}
 @media (max-width:700px){.dp-q{width:100%}.c-h .dp-q{margin-left:0}.dp-fr{margin-left:0}.dp-fl input{width:130px}}
 .bk-ca-tiles{margin:0 0 4px}.bk-ca-steps{max-height:220px;overflow:auto;font:500 12.5px/1.6 var(--sans);margin:10px 0}.bk-ca-deps{margin:4px 0 10px;padding-left:18px}
+.dev-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}.dev-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--b1);border-radius:8px}
+.dev-row>span{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.dev-row b{font-size:13px}.dev-row>span .chip{align-self:flex-start;margin:2px 0}.dev-row small{font-size:11.5px}
+.auth .code-in{font:600 22px/1 var(--mono,monospace);letter-spacing:8px;text-align:center}.auth .remember{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--t2)}
 `;

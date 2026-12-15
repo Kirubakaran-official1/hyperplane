@@ -106,6 +106,9 @@ async def loops(hub, stop):
                     if free < float(os.environ.get("LENS_DISK_ALERT_GB", "15")):
                         notify.send(f"Disk space low on the server: {free:.1f} GB free. Day-file builds stop below 6 GB; databases fail when it is "
                                     "full. Free space: docker builder prune -f · docker image prune -f · old exports.", key="disk-low", every=6 * 3600)
+                        notify.inbox("admins", "system", "disk", f"Disk space low: {free:.1f} GB free", {"text": "Day-file builds stop below 6 GB; "
+                                     "databases fail when the disk is full. Free space on the server: docker builder prune -f · docker image prune -f."},
+                                     key=f"disk-{datetime.now(fy.IST).date()}", sev="alert")
                 except Exception as e:                           # noqa: BLE001
                     print(f"disk check: {e}", flush=True)
             try:

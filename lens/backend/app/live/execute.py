@@ -46,7 +46,8 @@ class Exec:
     def alert(self, text):
         self.log("alert", {"text": text})
         from . import notify
-        notify.send(f"{self.d.row.get('name') or 'Deployment'} #{self.d.id}{' (shadow)' if self.s.get('shadow') else ''}: {text}")
+        notify.send(f"{self.d.row.get('name') or 'Deployment'} #{self.d.id}{' (shadow)' if self.s.get('shadow') else ''}: {text}",
+                    uid=self.d.row.get("user_id"))                # (the Inbox gets it from the order log — inbox.scan)
         self.d.alerts = (getattr(self.d, "alerts", []) + [text])[-20:]
 
     def log(self, kind, detail, tag=None, oid=None):

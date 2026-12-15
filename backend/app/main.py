@@ -1682,11 +1682,6 @@ def _lens(path, method="GET", body=None, who=""):
         raise HTTPException(503, "Lens is not running right now — Hyperplane is not affected")
 
 
-class LensStatusIn(BaseModel):
-    status: str | None = Field(None, pattern="^(approved|blocked|pending)$")
-    live_on: bool | None = None                                     # Lens Live for this person (2026-12-10)
-
-
 @app.get("/api/admin/lens/summary")
 def lens_summary(user=Depends(admin_user)):
     return _lens("/internal/admin/summary")
@@ -1697,22 +1692,10 @@ def lens_users(user=Depends(admin_user)):
     return _lens("/internal/admin/users")
 
 
-@app.post("/api/admin/lens/users/{uid}")
-def lens_user_status(uid: int, body: LensStatusIn, user=Depends(admin_user)):
-    if body.status is None and body.live_on is None:
-        raise HTTPException(422, "Nothing to change")
-    return _lens(f"/internal/admin/users/{uid}", "POST", {k: v for k, v in (("status", body.status), ("live_on", body.live_on)) if v is not None},
-                 who=user["name"])
-
-
-@app.get("/api/admin/lens/open")
-def lens_open(user=Depends(admin_user)):
-    """a one-time link into Lens for this Hyperplane admin (Lens has no sign-in page on the server)"""
-    t = _lens("/internal/admin/sso", "POST", {}, who=user["name"])["token"]
-    base = (os.environ.get("LENS_PUBLIC_URL") or os.environ.get("LENS_DOMAIN") or "").rstrip("/")
-    if base and not base.startswith("http"):
-        base = "https://" + base
-    return {"url": f"{base}/api/sso?t={t}"}
+@app.get("/api/admin/lens/users/file")
+def lens_users_file(user=Depends(admin_user)):
+    """problems in lens/.env's people lines, in words (owner 2026-12-15: the people are added there — no sign-up, no approval here)"""
+    return _lens("/internal/admin/users/file")
 
 
 @app.get("/api/admin/lens/live/health")

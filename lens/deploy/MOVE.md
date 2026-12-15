@@ -52,10 +52,10 @@ After the import has checked out: `rm -rf ~/lens-<date>` (the pack, ~9 GB).
 `cd ~/hyperplane && git pull --ff-only`
 
 ## 3. Lens's settings (Server — once)
-1. `bash lens/deploy/setup.sh` — makes `lens/.env` (its own database password, the shared admin key, LENS_SSO_ONLY=1 = no sign-in page).
+1. `bash lens/deploy/setup.sh` — makes `lens/.env` (its own database password, the shared admin key).
 2. Open `lens/.env` (`nano lens/.env`) and set — copying the values from the laptop's `lens/.env` by hand, never through chat:
    - `LENS_SECRET=` **the laptop's value** (the broker and data keys are sealed with it)
-   - `LENS_SSO_USERS=<your Hyperplane admin name>:<your Lens email>` (who may open Lens)
+   - the people: `bash lens/deploy/user.sh add <your email> "<Full name>" admin` (asks your password, shows the authenticator key)
    - optional `LENS_TELEGRAM_TOKEN=` / `LENS_TELEGRAM_CHAT=` (Lens's alerts; the same bot as Hyperplane's is fine)
 3. `cd lens && docker compose up -d lens-db && cd ..`
 

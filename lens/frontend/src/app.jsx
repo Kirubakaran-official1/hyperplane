@@ -13,6 +13,8 @@ import { PortfolioManager } from "./pm.jsx";
 import { Brokers } from "./brokers.jsx";
 import { LivePage } from "./deploy.jsx";
 import { Optimise } from "./optimise.jsx";
+import { InboxPage, InboxBell } from "./inbox.jsx";
+import { PhonePush, MobileAppPop, INSTALLED } from "./phone.jsx";
 
 const Ic = ({ d }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>;
 const NAV = [
@@ -25,6 +27,8 @@ const NAV = [
   // owner 2026-12-09: broker accounts for live orders (Flattrade, Shoonya) and data (Dhan)
   ["/live", "Live", <Ic key="lv" d={<><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/></>}/>],
   ["/brokers", "Brokers", <Ic key="bk" d={<><path d="M9 7V3M15 7V3"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></>}/>],
+  // owner 2026-12-15: the Inbox — every trade, the broker / data sign-in reminders, finished optimizations
+  ["/inbox", "Inbox", <Ic key="ib" d={<><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></>}/>],
 ];
 
 export // the finder's answers from the address (results.jsx CorrAsk): the period and Math
@@ -46,6 +50,7 @@ function route() {
   if ((m = p.match(/^\/runs\/(\d+)$/))) return { page: "result", run: +m[1] };
   if (p === "/pm") return { page: "pm" };
   if (p === "/brokers") return { page: "brokers" };
+  if (p === "/inbox") return { page: "inbox", n: +new URLSearchParams(window.location.search).get("n") || null };
   if (p === "/live") return { page: "live" };
   if (p === "/live/data") return { page: "live", tab: "data" };
   if ((m = p.match(/^\/live\/(\d+)$/))) return { page: "live", id: +m[1] };
@@ -64,33 +69,44 @@ export function go(path) {
   window.scrollTo(0, 0);
 }
 
+// the account (owner 2026-12-15: the people, their passwords and sign-in codes are set in lens/.env by the administrator — no sign-up):
+// the mobile number, and every device signed in now with Sign out (own sessions only)
 function AccountModal({ me, onClose, onSaved }) {
-  const [f, setF] = useState({ name: me.name, phone: (me.phone || "").replace(/^\+91 /, ""), current: "", next: "" });
-  const [msg, setMsg] = useState(""), [ok, setOk] = useState(""), [busy, setBusy] = useState(false);
+  const [phone, setPhone] = useState((me.phone || "").replace(/^\+91 /, ""));
+  const [msg, setMsg] = useState(""), [ok, setOk] = useState(""), [busy, setBusy] = useState(false), [devs, setDevs] = useState(null);
+  const loadDevs = () => api("/api/account/sessions").then(setDevs).catch(e => setMsg(e.message));
+  useEffect(() => { loadDevs(); }, []);
   const save = async (path, json, done) => {
     setBusy(true); setMsg(""); setOk("");
-    try { await api(path, { method: "POST", json }); setOk(done); onSaved(); }
+    try { await api(path, { method: "POST", json }); setOk(done); onSaved && onSaved(); await loadDevs(); }
     catch (e) { setMsg(e.message); } finally { setBusy(false); }
   };
+  const when = t => new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  const others = (devs || []).filter(d => !d.current).length;
   return (
     <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-label="Account" id="acct-modal">
         <div className="modal-h"><h3>Account</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
         <div className="modal-b">
           <div className="g2">
-            <label className="fld">Full name<input id="ac-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} maxLength={60}/></label>
-            <label className="fld">Mobile number<input id="ac-phone" inputMode="numeric" value={f.phone} onChange={e => setF({ ...f, phone: e.target.value.replace(/\D/g, "").slice(0, 10) })}/></label>
+            <label className="fld">Full name<input id="ac-name" value={me.name} readOnly/></label>
+            <label className="fld">Mobile number<input id="ac-phone" inputMode="numeric" value={phone} onChange={e => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}/></label>
           </div>
           <div className="row"><span className="muted small">Email: <b>{me.email}</b> · member since {new Date(me.since).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}</span>
-            <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={() => save("/api/account/profile", { name: f.name.trim(), phone: f.phone ? `+91 ${f.phone}` : "" }, "Details saved")}>Save details</button></div>
-          <h4 style={{ margin: "6px 0 0", fontSize: 14 }}>Change password</h4>
-          <div className="g2">
-            <label className="fld">Current password<input id="ac-cur" type="password" value={f.current} onChange={e => setF({ ...f, current: e.target.value })} autoComplete="current-password"/></label>
-            <label className="fld">New password<input id="ac-new" type="password" value={f.next} onChange={e => setF({ ...f, next: e.target.value })} autoComplete="new-password"/></label>
-          </div>
-          <div className="row"><span className="muted small">8+ characters with letters and numbers. Other devices are signed out.</span>
-            <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} disabled={busy || !f.current || !f.next} id="ac-pw"
-              onClick={() => save("/api/account/password", { current: f.current, new: f.next }, "Password changed")}>Change password</button></div>
+            <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} disabled={busy} id="ac-save"
+              onClick={() => save("/api/account/profile", { phone: phone ? `+91 ${phone}` : "" }, "Details saved")}>Save</button></div>
+          <p className="muted small" id="ac-managed" style={{ margin: 0 }}>Your name, password and sign-in code app are set by your Lens administrator.
+            Lost your phone or forgot the password? Ask them for a new one.</p>
+          <PhonePush/>
+          <h4 style={{ margin: "6px 0 0", fontSize: 14 }}>Signed-in devices</h4>
+          <div className="dev-list" id="ac-devices">{devs === null ? <span className="muted small">Loading…</span>
+            : devs.map(d => <div key={d.id} className="dev-row" data-dev={d.id}>
+              <span><b>{d.device || "Unknown device"}</b>{d.current && <span className="chip sm" style={{ marginLeft: 6 }}>This device</span>}
+                <small className="muted">Signed in {when(d.created_at)} · last used {when(d.last_seen)} · until {when(d.expires_at)}</small></span>
+              {!d.current && <button type="button" className="ghost sm" disabled={busy} onClick={() => save("/api/account/sessions/end", { id: d.id }, "Signed out that device")}>Sign out</button>}
+            </div>)}</div>
+          {others > 0 && <div className="row"><button type="button" className="ghost sm" id="ac-out-others" disabled={busy} style={{ marginLeft: "auto" }}
+            onClick={() => save("/api/account/sessions/end", { others: true }, `Signed out ${others} other device${others > 1 ? "s" : ""}`)}>Sign out all other devices</button></div>}
           {msg && <div className="err-box" role="alert">{msg}</div>}
           {ok && <div className="ok">{ok}</div>}
         </div>
@@ -139,13 +155,13 @@ function FeedLight() {
         {fs.map(([v, f], i) => <div key={v} className="feed-row" data-vendor={v}><i className={`feed-dot ${st[i] === "ok" ? "fd-ok" : st[i] === "idle" ? "fd-idle" : "fd-bad"}`}/>
           <span><b>{VNAME[v] || v}</b><small>{says(f)}</small></span></div>)}
         {fs.some(([v, f]) => v === "fyers" && /not signed in/i.test(f.error || "")) && <small className="feed-hint" id="feed-fyers-hint">Fyers no longer allows
-          the automatic morning sign-in (since 12 Dec 2026). Connect Fyers once each morning: Hyperplane ⚙ Admin → Lens admin → Fyers &amp; limits → Connection.</small>}
+          the automatic morning sign-in (since 12 Dec 2026). Connect Fyers once each morning: Hyperplane ⚙ Admin → Lens admin → Fyers login → Connection.</small>}
       </div>}
     </div>);
 }
 
 function AccountMenu({ me, onOut, onAccount, dark, setDark }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), [mob, setMob] = useState(false);
   useEffect(() => {
     if (!open) return;
     const close = e => { if (!e.target.closest(".acct")) setOpen(false); };
@@ -160,9 +176,11 @@ function AccountMenu({ me, onOut, onAccount, dark, setDark }) {
       {open && <div className="acct-menu" role="menu">
         <div className="acct-who"><b>{me.name}</b><span>{me.email}</span></div>
         <button type="button" role="menuitem" className="acct-it" id="acct-account" onClick={() => { setOpen(false); onAccount(); }}>Account</button>
+        {!INSTALLED() && <button type="button" role="menuitem" className="acct-it" id="acct-mobile" onClick={() => { setOpen(false); setMob(true); }}>Mobile app<small className="muted"> · Android · iPhone</small></button>}
         <button type="button" role="menuitem" className="acct-it" onClick={() => setDark(!dark)}>{dark ? "Light mode" : "Dark mode"}</button>
         <button type="button" role="menuitem" className="acct-it" id="acct-out" onClick={onOut}>Sign out</button>
       </div>}
+      {mob && <MobileAppPop onClose={() => setMob(false)}/>}
     </div>);
 }
 
@@ -205,8 +223,8 @@ export function App({ me, onOut, reload }) {
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);
     return () => { window.removeEventListener("popstate", f); window.removeEventListener("lens-route", f); };
   }, [upd]);
-  const title = { dash: "Dashboard", quants: "Quants", build: r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live" }[r.page];
-  const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
+  const title = { dash: "Dashboard", quants: "Quants", build: r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox" }[r.page];
+  const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
   return (
     <div className={`shell ${mini ? "mini" : ""}`}>
       <aside className={`sn ${nav ? "open" : ""}`} aria-label="Main">
@@ -223,6 +241,7 @@ export function App({ me, onOut, reload }) {
           <button type="button" className="sn-burger" onClick={() => setNav(true)} aria-label="Open menu">☰</button>
           <h2 id="page-title">{title}</h2>
           {me.live_on && <FeedLight/>}
+          <InboxBell go={go}/>
           <AccountMenu me={me} onOut={onOut} onAccount={() => setAcct(true)} dark={dark} setDark={setDark}/>
         </header>
         <main className="page" id="page">
@@ -233,6 +252,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "portfolio" && <Portfolio ids={r.ids} key={r.ids.join(",")}/>}
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
+          {r.page === "inbox" && <InboxPage open={r.n} go={go} key={r.n || "inbox"}/>}
           {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} key={`${r.id}-${r.tab}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
           {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} adj={r.adj} key={r.quant}/>}
         </main>

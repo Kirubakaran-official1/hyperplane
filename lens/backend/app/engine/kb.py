@@ -4,7 +4,9 @@ users: "everyone's pooled").
 
 What is kept: per context (what the quant trades · style · instrument group) and side (entry / exit), per condition ATOM (tpl.atom: a term
 with its level taken out — "rsi(period=14)@5.value above #"), the evidence: tries, gain (Σ weight × quality in −1 … 1), wins, and per level
-the same. Never a quant, a name or a user id — only these counts (pooled across everyone, as the owner chose).
+the same. Never a quant or a name — only these counts. PER PERSON since 2026-12-15 (owner: "multi-tenant — all the data in my name never
+visible to another person"; it was pooled across everyone from 2026-12-10): every row carries its owner's user_id and a person's templates,
+mutations and optimizations read and teach only their own rows.
 
 Evidence decays (half-life HALF_DAYS) so what worked long ago fades; a score is shrunk to the library's prior until the evidence is there
 (K pseudo-tries). Sources and their weights:
@@ -41,6 +43,29 @@ CREATE TABLE IF NOT EXISTS tpl_kb_log (
   n int NOT NULL DEFAULT 0,
   quality double precision,
   note text NOT NULL DEFAULT '');
+ALTER TABLE tpl_kb ADD COLUMN IF NOT EXISTS user_id bigint;
+ALTER TABLE tpl_kb_log ADD COLUMN IF NOT EXISTS user_id bigint;
+"""
+# per person (2026-12-15): the pooled rows go to the person with the most quants (on the server the only one), then the key includes the person
+SCHEMA_PER_USER = """
+DO $$
+DECLARE owner bigint;
+BEGIN
+  IF EXISTS (SELECT 1 FROM tpl_kb WHERE user_id IS NULL) OR EXISTS (SELECT 1 FROM tpl_kb_log WHERE user_id IS NULL) THEN
+    SELECT user_id INTO owner FROM lens_quants GROUP BY user_id ORDER BY count(*) DESC, user_id LIMIT 1;
+    UPDATE tpl_kb SET user_id = owner WHERE user_id IS NULL;
+    UPDATE tpl_kb_log SET user_id = owner WHERE user_id IS NULL;
+    DELETE FROM tpl_kb WHERE user_id IS NULL;
+    DELETE FROM tpl_kb_log WHERE user_id IS NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tpl_kb_user_pkey') THEN
+    ALTER TABLE tpl_kb DROP CONSTRAINT IF EXISTS tpl_kb_pkey;
+    ALTER TABLE tpl_kb ALTER COLUMN user_id SET NOT NULL;
+    ALTER TABLE tpl_kb ADD CONSTRAINT tpl_kb_user_pkey PRIMARY KEY (user_id, ctx, side, atom);
+    ALTER TABLE tpl_kb_log ALTER COLUMN user_id SET NOT NULL;
+    CREATE INDEX IF NOT EXISTS tpl_kb_log_user ON tpl_kb_log (user_id, id DESC);
+  END IF;
+END $$;
 """
 
 
@@ -64,29 +89,29 @@ def quality(m):
     return max(-1.0, min(1.0, q)), min(1.0, trades / 30.0)
 
 
-def _upsert(c, rows, source, ctx, q, note=""):
+def _upsert(c, uid, rows, source, ctx, q, note=""):
     """rows: [(side, atom, level, weight, gain)] — decayed by the time since the row last changed, then added (one statement a row)"""
     for side, atom, lv, w, g in rows:
         lvk = "" if lv is None else (str(int(lv)) if float(lv).is_integer() else f"{lv:g}")
         c.execute("""
-            INSERT INTO tpl_kb AS k (ctx, side, atom, tries, gain, wins, levels) VALUES (%(ctx)s, %(side)s, %(atom)s, %(w)s, %(g)s, %(win)s,
+            INSERT INTO tpl_kb AS k (user_id, ctx, side, atom, tries, gain, wins, levels) VALUES (%(uid)s, %(ctx)s, %(side)s, %(atom)s, %(w)s, %(g)s, %(win)s,
                    CASE WHEN %(lv)s = '' THEN '{}'::jsonb ELSE jsonb_build_object(%(lv)s, jsonb_build_array(%(w)s, %(g)s)) END)
-            ON CONFLICT (ctx, side, atom) DO UPDATE SET
+            ON CONFLICT (user_id, ctx, side, atom) DO UPDATE SET
               tries = k.tries * pow(0.5, extract(epoch FROM now() - k.updated_at) / 86400.0 / %(half)s) + %(w)s,
               gain = k.gain * pow(0.5, extract(epoch FROM now() - k.updated_at) / 86400.0 / %(half)s) + %(g)s,
               wins = k.wins * pow(0.5, extract(epoch FROM now() - k.updated_at) / 86400.0 / %(half)s) + %(win)s,
               levels = CASE WHEN %(lv)s = '' THEN k.levels ELSE jsonb_set(k.levels, ARRAY[%(lv)s], jsonb_build_array(
                          coalesce((k.levels -> %(lv)s ->> 0)::float8, 0) + %(w)s, coalesce((k.levels -> %(lv)s ->> 1)::float8, 0) + %(g)s)) END,
               updated_at = now()""",
-                  {"ctx": ctx, "side": side, "atom": atom, "w": float(w), "g": float(g), "win": float(w) if g > 0 else 0.0, "lv": lvk, "half": HALF_DAYS})
-    c.execute("INSERT INTO tpl_kb_log (source, ctx, n, quality, note) VALUES (%s, %s, %s, %s, %s)", (source, ctx, len(rows), q, note[:200]))
+                  {"uid": int(uid), "ctx": ctx, "side": side, "atom": atom, "w": float(w), "g": float(g), "win": float(w) if g > 0 else 0.0, "lv": lvk, "half": HALF_DAYS})
+    c.execute("INSERT INTO tpl_kb_log (user_id, source, ctx, n, quality, note) VALUES (%s, %s, %s, %s, %s, %s)", (int(uid), source, ctx, len(rows), q, note[:200]))
 
 
 def _atoms(s, case=None):
     return [(side, a, lv) for ci, side, a, lv in TP.decompose(s) if case is None or ci == case]
 
 
-def learn_quant(c, s, metrics, grp, source="backtest", weight=W_BACKTEST, note=""):
+def learn_quant(c, uid, s, metrics, grp, source="backtest", weight=W_BACKTEST, note=""):
     """a finished quant: each of its conditions gets the quant's quality (weak evidence — it sat in a good or a bad quant)"""
     from .tplmake import kind_style
     kind, style = kind_style(s)
@@ -97,11 +122,11 @@ def learn_quant(c, s, metrics, grp, source="backtest", weight=W_BACKTEST, note="
     if w <= 0:
         return 0
     rows = [(side, a, lv, w, w * q) for side, a, lv in _atoms(s)]
-    _upsert(c, rows, source, ctx_of(kind, style, grp), q, note)
+    _upsert(c, uid, rows, source, ctx_of(kind, style, grp), q, note)
     return len(rows)
 
 
-def learn_diff(c, before, after, improved, grp, source="optimizer", note=""):
+def learn_diff(c, uid, before, after, improved, grp, source="optimizer", note=""):
     """an optimizer's winner against the quant it started from: conditions it ADDED get +improved, ones it REMOVED −improved (removing them
     helped), a condition whose level it changed: the new level +, the old one −; the ones kept a small share. improved −1 … 1 (> 0: the
     winner was better on the unseen days too)"""
@@ -124,19 +149,19 @@ def learn_diff(c, before, after, improved, grp, source="optimizer", note=""):
         if k not in B:
             rows.append((k[0], k[1], lv, w, -w * improved))
     if rows:
-        _upsert(c, rows, source, ctx_of(kind, style, grp), improved, note)
+        _upsert(c, uid, rows, source, ctx_of(kind, style, grp), improved, note)
     return len(rows)
 
 
 class KB:
-    """a read-only view for one context, loaded once (the template maker's scores)"""
+    """a read-only view for one person and one context, loaded once (the template maker's scores)"""
 
-    def __init__(self, c, kind, style, grp):
+    def __init__(self, c, uid, kind, style, grp):
         self.ctx = ctx_of(kind, style, grp)
         self.rows = {(r["side"], r["atom"]): r for r in c.execute(
             "SELECT side, atom, tries * pow(0.5, extract(epoch FROM now() - updated_at) / 86400.0 / %s) AS tries, "
-            "gain * pow(0.5, extract(epoch FROM now() - updated_at) / 86400.0 / %s) AS gain, levels FROM tpl_kb WHERE ctx = %s",
-            (HALF_DAYS, HALF_DAYS, self.ctx)).fetchall()}
+            "gain * pow(0.5, extract(epoch FROM now() - updated_at) / 86400.0 / %s) AS gain, levels FROM tpl_kb WHERE user_id = %s AND ctx = %s",
+            (HALF_DAYS, HALF_DAYS, int(uid), self.ctx)).fetchall()}
         self.evidence = round(sum(float(r["tries"]) for r in self.rows.values()), 1)
 
     def atom_score(self, side, atom, lv, prior):

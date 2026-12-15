@@ -3825,3 +3825,144 @@ went down.
   Hyperplane's `/api/admin/lens/upstox*` proxy and `UpstoxAdmin` (the round 2026-12-10 notes above are history). The table `upstox_settings`
   is left in the database as it was (it may hold the sealed key; nothing reads it) — `DROP TABLE upstox_settings` if it should go too.
 - **Lens admin tab names**: "Fyers & limits" → **Fyers login**, "Dhan" → **Dhan login** (`lens.jsx` tabs; ids `ln-tab-fyers` / `ln-tab-dhan` unchanged).
+
+## 2026-12-15: Lens's own sign-in (people in lens/.env, password + authenticator code) and strict multi-tenant privacy
+Owner: "remove the current Lens login workflow linked with the admin … only a login page, no sign-up … lens has its separate .env, I add the
+people there … it must be multi-tenant — all the data in my name never visible to another person, data privacy is the important one …
+check all the security aspects". Plan: `~/.claude/plans/jazzy-chasing-wave.md` (Phase 1 of 3; 2 = Inbox, 3 = phone app). **SUPERSEDES**
+"Sign-in (Phase 2, 2026-11-21)" (sign-up / approval) and "No sign-in page" (LENS_SSO_ONLY / Open Lens) above.
+- **People only from lens/.env** (`backend/app/users.py`): one line a person `LENS_USER_<tag>=email|Name|role|scrypt:N:r:p:salt:hash|TOTPKEY`
+  (":" for "$" — docker compose would read "$" as a variable). Roles: admin (everything + data-login / system notices) · trader (Live) ·
+  member (research only, no Live) — `live_on` follows the role. lens-api reads the file from a read-only mount of the lens folder
+  (`/run/lens-conf/.env`, `LENS_USERS_FILE`; the folder, not the file, so an editor that replaces the file is seen) whenever its mtime
+  changes — no restart. `users.sync` (advisory lock 727102) makes lens_users follow it: matched by email (the owner keeps id 38 and all his
+  data); a new hash raises `session_ver`; someone no longer in the file → status `off`, every session ended, data kept. An empty file changes
+  nobody. `current()` also asks the file, so a row put in the database any other way never signs in. A line without an authenticator key is
+  refused unless `LENS_ALLOW_NO_TOTP=1` (the laptop's two existing accounts only). Bad lines are named in words (`users.problems`).
+- **The helper** `bash lens/deploy/user.sh add <email> "<Full name>" admin|trader|member` (`lens/deploy/lens_user.py`, standard library,
+  runs on the HOST so the password and key appear only in the owner's terminal): asks the password twice (12+ characters, letters + digits,
+  not the email), writes the scrypt hash (same parameters as `security.py`) and a new 160-bit authenticator key, shows the key grouped + an
+  `otpauth://` line. `password` / `key` / `role` / `remove` / `list`. Writes the file IN PLACE (a `.env.bak` copy first, mode 600) and reads
+  CRLF and LF lines.
+- **Sign-in** (`main.py`): `POST /api/login` {email, password, remember} → wrong / unknown / not in the file = one answer "The email,
+  password or code is not correct." (dummy hash for equal timing — measured 0.12 s both) → right → `{code: true, ticket}` (itsdangerous salt
+  `lens-2fa`, 5 min; NO session yet) → `POST /api/login/code` {ticket, code, remember}: RFC 6238 (`users.totp_step`: the step before / now /
+  after, never a step ≤ `lens_users.totp_last` — a used code is refused) → session. Wrong codes count toward the 5-failure 15-minute lock;
+  limits 10 / 15 min per address and per email (password), 20 per address and 8 per person (code). No `/api/signup`, `/api/sso`,
+  `lens_sso` table (dropped), `LENS_SSO_ONLY` / `LENS_SSO_USERS`; `/api/public-config` = {signup: false}. `/api/account/password` removed
+  (the password is in lens/.env); `/api/account/profile` changes the mobile number only.
+- **Sessions** (`lens_sessions`: sha256 of a 32-byte random id, user, created / last_seen (written at most once a minute) / expires,
+  remember, device, ip, `ver` = the person's session_ver at sign-in, ended_at / why): cookie `lens_session` = the signed id, HttpOnly,
+  SameSite=Strict, Secure behind https, host-only; 7 days, 30 with "Keep me signed in on this device" (ticked by default inside the installed
+  app). Account → **Signed-in devices** (`GET /api/account/sessions`, `POST /api/account/sessions/end {id | others}`), Sign out ends the row.
+- **Screens**: `auth.jsx` — email + password → "Enter your code" (auto-submits at 6 digits, Use another account); no Request access; the
+  footnote says accounts come from the administrator. `app.jsx AccountModal` — name read-only, mobile number, the "set by your Lens
+  administrator" note, devices with Sign out / Sign out all other devices. `main.jsx` — no SSO screen.
+- **Hyperplane admin** (`frontend/src/lens.jsx`, `backend/app/main.py`): "Open Lens ↗" and `/api/admin/lens/open` removed; People is
+  read-only (role, Active / Removed, devices signed in, last sign-in, sign-ins, Excel) with the how-to line and the file's problems
+  (`/api/admin/lens/users/file` → Lens `/internal/admin/users/file`); `POST /internal/admin/users/{id}` answers 410. The admin keeps the
+  shared market-data pages; it never sees a person's quants and cannot sign in to Lens.
+- **Multi-tenant fixes**: the template knowledge (`tpl_kb`, `tpl_kb_log`) is now PER PERSON (it was pooled on purpose since 2026-12-10;
+  owner's privacy rule wins): `user_id` in the key (`tpl_kb_user_pkey`), the pooled rows given once to the person with the most quants (the
+  owner); `kb.learn_quant / learn_diff / KB(c, uid, …)`, the runner passes the run's `user_id` (backtests, templates, optimizations,
+  mutation's `kb.CURRENT`, the LENS Agent), `/api/tpl/options` reads the person's own evidence.
+- **Row-level security, the safety net** (`db.py`): the 61 signed-in routes use `udb(u)` — a connection as the database login `lens_web`
+  (NOSUPERUSER, NOBYPASSRLS; password = HMAC of LENS_SECRET, set at every start) with `lens.uid` set to the person (the pool's reset clears
+  it; none set → no rows). Policies `lens_own` on lens_users (own row), lens_sessions, lens_folders, lens_quants, lens_portfolios, bt_runs,
+  live_accounts, live_deployments, tpl_kb, tpl_kb_log (user_id) and through their parent: opt_checkpoints (run), live_events / live_commands
+  (deployment), live_orders (account or deployment), live_checks (account). Shared market tables: read-only. Never readable by lens_web
+  (`CLOSED`): lens_logins, lens_admin_log, fyers_settings, fyers_oauth, fyers_calls, dhan_settings, dhan_calls, upstox_*. The engine,
+  worker, live service and admin routes keep the owner login. `setup_web_role` runs in init_db wherever LENS_SECRET is set.
+- **Tests** (scratchpad): `signin_test.py` (37: no sign-up / SSO, equal answers and timing, password alone signs nobody in, wrong / changed
+  / reused code, cookie flags, 7 / 30 days, roles, devices + sign out another, B cannot end A's device, a DB row not in the file refused,
+  password change signs out everywhere, removed → signed out at once + row off + can't sign in, added back, a bad line named in Hyperplane,
+  no Open Lens, read-only People, lock-out, rate limit), `tenant_test.py` (14: copies of real rows of every kind for A; B on 16 read and 29
+  change routes with A's ids — refused, A's rows unchanged; B's lists; per-person knowledge; the database as B with no WHERE — 0 of A's rows
+  in every table, updates / deletes touch 0, an insert in A's name refused, the secrets unreadable, no person = no rows), `user_smoke.py`
+  (25: folders, quants + a backtest, portfolio + analysis, every list — no permission error), `signin_ui.py` (13, browser + phone), and
+  `tf_ui.py` / `notplaced_ui.py` / `dismiss_ui.py` on the new login.
+- **Moving to the server**: after the deploy nobody can sign in until the owner adds himself: `bash lens/deploy/user.sh add <email> "<name>"
+  admin` on the server (his existing data stays his: matched by email). The live service keeps trading meanwhile.
+
+## 2026-12-15: the Lens Inbox — every trade, broker / data sign-in reminders 08:00 – 09:30, research and system notices (Phase 2)
+Owner: "a unified Inbox for Lens like Hyperplane's … every trade taken in live … a button on each live and paper quant to turn on the
+notification … proper categories … mostly information (approvals later, when colleagues have roles — not this plan) … broker login: the engine
+tries many times, in parallel the Inbox reminds me many times from 8 am to 9:30 … Fyers and Dhan daily login notifications".
+- **Data** (`backend/app/inbox.py`): `lens_inbox` (user_id, cat, kind, sev info / warn / alert, title, body jsonb, ref {dep | acc | run,
+  quant}, key, created / updated / read / done / pushed, action — kept empty for later approvals), unique (user_id, key) → a keyed notice is
+  ONE item, updated and unread again (a reminder). `lens_inbox_prefs` (the phone's categories, Phase 3). Both under row-level security
+  (OWN). Kept 180 days. `post / done / post_admins / done_admins`.
+- **Categories**: live (Live trades — Shadow counts as Live) · paper · safety (Orders & safety) · broker (Broker login) · data (Data login,
+  admins) · research · system (admins). The page hides the admin ones from others (they never get them anyway).
+- **The scanner** (`inbox.scan`, lens-worker every loop through `inbox.tick`): watermarks in `lens_meta` (`inbox_ev`, `inbox_ord`; the first run
+  only sets them — history is never replayed). live_events: `paper_in` / `paper_out` of Paper and Shadow deployments → entry ("bought NIFTY
+  29 Dec 64300 CE", qty, price) / exit (reason in words, P&L = (exit − entry) × qty × ±1 from the matching paper_in); `live_failed` → safety
+  "not placed"; `closed_by_hand`, `exit_stopped` → safety; start / stop / pause / resume → the trades category. live_orders (Live, not Shadow
+  — the broker's fills): `entry` (+ the `placed` row for symbol and side), `exit` / `fill` (sl / tp at the broker) / `squared` → exit with
+  P&L from the entry's average; `alert` (deployment or account) / `manual_close` → safety; `halted` (account) → safety alert.
+- **The switch** per deployment: `settings.notify` (`POST /api/live/deployments/{id}/notify {on}`; `_dep_out` sends `notify`); default
+  on for Live / Shadow, off for Paper (`inbox.notify_on`). Off = no trade notices; a Live deployment's safety notices are always sent. Screen:
+  `NotifyToggle` — a bell on each Live-list row (does not open the row) and "Notifications on / off" on the run page.
+- **Broker login** (`inbox.broker_reminders`): every account that should trade (a Live, not Shadow, deployment running / paused on it, or an
+  automatic sign-in saved) and is not signed in today → one notice `broker-<acc>-<day>`, updated + unread again at 08:00, 08:15 … 09:30 on
+  weekdays (warn; from 09:15 "Needs you now"), "Lens is also trying by itself (08:01, 08:30, 09:02, 09:14, 09:20)" — the owner's
+  automatic sign-in times stay as they were; signed in → closed "signed in at 08:16 ✓". A "stop" failure of the automatic sign-in (a refused
+  password / a new page) → `broker-stop-<acc>-<day>` alert at once (`autologin.run_one`).
+- **Data login** (admins, `inbox.data_reminders`): Fyers (token valid today — Fyers' refresh API is off since 12 Dec, so a Connect each
+  morning) and Dhan (token not expired): not signed in → the same 08:00 – 09:30 reminders with where to connect; signed in → "signed in for
+  today ✓" once a day (or the reminder closed); Fyers' 15-day end (worker) → a warning.
+- **Day summary** (`inbox.day_summary`): at 15:40 (NSE) and 23:58 (MCX) each deployment with notices on that closed legs today → "today
+  +₹937.50 · 1 exit". **Research** (`runner.execute`'s end → `inbox.research_done`): optimizations / templates / LENS Agent / portfolio analyses
+  finished or failed, a backtest only when it failed. **System** (admins): no prices since the open / both feeds down (→ "back ✓") from
+  lens-live's reconcile loop, disk low (lens-live), via `notify.inbox`.
+- **Telegram per person** (`live/notify.py`): `send(…, uid=)` / `send_photo(…, uid=)` reach Lens's Telegram chat only for an admin's own
+  alerts or system alerts (`for_admin`) — never another person's trades (was: every alert went to the one chat). `notify.inbox(uid |
+  "admins", …)` writes a notice from any service and never raises.
+- **API**: `GET /api/inbox?cat=…|unread&before=` (items, the categories with counts / unread, total unread), `GET /api/inbox/count`
+  {unread, alerts} (the bell), `POST /api/inbox/read {ids | all, cat}` — all through `udb` (own rows only).
+- **Screens** (`frontend/src/inbox.jsx`): side menu **Inbox**; the bell in the top bar (count, red when a notice needs you now; follows
+  every reading — window event `lens-inbox`); the page: chips All · Unread · each category (counts), list + reading pane (facts: trade, qty,
+  entry, exit, why, P&L, reminded at, "Settled"), Open → the deployment / Brokers / the optimization / the quant, Mark all read; phone =
+  list or notice with ‹ Inbox; `/inbox?n=<id>` opens one notice (the phone notification's tap, Phase 3).
+- **Tests** (scratchpad): `inbox_unit.py` (22, one rolled-back transaction: Paper quiet by default then entry + exit P&L; Live from the
+  broker fills, its alert, switch off still tells refusals, an account halted; Shadow; a keyed notice; the reminders on a fixed clock 07:59 /
+  08:00 / 08:07 / 08:15 / 09:15 / 10:00 / Saturday; Fyers to admins only; the day summary; research; owners only), `inbox_ui.py` (23, browser +
+  phone).
+
+## 2026-12-15: Lens on the phone — installable app + phone notifications (Phase 3a); the Android APK waits for the owner's Firebase file (3b)
+Owner: "a mobile app for Lens, exactly like Hyperplane's … a very, very must … the same notifications … the reminders … the broker / data
+vendor login". Lens signs in on the phone like on a computer (email + password + the authenticator code, "Keep me signed in on this device"
+= 30 days, ticked by default inside the installed app).
+- **Installable** (`frontend/public/`): `manifest.json` (Hyperplane LENS / "Lens", id / start / scope `/`, standalone, #070d1a), icons drawn
+  from `favicon.svg` in headless Chrome (scratchpad `make_lens_icons.py`: icon-192 / 512, maskable-512 with the mark in the safe circle,
+  apple-180, a white badge-96), `sw.js` (network-first page loads with `offline.html`; never `/api/*` or files — an update reaches the phone at its
+  next open, no data kept on the phone; `push` → the notification with the Lens icon / badge, `tag` replaces the same notice;
+  `notificationclick` → focus / navigate an open Lens window to `/inbox?n=<id>`, else open one). `index.html`: manifest, apple-touch-icon,
+  the web-app metas. `main.jsx` registers `/sw.js` in production builds. Caddy: `/sw.js`, `/manifest.json`, `/offline.html` no-cache.
+- **Phone notifications** (`backend/app/push.py`, COPIED from Hyperplane's `backend/app/push.py` — RFC 8291 aes128gcm + RFC 8292 VAPID, the
+  FCM HTTP v1 sender and the AES-GCM seal for app installs): `lens_push_keys` (Lens's own VAPID pair, made at start; CLOSED to lens_web),
+  `lens_push_web` (Web Push phones / browsers) and `lens_push_app` (Android app installs, 3b) — per person under row-level security;
+  `subscribe` / `subscribe_app` (owner login after the route's checks: a phone moving to another sign-in moves, never two owners, 10 at most);
+  `from_inbox` (lens-worker every loop): every new or reminded notice still unread and open, ≤ 30 minutes old, of a category the person keeps
+  on (`lens_inbox_prefs.phone`, all on by default; a test always) → each of THAT person's phones once (`tag n<id>`, `url /inbox?n=<id>`,
+  channel trades / safety / login / research / system); a 404 / 410 removes the phone, 20 failures too. VAPID `sub` = https://LENS_DOMAIN
+  (lens.quantfriday.in). FCM: Lens's own service account at `lens/secrets/firebase/service-account.json`, mounted into lens-worker only
+  (`/run/lens-firebase`, `FCM_CREDENTIALS`) — without it app installs are skipped.
+- **API**: `GET /api/push/key`, `POST /api/push/subscribe {endpoint, p256dh, auth}` (only real push services over https — `endpoint_ok`;
+  422 otherwise), `/api/push/app {token, key}`, `/api/push/off {endpoint | token}`, `/api/push/status`, `/api/push/test` (409 without a
+  phone; 5 / 10 min; a "Test notification" notice that is always sent), `GET / POST /api/inbox/prefs` (the phone's categories).
+- **Screens** (`frontend/src/phone.jsx`): Account → **Phone notifications** (`#ph-push`: states off · on (Send a test · Turn off) · blocked
+  (how to allow) · ios (add to the Home Screen first) · no; a 10-second limit when a phone's push service does not answer; "Ring the phone
+  for:" per category); the account menu's **Mobile app** (`#mob-pop`, at the page's level, hidden inside the installed app): Android — the
+  browser's own Install button when offered, else Chrome ⋮ → Install app; iPhone — Safari → Share → Add to Home Screen (iOS 16.4+ for
+  notifications). On Android an app installed by Chrome is a real app (its own name and icon, notifications as Lens).
+- **3b, the downloadable APK like Hyperplane's** (a Trusted Web Activity + its own FCM receiver, `deploy/android/` made to take a profile):
+  needs the owner to add an Android app `in.quantfriday.lens` to the existing Firebase project and put its `google-services.json` in
+  `secrets/android/` + a copy of the service account in `lens/secrets/firebase/`. The server side (`/api/push/app`, the FCM sender) is
+  already in place.
+- **Tests** (scratchpad): `push_unit.py` (16: Lens's encryption = Hyperplane's verified code byte for byte, the phone's key opens it, VAPID
+  verifies, the app seal; only real push hosts; in a rolled-back transaction — each notice to its owner's phones only, the phone categories, read
+  / phone-less not sent, nothing twice, a reminder rings again, 410 removes the phone, a test always, a phone moves between people),
+  `pwa_ui.py` (19: the manifest / icons / helper / offline page, Chrome's installability check = no errors, the helper active, Mobile app pop-up
+  (computer, iPhone), Phone notifications states, categories saved, a phone that does not answer told why, the iPhone Home Screen hint, phone
+  width, console).

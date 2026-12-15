@@ -132,6 +132,15 @@ def execute(run_id, kind=""):
     try:
         return _execute(run_id)
     finally:
+        try:                                                      # the Inbox (2026-12-15): research finished / failed → its owner
+            from .. import inbox
+            with connect() as c:
+                r = c.execute("SELECT r.id, r.kind, r.status, r.message, r.user_id, r.quant_id, coalesce(q.name, r.name) AS name "
+                              "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.id = %s", (run_id,)).fetchone()
+                if r and r["user_id"]:
+                    inbox.research_done(c, r)
+        except Exception:                                         # noqa: BLE001 — a notice never fails a run
+            traceback.print_exc()
         give_back()
 
 
@@ -278,7 +287,7 @@ def _execute(run_id):
             c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, trades = %s, message = %s, ended_at = now(), ms = %s "
                       "WHERE id = %s AND status = 'running'",
                       (json.dumps(res), json.dumps(trades), f"{len(trades)} trades in {ms / 1000:.1f} s", ms, run_id))
-            kb_learn(c, "backtest", r["strategy"], res.get("metrics") or {}, note=f"run {run_id}")
+            kb_learn(c, r["user_id"], "backtest", r["strategy"], res.get("metrics") or {}, note=f"run {run_id}")
         except Cancelled:
             c.execute("UPDATE bt_runs SET message = 'Cancelled', ended_at = now() WHERE id = %s", (run_id,))
         except Paused:                                            # owner 2026-12-05: saved — Resume carries on from it
@@ -300,16 +309,16 @@ def _grp(idx):
     return (fy.INDICES.get(idx) or {}).get("grp") or "index"
 
 
-def kb_learn(c, source, s, metrics, note=""):
+def kb_learn(c, uid, source, s, metrics, note=""):
     """the template agent's knowledge base learns from a finished quant (never fails the run)"""
     try:
         from . import kb
-        kb.learn_quant(c, s, metrics, _grp(s.get("index")), source=source, note=note)
+        kb.learn_quant(c, uid, s, metrics, _grp(s.get("index")), source=source, note=note)
     except Exception:                                             # noqa: BLE001
         traceback.print_exc()
 
 
-def kb_opt(c, job, rep, source, run_id):
+def kb_opt(c, uid, job, rep, source, run_id):
     """… and from an optimization: what its pick added / removed / re-levelled, and whether it beat the quant (its unseen days too)"""
     try:
         from . import kb, optimise
@@ -323,7 +332,7 @@ def kb_opt(c, job, rep, source, run_id):
         po, co = float((pick.get("oos") or {}).get("profit") or 0.0), float((cur.get("oos") or {}).get("profit") or 0.0)
         scale = max(abs(co), float((cur.get("all") or {}).get("max_dd") or 0.0), 1.0)
         imp = 0.6 * math.tanh((po - co) / scale) + (0.4 if pick.get("beats") else 0.0)
-        kb.learn_diff(c, job["base"], after, max(-1.0, min(1.0, imp)), _grp(job["base"].get("index")), source=source, note=f"run {run_id}")
+        kb.learn_diff(c, uid, job["base"], after, max(-1.0, min(1.0, imp)), _grp(job["base"].get("index")), source=source, note=f"run {run_id}")
     except Exception:                                             # noqa: BLE001
         traceback.print_exc()
 
@@ -345,11 +354,11 @@ def tpl_job(c, r, t0):
             raise ValueError(f"No backtest data for {idx}")
         if p.get("mode") == "suggest":
             kind, style = tplmake.kind_style(p["strategy"])
-            K = kb.KB(c, kind, style, grp) if kind != "other" else None
+            K = kb.KB(c, r["user_id"], kind, style, grp) if kind != "other" else None
             res = tplmake.suggest(idx, p["strategy"], p.get("side", "entry"), days_avail=days, grp=grp, kb=K, threads=_tpl_threads(), log=log)
         else:
             lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
-            K = kb.KB(c, p["kind"], p["style"], grp) if p.get("source") == "agent" else None
+            K = kb.KB(c, r["user_id"], p["kind"], p["style"], grp) if p.get("source") == "agent" else None
             res = tplmake.make(idx, p["kind"], p["style"], days_avail=days, lot=lot, grp=grp, source=p.get("source", "default"), kb=K,
                                avoid_days=p.get("avoid_days"), threads=_tpl_threads(), log=log, tf_same=p.get("tf_same"))
             if K is not None:
@@ -357,7 +366,7 @@ def tpl_job(c, r, t0):
             for o in res["templates"]:                            # each template judged on its UNSEEN months teaches the agent
                 un = o["backtest"]["unseen"]
                 if un["trades"] >= 3:
-                    kb.learn_quant(c, o["strategy"], un, grp, source="template", weight=kb.W_TEMPLATE, note=f"run {run_id}")
+                    kb.learn_quant(c, r["user_id"], o["strategy"], un, grp, source="template", weight=kb.W_TEMPLATE, note=f"run {run_id}")
         ms = int((time.monotonic() - t0) * 1000)
         n = len(res.get("templates") or res.get("blocks") or [])
         c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s",
@@ -384,7 +393,7 @@ def optimise_job(c, r, t0):
     try:                                                          # the genetic mutation tries the template agent's best-known genes first
         from . import kb, tplmake
         kd, st = tplmake.kind_style(job["base"])
-        kb.CURRENT = kb.KB(c, kd, st, _grp(job["base"].get("index"))) if kd != "other" else None
+        kb.CURRENT = kb.KB(c, r["user_id"], kd, st, _grp(job["base"].get("index"))) if kd != "other" else None
     except Exception:                                             # noqa: BLE001 — only a prior
         traceback.print_exc()
     s = normalize(job["base"])
@@ -496,7 +505,7 @@ def optimise_job(c, r, t0):
                + (f" (carried on from {inr(carried)})" if carried else ""), ms, run_id))
     c.execute("DELETE FROM opt_checkpoints WHERE run_id = %s", (run_id,))
     if not cf and not ar:
-        kb_opt(c, job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
+        kb_opt(c, r["user_id"], job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
 
 
 def agent_job(c, r, t0):
@@ -521,7 +530,7 @@ def agent_job(c, r, t0):
     d0, d1 = date.fromisoformat(str(days[0])), date.fromisoformat(str(days[-1]))
     months = max(4.0, (d1 - d0).days / 30.44)
     unseen = min(float(TP.STYLES[style]["unseen"]), max(1.0, months * 0.25))
-    K = kb.KB(c, kind, style, grp)
+    K = kb.KB(c, uid, kind, style, grp)
     kb.CURRENT = K
     msg("Step 0 · building the starting quants from the templates")
     made = tplmake.make(idx, kind, style, days_avail=[str(d) for d in days], lot=lot, grp=grp, source="agent", kb=K, d_to=str(d1),
@@ -801,7 +810,9 @@ def main():
     import threading
     threading.Thread(target=mirrors, daemon=True, name="fast-blocks").start()
     with connect() as c:
-        c.execute(SCHEMA)
+        with c.transaction():                                     # (2026-12-15: the same lock as every service's init_db — a deploy
+            c.execute("SELECT pg_advisory_xact_lock(727101)")     #  restarts them together and two schema runs deadlocked)
+            c.execute(SCHEMA)
         c.execute("UPDATE bt_runs SET status = 'queued', progress = 0 WHERE status = 'running'")
         m = machine()
         c.execute("UPDATE lens_limits SET machine = %s WHERE id = 1", (json.dumps(m),))

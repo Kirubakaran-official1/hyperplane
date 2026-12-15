@@ -40,13 +40,16 @@ services:
       BLOCKS_DIR: ${LENS_BLOCKS_DIR:-/data/blocks}
       LENS_HOST: ${LENS_HOST:-auto}                           # which machine: found by itself (Docker Desktop = local, Linux = server); LENS_HOST_FORCE=1 forces it
       LENS_HOST_FORCE: ${LENS_HOST_FORCE:-0}
-      LENS_SSO_ONLY: ${LENS_SSO_ONLY:-0}                       # 1 on the server: no sign-in / sign-up page — entry only from Hyperplane admin
-      LENS_SSO_USERS: ${LENS_SSO_USERS:-}                       # "hyperplane-admin-name:lens-email,…" — who may enter
+      # the people (owner 2026-12-15): LENS_USER_… lines in lens/.env, read from the read-only folder below (again whenever the file
+      # changes — the folder, not the file, so an editor that replaces the file is seen too); lens/deploy/user.sh writes them
+      LENS_USERS_FILE: /run/lens-conf/.env
+      LENS_ALLOW_NO_TOTP: ${LENS_ALLOW_NO_TOTP:-0}               # 1 only on the laptop: test accounts without an authenticator key
       TZ: Asia/Kolkata
     # qf-edge: Hyperplane's admin server reaches lens-api:8000/internal/… here (private network only)
     networks: [default, qf-edge]
     volumes:
       - ./data/blocks:/data/blocks:ro                     # the data-block summaries for the Backtest screen
+      - ./:/run/lens-conf:ro                              # (only lens/.env is read from here: the LENS_USER_ lines)
     depends_on:
       lens-db:
         condition: service_healthy
@@ -63,11 +66,15 @@ services:
       LENS_SECRET: ${LENS_SECRET}
       LENS_TELEGRAM_TOKEN: ${LENS_TELEGRAM_TOKEN:-}               # (the Fyers sign-in notes / the 15-day reminder)
       LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
+      # phone notifications (2026-12-15): the VAPID "sub" address, and Lens's own Firebase service account for the Android app (optional)
+      LENS_DOMAIN: ${LENS_DOMAIN:-}
+      FCM_CREDENTIALS: /run/lens-firebase/service-account.json
       MARKET_DIR: /data/market
       FYERS_LIMIT_WAIT: ${FYERS_LIMIT_WAIT:-65}
       FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
       TZ: Asia/Kolkata
     volumes:
+      - ./secrets/firebase:/run/lens-firebase:ro              # (Lens's own copy — never Hyperplane's folder)
       - ./data/market:/data/market
     depends_on:
       lens-db:

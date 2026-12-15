@@ -178,6 +178,9 @@ def logins_due(c):
         if left is not None and left <= 2:
             notify.send(f"Fyers' 15-day sign-in ends in {max(0, left):.1f} days — Hyperplane ⚙ Admin → Lens admin → Fyers → Connect once "
                         "(Fyers' own page, about 1 minute). Live data stops without it.", key=f"fyers-15d-{datetime.now(fy.IST).date()}", every=86400)
+            notify.inbox("admins", "data", "fyers_15d", f"Fyers' 15-day sign-in ends in {max(0, left):.1f} days", {"text": "Hyperplane ⚙ Admin → "
+                         "Lens admin → Fyers login → Connect once (Fyers' own page, about a minute). Live data stops without it."},
+                         key=f"fyers-15d-{datetime.now(fy.IST).date()}", sev="warn")
     except Exception as e:                                       # noqa: BLE001
         c.rollback()
         print(f"Fyers reminder: {e}", flush=True)
@@ -240,6 +243,18 @@ def main():
                 except Exception as e:                           # noqa: BLE001 — never stops the data jobs
                     c.rollback()
                     print(f"housekeeping: {e}", flush=True)
+                try:                                             # the Inbox (2026-12-15): new trades / orders → notices, the 08:00 – 09:30
+                    from . import inbox                          # reminders, the day's summaries
+                    inbox.tick(c)
+                except Exception as e:                           # noqa: BLE001 — never stops the data jobs
+                    c.rollback()
+                    print(f"Inbox: {e}", flush=True)
+                try:                                             # … and to the phones (Phase 3: Web Push + the Android app)
+                    from . import push
+                    push.from_inbox(c)
+                except Exception as e:                           # noqa: BLE001
+                    c.rollback()
+                    print(f"Phone notifications: {e}", flush=True)
                 busy = run_one(c)
         except Exception:                                        # noqa: BLE001
             traceback.print_exc()

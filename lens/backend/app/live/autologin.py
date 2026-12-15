@@ -276,12 +276,13 @@ def login(aid, steps=None):
 def run_one(aid, next_at=None):
     """one try for one account, told on Telegram (a failure with the page's picture) → (ok, steps, kind)"""
     with pool.connection() as c:
-        row = c.execute("SELECT broker, client_id FROM live_accounts WHERE id = %s", (aid,)).fetchone()
+        row = c.execute("SELECT broker, client_id, user_id FROM live_accounts WHERE id = %s", (aid,)).fetchone()
     name = f"{row['broker'].title()} {row['client_id']}" if row else f"account {aid}"
+    uid = row["user_id"] if row else None
     ok, steps, kind = login(aid)
     if ok:
-        notify.send(f"✓ {name} signed in by itself at {datetime.now(fy.IST):%H:%M}", key=f"autologin-{aid}-{time.time()}", every=0)
-        return True, steps, kind
+        notify.send(f"✓ {name} signed in by itself at {datetime.now(fy.IST):%H:%M}", key=f"autologin-{aid}-{time.time()}", every=0, uid=uid)
+        return True, steps, kind                              # (the Inbox's morning reminder closes itself — inbox.broker_reminders)
     shot = next((x.get("shot") for x in reversed(steps) if x.get("shot")), None)
     why = next((x["text"] for x in reversed(steps) if x.get("text") and not x["ok"]), "unknown")
     steps = [x for x in steps if x.get("text")]
@@ -291,8 +292,11 @@ def run_one(aid, next_at=None):
         text = f"… {name} could not sign in yet ({why}) — Lens tries again at {next_at}."
     else:
         text = f"✗ {name} could not sign in by itself — {why}. Lens → Brokers → Connect."
-    if not notify.send_photo(shot, text):
-        notify.send(text, key=f"autologin-{aid}-{time.time()}", every=0)
+    if not notify.send_photo(shot, text, uid=uid):
+        notify.send(text, key=f"autologin-{aid}-{time.time()}", every=0, uid=uid)
+    if kind == "stop":                                          # (the Inbox: the broker needs the person — no more automatic tries today)
+        notify.inbox(uid, "broker", "login_stop", f"{name} needs you to sign in", {"text": text}, {"acc": aid},
+                     key=f"broker-stop-{aid}-{datetime.now(fy.IST).date()}", sev="alert")
     return False, steps, kind
 
 

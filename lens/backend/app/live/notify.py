@@ -17,9 +17,48 @@ def on():
     return bool(os.environ.get("LENS_TELEGRAM_TOKEN") and os.environ.get("LENS_TELEGRAM_CHAT"))
 
 
-def send(text, key=None, every=600):
-    """queue one alert (deduplicated by key or text: the same one at most once in `every` seconds)"""
-    if not on():
+_ADMIN = {}
+
+
+def for_admin(uid):
+    """multi-tenant (2026-12-15): Lens's Telegram chat is the admin's — a person's own alert goes there only when that person is an admin
+    (their Inbox always gets it); uid None = a system alert (feeds, disk, data sign-in)"""
+    if uid is None:
+        return True
+    hit = _ADMIN.get(uid)
+    if hit and time.time() - hit[1] < 60:
+        return hit[0]
+    try:
+        from ..db import pool
+        with pool.connection() as c:
+            r = c.execute("SELECT role FROM lens_users WHERE id = %s", (uid,)).fetchone()
+        v = bool(r and r["role"] == "admin")
+    except Exception:                                            # noqa: BLE001 — unknown: not sent
+        v = False
+    _ADMIN[uid] = (v, time.time())
+    return v
+
+
+def inbox(uid, cat, kind, title, body=None, ref=None, key=None, sev="info"):
+    """a notice in the Inbox (lens/backend/app/inbox.py) — uid "admins" = every admin; never raises, never blocks trading for long"""
+    try:
+        from .. import inbox as ib
+        from ..db import pool
+        with pool.connection() as c:
+            if uid == "admins":
+                ib.post_admins(c, cat, kind, title, body, ref, key, sev)
+            elif uid is not None:
+                ib.post(c, uid, cat, kind, title, body, ref, key, sev)
+        return True
+    except Exception as e:                                       # noqa: BLE001
+        errors.append(f"{time.strftime('%H:%M:%S')} inbox {type(e).__name__}: {str(e)[:80]}")
+        del errors[:-20]
+        return False
+
+
+def send(text, key=None, every=600, uid=None):
+    """queue one alert (deduplicated by key or text: the same one at most once in `every` seconds); uid = whose alert it is (see for_admin)"""
+    if not on() or not for_admin(uid):
         return False
     now = time.time()
     k = key or text
@@ -46,9 +85,9 @@ def _post(text):
         del errors[:-20]
 
 
-def send_photo(path, caption):
+def send_photo(path, caption, uid=None):
     """a picture to Telegram (the automatic sign-in's failure: what the broker's page showed) — in a thread, never blocking"""
-    if not on() or not path or not os.path.exists(path):
+    if not on() or not path or not os.path.exists(path) or not for_admin(uid):
         return False
 
     def post():

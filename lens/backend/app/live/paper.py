@@ -1084,7 +1084,9 @@ async def run(hub, stop, pool):
                 traceback.print_exc()
                 st = {"error": f"{type(e).__name__}: {e}"[:300]}
                 from . import notify
-                notify.send(f"{r['name']} #{k} could not take its step: {st['error']}", key=f"step:{k}")
+                notify.send(f"{r['name']} #{k} could not take its step: {st['error']}", key=f"step:{k}", uid=r.get("user_id"))
+                notify.inbox(r.get("user_id"), "safety", "step", f"{r['name']}: could not take its step", {"text": st["error"]}, {"dep": k},
+                             key=f"step-{k}-{today}", sev="warn")
             ex = getattr(d, "exec", None)
             if ex is not None and not st.get("error"):
                 asyncio.create_task(guard(ex.on_step(st)))          # the orders first (they run beside the next steps; an entry may wait 2 minutes)
@@ -1175,7 +1177,7 @@ async def run(hub, stop, pool):
                 tag = str(det.get("key") or det.get("tag") or "")
                 if kind == "alert":
                     from . import notify
-                    notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}")
+                    notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}", uid=acc.get("user_id"))
                 dep = int(tag.split(":")[0]) if tag.split(":")[0].isdigit() else None
                 row = (dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str))
                 try:
@@ -1224,7 +1226,7 @@ async def run(hub, stop, pool):
         feeds silent in the session → an alert"""
         from . import hours, notify
         last = {}
-        quiet = [0.0]
+        quiet = [0.0, 0]                                         # [since when no prices, told the Inbox]
         while not stop.is_set():
             await asyncio.sleep(15)
             # 2026-12-11 (owner: "MCX is sometimes closed in the morning and opens only in the evening — handle it automatically"): per market
@@ -1246,14 +1248,30 @@ async def run(hub, stop, pool):
                                     + (", or MCX opening only for its evening session" if m == "MCX" else "")
                                     + "). Lens starts by itself on the first price. If it is NOT a holiday, check the feeds in Lens admin.",
                                     key=f"closed-{m}-{nowm.date()}", every=86400)
+                        notify.inbox("admins", "system", "feeds", f"No {m} prices since the open", {"text": f"No {m} prices for {since_open} "
+                                     "minutes since the open — a holiday? If not, check the feeds in Lens admin."}, key=f"closed-{m}-{nowm.date()}", sev="warn")
                 elif time.time() - newest > 120:
                     if not quiet[0]:
                         quiet[0] = time.time()
                     notify.send(f"No live {m} prices for {int(time.time() - newest) // 60} min from either feed — no decisions are being taken "
                                 f"(Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: {(hub.health.get('dhan') or {}).get('status')})", key=f"feeds-down-{m}")
+                    if not quiet[1]:
+                        quiet[1] = 1
+                        notify.inbox("admins", "system", "feeds", f"No live {m} prices from either feed", {"text": "No decisions are being taken "
+                                     f"until prices come back (Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: "
+                                     f"{(hub.health.get('dhan') or {}).get('status')})."}, key=f"feeds-down-{m}-{nowm.date()}", sev="alert")
                 elif quiet[0]:
                     quiet[0] = 0.0
                     notify.send("Live prices are back", key="feeds-back")
+                    if quiet[1]:
+                        quiet[1] = 0
+                        from .. import inbox as _ib
+                        from ..db import pool as _p
+                        try:
+                            with _p.connection() as cq:
+                                _ib.done_admins(cq, f"feeds-down-{m}-{nowm.date()}", f"Live {m} prices are back ✓", "back")
+                        except Exception:                        # noqa: BLE001
+                            pass
             for dk, desk in list(desks.items()):
                 want = {}
                 for d in deps.values():
@@ -1398,9 +1416,9 @@ async def run(hub, stop, pool):
                     now = datetime.now(fy.IST)
                     if now.weekday() < 5 and (8 * 60 + 50 <= now.hour * 60 + now.minute < 9 * 60 or hours.in_session("NSE") or hours.in_session("MCX")):
                         with pool.connection() as c:
-                            acc = c.execute("SELECT a.id, a.broker, a.client_id, a.public->>'session_at' AS at, count(*) AS n FROM live_deployments d "
+                            acc = c.execute("SELECT a.id, a.broker, a.client_id, a.public->>'session_at' AS at, a.user_id, count(*) AS n FROM live_deployments d "
                                             "JOIN live_accounts a ON a.id = d.account_id WHERE d.mode = 'live' AND d.status IN ('running', 'paused') "
-                                            "AND NOT coalesce((d.settings->>'shadow')::boolean, false) GROUP BY 1, 2, 3, 4").fetchall()
+                                            "AND NOT coalesce((d.settings->>'shadow')::boolean, false) GROUP BY 1, 2, 3, 4, 5").fetchall()
                         for a in acc:
                             try:                                 # (saved in UTC: compared as an IST day)
                                 signed = a["at"] and datetime.fromisoformat(str(a["at"])).astimezone(fy.IST).date() == now.date()
@@ -1408,7 +1426,7 @@ async def run(hub, stop, pool):
                                 signed = False
                             if not signed:
                                 notify.send(f"{a['broker'].title()} {a['client_id']} is not signed in today — {a['n']} live deployment(s) on it cannot trade. "
-                                            "Lens → Brokers → Connect.", key=f"signin-{a['id']}-{now.date()}", every=7200)
+                                            "Lens → Brokers → Connect.", key=f"signin-{a['id']}-{now.date()}", every=7200, uid=a["user_id"])
             except Exception:                                    # noqa: BLE001
                 traceback.print_exc()
 

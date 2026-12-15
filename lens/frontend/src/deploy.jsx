@@ -8,6 +8,7 @@ import { api, inr, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, OUTS, SIGN, STRIKE_TXT, TF, UNARY, opText } from "./builder.jsx";
 import { LiveData } from "./live.jsx";
+import { NotifyToggle } from "./inbox.jsx";
 import { DrawdownChart, EquityChart, TradeChart } from "./charts.jsx";
 
 // owner 2026-12-11 ("keep this as the default") — the same defaults as the server's (paper.SETTINGS)
@@ -161,7 +162,8 @@ function Deployments() {
         <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.today ? inr(r.pnl) : "—"}</td>
         <td className="num">{r.today ? r.count : 0}{r.open ? <small> · {r.open} open</small> : null}</td>
         <td>{r.today && r.time ? `${r.time}` : "—"}</td>
-        <td><button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></td></tr>)}
+        <td><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}><NotifyToggle d={r}/>
+          <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></span></td></tr>)}
         {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view !== "all" ? "Nothing here — press Today's P&L above to see every deployment." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
   </>);
 }
@@ -270,6 +272,7 @@ function RunPage({ id }) {
       <div className="c-h"><button type="button" className="ghost sm" onClick={() => go("/live")} aria-label="Back to Live">‹</button>
         <h3>{d.name}</h3><span className="chip" title="The quant's id">Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<PhaseChip d={d}/>
         <span className="dp-acts" id="dp-acts">
+          <NotifyToggle d={d} label/>
           <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>The quant</button>
           {d.status === "running" && <button type="button" className="ghost sm" id="dp-pause" disabled={busy} onClick={() => setAsk("pause")}>Pause</button>}
           {d.status === "paused" && <button type="button" className="ghost sm" id="dp-resume" disabled={busy} onClick={() => act("resume")}>Resume</button>}

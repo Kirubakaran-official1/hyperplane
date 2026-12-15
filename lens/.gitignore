@@ -1,5 +1,7 @@
 # secrets and server data — never commit these
 .env
+.env.bak
+.env.*
 secrets/
 data/
 backups/

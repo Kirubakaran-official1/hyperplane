@@ -1,6 +1,6 @@
 // Admin → Lens admin (owner 2026-11-21: "the Admin tab split into 2: Hyperplane admin and Lens admin"). Hyperplane LENS is a separate
 // application (folder lens/, its own database and sign-in); this tab shows its data, asked from Lens's server by /api/admin/lens/* (main.py).
-//   People    everyone who asked for Lens access: Approve / Block (requests waiting come first)
+//   People    who is in lens/.env (read-only — added with lens/deploy/user.sh; no sign-up, no approval)
 //   Sign-ins  every Lens sign-in attempt: who, when, result, device, address — filter by result, or one person's from People
 //   Fyers Data Lab   connect Fyers, test what its API allows, the bulk download, data checks (fyerslab.jsx)
 // Lens stopped = a plain "Lens is not running" here; nothing else in the dashboard depends on Lens.
@@ -44,49 +44,47 @@ const CSS = `
 .ln-corner i{width:8px;height:8px;border-radius:50%;background:var(--short)}.ln-corner i.on{background:var(--long)}
 .ln-corner span{color:var(--t2);font-weight:500;padding-left:8px;border-left:1px solid var(--b1)}.ln-corner span.run{color:var(--acc);font-weight:700}
 .ln-corner:hover{border-color:var(--acc)}
+.ln-note{font-size:12.5px;line-height:1.6;color:var(--t2);background:var(--s1);border:1px solid var(--b1);border-radius:10px;padding:10px 14px}.ln-note code{font-size:11.5px;background:var(--s2);padding:1px 5px;border-radius:4px}
+.ln-warn{font-size:12.5px;color:var(--short);background:color-mix(in srgb,var(--short) 8%,transparent);border:1px solid color-mix(in srgb,var(--short) 30%,transparent);border-radius:10px;padding:8px 12px}
 `;
 const fmtDT = s => s ? new Date(s).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
-const LABEL = { pending: "Waiting", approved: "Approved", blocked: "Blocked" };
+const LABEL = { approved: "Active", off: "Removed", pending: "Waiting", blocked: "Blocked" };
+const ROLE = { admin: "Admin", trader: "Trader (Live)", member: "Member (research)", user: "—" };
 
-function People({ api, notify, onShowLogins, onChanged }) {
-  const [rows, setRows] = useState(null), [busy, setBusy] = useState(0), [st, setSt] = useState("all");
-  const load = () => api("/api/admin/lens/users").then(setRows).catch(e => { setRows([]); notify(e.message, "err"); });
-  useEffect(() => { load(); }, []);
-  const change = async (u, status) => {
-    setBusy(u.id);
-    try { await api(`/api/admin/lens/users/${u.id}`, { method: "POST", json: { status } }); notify(`${u.name}: ${LABEL[status].toLowerCase()}`); await load(); onChanged(); }
-    catch (e) { notify(e.message, "err"); }
-    setBusy(0);
-  };
+// the people (owner 2026-12-15: "remove the login workflow linked with the admin … only a login page, no sign-up … I add the people in
+// lens/.env"): read-only here — who is in the file, their role, devices signed in now and sign-ins; problems in the file in words
+function People({ api, notify, onShowLogins }) {
+  const [rows, setRows] = useState(null), [file, setFile] = useState(null), [st, setSt] = useState("approved");
+  useEffect(() => {
+    api("/api/admin/lens/users").then(setRows).catch(e => { setRows([]); notify(e.message, "err"); });
+    api("/api/admin/lens/users/file").then(setFile).catch(() => setFile(null));
+  }, []);
   if (!rows) return <div className="ln-empty">Loading…</div>;
-  const shown = rows.filter(u => st === "all" || u.status === st);
+  const shown = rows.filter(u => st === "all" || (st === "approved" ? u.status === "approved" : u.status !== "approved"));
   return (<>
+    <div className="ln-note" id="ln-people-how">People sign in with their email, password and a code from an authenticator app — there is no sign-up.
+      Add someone on the server: <code>bash lens/deploy/user.sh add &lt;email&gt; "&lt;Full name&gt;" trader</code> (admin · trader = Live · member =
+      research only). <code>user.sh password</code> / <code>key</code> / <code>role</code> / <code>remove</code> change it; Lens follows within seconds.
+      Each person sees only their own quants, results, brokers and trades.</div>
+    {file && file.problems && file.problems.length > 0 && <div className="ln-warn" id="ln-people-problems"><b>lens/.env:</b> {file.problems.join(" · ")}</div>}
     <div className="ln-tools">
-      <div className="ln-chips" id="ln-people-filter">{[["all", "Everyone"], ["pending", "Waiting"], ["approved", "Approved"], ["blocked", "Blocked"]].map(([k, l]) =>
+      <div className="ln-chips" id="ln-people-filter">{[["approved", "Active"], ["off", "Removed"], ["all", "Everyone"]].map(([k, l]) =>
         <button key={k} type="button" className={st === k ? "on" : ""} onClick={() => setSt(k)}>{l}</button>)}</div>
-      <button type="button" className="ln-btn" onClick={() => exportRows("lens-people", ["Name", "Email", "Mobile", "Status", "Asked on", "Approved on", "Approved by", "Last sign-in", "Sign-ins"],
-        shown.map(u => [u.name, u.email, u.phone, LABEL[u.status], fmtDay(u.created_at), u.approved_at ? fmtDay(u.approved_at) : "", u.approved_by || "", fmtDT(u.last_login_at), u.login_count]))}>⬇ Excel</button>
+      <button type="button" className="ln-btn" onClick={() => exportRows("lens-people", ["Name", "Email", "Role", "Status", "Devices", "Last sign-in", "Sign-ins"],
+        shown.map(u => [u.name, u.email, ROLE[u.role] || u.role, LABEL[u.status] || u.status, u.devices, fmtDT(u.last_login_at), u.login_count]))}>⬇ Excel</button>
     </div>
     <div className="ln-tw"><table className="ln-t" id="ln-people">
-      <thead><tr><th>Person</th><th>Mobile</th><th>Status</th><th>Asked on</th><th>Approved</th><th>Last sign-in</th><th className="num">Sign-ins</th><th title="Lens Live: live market values, paper and live trading">Live</th><th/></tr></thead>
+      <thead><tr><th>Person</th><th>Role</th><th>Status</th><th className="num">Devices signed in</th><th>Last sign-in</th><th className="num">Sign-ins</th></tr></thead>
       <tbody>{shown.map(u => (
         <tr key={u.id} data-status={u.status}>
           <td><b>{u.name}</b><small>{u.email}</small></td>
-          <td>{u.phone || "—"}</td>
-          <td><span className={`ln-st ${u.status}`}>{LABEL[u.status]}</span></td>
-          <td>{fmtDT(u.created_at)}</td>
-          <td>{u.approved_at ? <>{fmtDay(u.approved_at)}<small>by {u.approved_by}</small></> : "—"}</td>
+          <td>{ROLE[u.role] || u.role}</td>
+          <td><span className={`ln-st ${u.status === "approved" ? "approved" : "blocked"}`}>{LABEL[u.status] || u.status}</span></td>
+          <td className="num">{u.devices}</td>
           <td>{fmtDT(u.last_login_at)}</td>
           <td className="num">{u.login_count ? <button type="button" className="ln-link" onClick={() => onShowLogins(u)}>{u.login_count}</button> : 0}</td>
-          <td><label className="ln-live" title="Lens Live for this person"><input type="checkbox" data-live={u.id} checked={!!u.live_on} disabled={busy === u.id || u.status !== "approved"}
-            onChange={async e => { setBusy(u.id); try { await api(`/api/admin/lens/users/${u.id}`, { method: "POST", json: { live_on: e.target.checked } });
-              notify(`${u.name}: Lens Live ${e.target.checked ? "on" : "off"}`); await load(); } catch (x) { notify(x.message, "err"); } setBusy(0); }}/> {u.live_on ? "On" : "Off"}</label></td>
-          <td><div className="ln-act">
-            {u.status !== "approved" && <button type="button" className="ln-btn go" disabled={busy === u.id} onClick={() => change(u, "approved")}>Approve</button>}
-            {u.status !== "blocked" && <button type="button" className="ln-btn" disabled={busy === u.id} onClick={() => change(u, "blocked")}>Block</button>}
-          </div></td>
         </tr>))}
-        {!shown.length && <tr><td colSpan={9} className="ln-empty">{rows.length ? "No one in this list." : "No one has asked for Lens access yet."}</td></tr>}
+        {!shown.length && <tr><td colSpan={6} className="ln-empty">{rows.length ? "No one in this list." : "No one yet — add the first person with lens/deploy/user.sh."}</td></tr>}
       </tbody></table></div>
   </>);
 }
@@ -152,13 +150,9 @@ export function LensAdmin({ api, notify }) {
       {/* one row (owner 2026-11-24): the title, the tabs, and the status in the corner — no intro, no tiles */}
       <div className="ln-top">
         <h2 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><LensMark size={24}/>Lens admin</h2>
-        <button type="button" className="px-btn" id="ln-open" title="Lens has no sign-in page: this opens it signed in, for you only"
-          onClick={async () => { const w = window.open("", "_blank");
-            try { const r = await api("/api/admin/lens/open"); if (w) w.location.href = r.url; else window.location.href = r.url; }
-            catch (e) { if (w) w.close(); notify && notify(e.message); } }}>Open Lens ↗</button>
         {!down && <div className="ln-chips" role="tablist">{tabs.map(([k, l]) =>
           <button key={k} type="button" role="tab" aria-selected={tab === k} id={`ln-tab-${k}`} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}
-            {k === "people" && sum && sum.pending > 0 && <em className="ln-badge" title="waiting for approval">{sum.pending}</em>}</button>)}</div>}
+</button>)}</div>}
         {fs && <button type="button" className="ln-corner" id="ln-corner" title="Fyers & limits" onClick={() => setTab("fyers")}>
           <i className={fs.connected ? "on" : "off"}/>{fs.connected ? `Fyers · ${fs.profile || "connected"}` : fs.token_bad ? "Fyers sign-in expired" : "Fyers not connected"}
           <span>{fs.plan === "prime" ? "Prime" : "Standard"}</span><span>{fs.consent.on ? `consent ${fs.consent.on}` : "no consent"}</span>
@@ -166,7 +160,7 @@ export function LensAdmin({ api, notify }) {
       </div>
       {down ? <div className="ln-down" id="ln-down">{down}</div> : <>
         {tab === "livefeeds" && <LiveFeeds api={api} notify={notify}/>}
-        {tab === "people" && <People api={api} notify={notify} onChanged={loadSum} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
+        {tab === "people" && <People api={api} notify={notify} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
         {tab === "dhan" && <DhanAdmin api={api} notify={notify}/>}
         {tab === "logins" && <SignIns api={api} notify={notify} who={who} onClear={() => setWho(null)}/>}
         <FyersLab api={api} notify={notify} view={["data", "update", "blocks", "fyers"].includes(tab) ? tab : "none"} onStatus={setFst}/>
