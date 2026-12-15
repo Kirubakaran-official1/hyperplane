@@ -3731,3 +3731,23 @@ The extension filled Q648 (66 indicators, 28 entry rows, 4 adjustments) with thr
   2022"), Qubit's own adjustment-leg numbering, the extra strike modes / SL types / the *10 … *500 select.
 - Checks: Q648's plan — 0 manual steps (was 1), 0 STOP, every adjustment and action; the research outputs 138 / 138, 0 manual; the wide
   check 332 / 332, 0 STOP, 38 genes still need a guided step (Stochastic, ROC, Parabolic SAR …: forms not seen yet).
+
+## 2026-12-15: Lens vs Qubit on Q648 (the research's BN reversal) → Quantman's Aroon
+Owner: "there is a deviation between Lens and Qubit on the trades" (Qubit's export of Q648, 18 Jan 2022 – 18 Jun 2026; the owner's Q649 is a
+copy with longer dates, 11 Dec 2021 – 11 Dec 2026). Scratchpad `qcmp/cmp.py` (leg by leg: day, entry minute, CE / PE), `qcmp/aroon.py`,
+`qcmp/a550.py`, `incl/run_aroon.sh`.
+- Before: Lens 252 legs ₹3,36,918 · Qubit 248 legs ₹3,29,953.5; the same entry minute on 243, identical to the paisa 172; 23 legs closed at
+  another minute (₹14,840 apart). The big ones: the mutation's "Exit of leg 2" closed the reverse CE exactly 30 minutes later in Lens (10:45 vs
+  10:15, 11:15 vs 10:45, 12:15 vs 11:45 …) — its condition "Aroon oscillator 14 ÷ 100 · 30 min above −0.1".
+- Found: **Quantman's Aroon = the last n candles scaled by n − 1** (Aroon 14 = 100 × (13 − candles since the high) ÷ 13); Lens had TradingView /
+  TA-Lib's n + 1 candles scaled by n. With Quantman's, 12 of 12 such exits fall on Qubit's minute (TradingView's: 0 of 12; whether the newest
+  or the oldest equal high counts makes no difference). Q550 vs its Quantman export (to 12 Nov 2026): identical 110 → 114, Lens-only 15 → 6,
+  Quantman-only 20 → 16 — and it explains that note ("Quantman's Aroon above 50 where Lens's is exactly 50": 100 × k ÷ 13 is never 50).
+  copy-38 (Aroon up above 90, 1-min) unchanged (261 equal); the other Quantman comparisons read no Aroon.
+- Built: `indicators._aroon` (window n, scale n − 1; `LENS_AROON=tv` = the formula before); the Rust core is only its window search (same
+  path). Core path = numpy path = a by-hand version on random series with ties. `strategy._aroon_equal` (owner 2026-12-13) kept — at period
+  14 it no longer changes anything. A quant already run keeps its stored result; Copy and edit → run for the new one (Aroon quants only).
+- After: Q648 Lens ₹3,33,390 vs Qubit ₹3,29,953.5; legs at another exit minute 23 → 16 (₹2,271 apart); the reverse CE now exits at Qubit's
+  minute and price. What is left: the reverse CE's entry price (Quantman fills an adjustment at hh:mm:14, a tick Fyers' minutes do not have —
+  ± a few rupees, both ways); exits Quantman makes 15 s after an adjustment opens (hh:mm:29, the condition already true) where Lens closes at
+  the next minute; and the base quant's own known entry differences (MRC R1 warm-up, Signal Ex on a few days — the BN 3N comparison).

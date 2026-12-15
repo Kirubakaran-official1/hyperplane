@@ -291,17 +291,26 @@ def _adx(h, l, c, n, m):
 
 
 def _aroon(h, l, n):
+    # Quantman's Aroon (2026-12-15, from two Quantman exports): the last n candles, scaled by n − 1 — Aroon 14 = 100 × (13 − candles since
+    # the high) ÷ 13. TradingView / TA-Lib take n + 1 candles scaled by n (LENS_AROON=tv, the formula before): on Q648 (the research's BN
+    # reversal) the 30-minute Aroon exit then fired one candle later than Qubit's in 12 of 12 such exits — with Quantman's, at Qubit's very
+    # minute and price; Q550 vs its Quantman export: identical 110 → 114, Lens-only 15 → 6; copy-38 (Aroon up above 90) unchanged. It also
+    # explains the Q550 note "Quantman's Aroon above 50 where Lens's is exactly 50": 100 × k ÷ 13 is never 50
+    w = n + 1 if os.environ.get("LENS_AROON") == "tv" else n
+    sc = w - 1
     up, dn = np.full(len(h), np.nan), np.full(len(h), np.nan)
-    if _npx() and n >= 1 and len(h) >= n + 1:
-        ah, al = _core.window(h, n + 1, "argmax_new"), _core.window(l, n + 1, "argmin_new")
-        up[n:] = 100 * (n - ah[n:]) / n
-        dn[n:] = 100 * (n - al[n:]) / n
+    if sc < 1:
         return up, dn, up - dn
-    if n >= 1 and len(h) >= n + 1:
-        wh = np.lib.stride_tricks.sliding_window_view(h, n + 1)[:, ::-1]           # newest first: argmax = candles since the high
-        wl = np.lib.stride_tricks.sliding_window_view(l, n + 1)[:, ::-1]
-        up[n:] = 100 * (n - np.argmax(wh, axis=1)) / n
-        dn[n:] = 100 * (n - np.argmin(wl, axis=1)) / n
+    if _npx() and len(h) >= w:
+        ah, al = _core.window(h, w, "argmax_new"), _core.window(l, w, "argmin_new")
+        up[w - 1:] = 100 * (sc - ah[w - 1:]) / sc
+        dn[w - 1:] = 100 * (sc - al[w - 1:]) / sc
+        return up, dn, up - dn
+    if len(h) >= w:
+        wh = np.lib.stride_tricks.sliding_window_view(h, w)[:, ::-1]               # newest first: argmax = candles since the high
+        wl = np.lib.stride_tricks.sliding_window_view(l, w)[:, ::-1]
+        up[w - 1:] = 100 * (sc - np.argmax(wh, axis=1)) / sc
+        dn[w - 1:] = 100 * (sc - np.argmin(wl, axis=1)) / sc
     return up, dn, up - dn
 
 
