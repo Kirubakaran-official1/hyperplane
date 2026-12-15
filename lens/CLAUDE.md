@@ -4023,3 +4023,6 @@ the list takes up to 500. The row's parts are `ib-tt / ib-sm / ib-mt / ib-ag / i
 "Test ring" notice (safety, alert) that always goes to the phone. Page: Account → Phone notifications → **Test the ring** (`#ph-ring`)
 and the rule in words (`#ph-ringwhen`). The sound = the phone's own ALARM tone (Settings → Apps → Lens → Notifications → "Urgent — needs
 you" → Sound), repeating until the notice is opened, at the alarm volume. Test (scratchpad) `ring_unit.py` (18).
+- **Fix (2026-12-15, "no ring in the phone")**: the Inbox tick and the phone sends ran inside lens-worker's main loop, and a data job (the evening
+  update, job 95) runs inside that loop for hours — the test rings waited unsent. Now `worker.notices_loop()` runs them in their own
+  thread every 3 s (a notice is handled in ~0.5 s whatever the data jobs do; the 08:00 – 09:30 reminders can no longer be held back).

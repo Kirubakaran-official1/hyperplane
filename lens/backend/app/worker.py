@@ -219,8 +219,36 @@ def housekeeping(c):
     return out
 
 
+def notices_loop():
+    """the Inbox and the phones in their OWN thread (2026-12-15: a data job runs inside the main loop for hours — the evening update held
+    back the owner's test ring, and would have held back the 08:00 – 09:30 broker reminders): every 3 s new trades / orders → notices,
+    the reminders, the day's summaries (inbox.tick), then every new notice to the person's phones (push.from_inbox). Never stops."""
+    import threading
+    from . import inbox, push
+
+    def run():
+        while True:
+            try:
+                with pool.connection() as c:
+                    try:
+                        inbox.tick(c)
+                    except Exception as e:                       # noqa: BLE001
+                        c.rollback()
+                        print(f"Inbox: {e}", flush=True)
+                    try:
+                        push.from_inbox(c)
+                    except Exception as e:                       # noqa: BLE001
+                        c.rollback()
+                        print(f"Phone notifications: {e}", flush=True)
+            except Exception as e:                               # noqa: BLE001 — the database away for a moment
+                print(f"Notices: {e}", flush=True)
+            time.sleep(3)
+    threading.Thread(target=run, daemon=True, name="notices").start()
+
+
 def main():
     init_db()
+    notices_loop()
     with pool.connection() as c:
         c.execute("UPDATE fyers_jobs SET status = 'queued' WHERE status = 'running'")
         c.execute("UPDATE fyers_manifest SET status = 'pending' WHERE status = 'running'")
@@ -243,18 +271,6 @@ def main():
                 except Exception as e:                           # noqa: BLE001 — never stops the data jobs
                     c.rollback()
                     print(f"housekeeping: {e}", flush=True)
-                try:                                             # the Inbox (2026-12-15): new trades / orders → notices, the 08:00 – 09:30
-                    from . import inbox                          # reminders, the day's summaries
-                    inbox.tick(c)
-                except Exception as e:                           # noqa: BLE001 — never stops the data jobs
-                    c.rollback()
-                    print(f"Inbox: {e}", flush=True)
-                try:                                             # … and to the phones (Phase 3: Web Push + the Android app)
-                    from . import push
-                    push.from_inbox(c)
-                except Exception as e:                           # noqa: BLE001
-                    c.rollback()
-                    print(f"Phone notifications: {e}", flush=True)
                 busy = run_one(c)
         except Exception:                                        # noqa: BLE001
             traceback.print_exc()
