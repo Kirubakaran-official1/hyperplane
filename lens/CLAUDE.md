@@ -4012,3 +4012,14 @@ the list takes up to 500. The row's parts are `ib-tt / ib-sm / ib-mt / ib-ag / i
   as JSON, no-cache.
 - **Server**: `lens/secrets/firebase/service-account.json` (a copy of the existing one, root-owned 600 — the folder was made by Docker)
   → lens-worker reads it (`push.fcm_creds()` checked True).
+
+## 2026-12-15: what rings — only live failures, broker failures and legs out of control (owner: "only the live trades failure or the broker failure or any legs out of control — that is it"); Test the ring
+**SUPERSEDES** "failures ring like a call" above (it rang for data / system too). `push.urgent(n)`: rings ONLY for
+- a live trade failing: safety `not_placed`, `step` of a LIVE deployment (mode live, not Shadow);
+- a broker failure: broker `login` (the 08:00 – 09:30 reminders), `login_stop`; safety `halted` (account) and account-level `alert`;
+- a leg out of control: safety `exit_stopped`, `alert` (a stop cancelled at the broker, a position mismatch …) of a live deployment;
+- `test_ring` (the button). Never: Paper / Shadow, trades, closed by hand (the person did it), data / system notices, research.
+`from_inbox` joins the notice's deployment (`ref.dep` → live_deployments mode / shadow). `POST /api/push/test {ring: true}` posts a
+"Test ring" notice (safety, alert) that always goes to the phone. Page: Account → Phone notifications → **Test the ring** (`#ph-ring`)
+and the rule in words (`#ph-ringwhen`). The sound = the phone's own ALARM tone (Settings → Apps → Lens → Notifications → "Urgent — needs
+you" → Sound), repeating until the notice is opened, at the alarm volume. Test (scratchpad) `ring_unit.py` (18).

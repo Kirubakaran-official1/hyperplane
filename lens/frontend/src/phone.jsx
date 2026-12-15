@@ -92,7 +92,9 @@ export function PhonePush() {
       setSt("off"); setMsg("Notifications are off for this phone."); }
     catch (e) { setMsg(e.message); } finally { setBusy(false); }
   };
-  const test = async () => { setBusy(true); setMsg(""); try { await api("/api/push/test", { method: "POST" }); setMsg("Sent — it arrives in a few seconds (and it is in your Inbox)."); }
+  const test = async ring => { setBusy(true); setMsg("");
+    try { await api("/api/push/test", { method: "POST", json: { ring: !!ring } });
+      setMsg(ring ? "Ringing in a few seconds — open the notification to stop it." : "Sent — it arrives in a few seconds (and it is in your Inbox)."); }
     catch (e) { setMsg(e.message); } finally { setBusy(false); } };
   const flip = async (k, v) => { setPrefs(p => p.map(x => x.key === k ? { ...x, on: v } : x));
     await api("/api/inbox/prefs", { method: "POST", json: { phone: { [k]: v } } }).catch(() => {}); };
@@ -107,9 +109,12 @@ export function PhonePush() {
     <p className="muted small" id="ph-state" data-state={st} style={{ margin: 0 }}>{say}</p>
     <div className="row" style={{ gap: 8 }}>
       {(st === "off" || st === "app-off" || st === "app-wait") && <button type="button" className="primary sm" id="ph-on" disabled={busy} onClick={on}>Turn on</button>}
-      {st === "on" && <><button type="button" className="ghost sm" id="ph-test" disabled={busy} onClick={test}>Send a test</button>
+      {st === "on" && <><button type="button" className="ghost sm" id="ph-test" disabled={busy} onClick={() => test(false)}>Send a test</button>
+        <button type="button" className="ghost sm" id="ph-ring" disabled={busy} onClick={() => test(true)}>Test the ring</button>
         <button type="button" className="ghost sm" id="ph-off" disabled={busy} onClick={off}>Turn off</button></>}</div>
     {msg && <div className="ok" id="ph-msg">{msg}</div>}
+    <p className="muted small" id="ph-ringwhen" style={{ margin: 0 }}>Rings like a call (until you open it) only when a <b>live</b> trade fails, a broker is not
+      signed in or stops orders, or a leg is out of control. Everything else is a normal notification.</p>
     {prefs && <div className="ph-cats" id="ph-cats"><small className="muted">Ring the phone for:</small>{prefs.map(p =>
       <label key={p.key} className="ph-cat"><input type="checkbox" data-cat={p.key} checked={p.on} onChange={e => flip(p.key, e.target.checked)}/><span>{p.label}</span></label>)}</div>}
   </div>);

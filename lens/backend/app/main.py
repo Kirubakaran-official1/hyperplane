@@ -1139,17 +1139,27 @@ def push_status(body: PushOffIn, u=Depends(current)):
     return {"this": web or app_, "phones": n}
 
 
+class PushTestIn(Model):
+    ring: bool = False
+
+
 @app.post("/api/push/test")
-def push_test(u=Depends(current)):
-    """a test notice → the worker sends it to every phone of this person within a few seconds (and it is in the Inbox)"""
+def push_test(body: PushTestIn | None = None, u=Depends(current)):
+    """a test notice → the worker sends it to every phone of this person within a few seconds (and it is in the Inbox); ring = the urgent
+    ring (what a live trade / broker failure / a leg out of control sounds like)"""
     from . import inbox as _ib
     _rate("push-test", str(u["id"]), 5, 600)
     with udb(u) as c:
         if not c.execute("SELECT (SELECT count(*) FROM lens_push_web WHERE user_id = %s) + (SELECT count(*) FROM lens_push_app WHERE user_id = %s) AS n",
                          (u["id"], u["id"])).fetchone()["n"]:
             raise HTTPException(409, "Turn notifications on for this phone first")
-        _ib.post(c, u["id"], "live", "test", "Test notification — your phone is set up ✓",
-                 {"text": "Lens will tell you here about your trades, your broker sign-in each morning and finished optimizations."})
+        if body and body.ring:
+            _ib.post(c, u["id"], "safety", "test_ring", "Test ring — this is how a failure sounds",
+                     {"text": "A live trade failing, a broker not signed in or a leg out of control rings like this until you open it. Open it to stop."},
+                     sev="alert")
+        else:
+            _ib.post(c, u["id"], "live", "test", "Test notification — your phone is set up ✓",
+                     {"text": "Lens will tell you here about your trades, your broker sign-in each morning and finished optimizations."})
     return {"ok": True}
 
 

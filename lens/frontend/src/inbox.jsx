@@ -24,7 +24,7 @@ const TABS = [["action", "Action"], ["info", "Updates"], ["done", "Done"]];
 const KIND = { entry: "TRADE ENTRY", exit: "TRADE EXIT", day: "DAY SUMMARY", status: "DEPLOYMENT", not_placed: "NOT PLACED", by_hand: "CLOSED BY HAND",
   alert: "ALERT", halted: "ORDERS STOPPED", step: "STEP FAILED", exit_stopped: "EXIT WAITING", login: "SIGN-IN NEEDED", login_stop: "SIGN-IN NEEDED",
   fyers_15d: "SIGN-IN ENDING", optimise: "OPTIMIZATION", tpl: "TEMPLATES", agent: "LENS AGENT", portfolio: "PORTFOLIO ANALYSIS", backtest: "BACKTEST",
-  feeds: "LIVE PRICES", disk: "DISK SPACE", test: "TEST" };
+  feeds: "LIVE PRICES", disk: "DISK SPACE", test: "TEST", test_ring: "TEST RING" };
 const tabOf = x => x.done_at ? "done" : x.sev !== "info" ? "action" : "info";
 const age = iso => {
   const m = Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000);

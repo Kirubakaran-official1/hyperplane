@@ -229,14 +229,27 @@ def fcm_send(sub, payload, ttl=3600):
         return 0
 
 
-URGENT_CATS = ("safety", "broker", "data", "system")
+# what rings like a call (owner 2026-12-15: "only the live trades failure, the broker failure, or any legs out of control — that is it"):
+#   a LIVE trade failing      an entry not placed / refused by the broker, a live deployment that could not take its step
+#   a broker failure          an account not signed in (the 08:00 – 09:30 reminders), the automatic sign-in stopped, orders stopped (halted)
+#   a leg out of control      an exit that could not be sent / is waiting, a stop loss cancelled at the broker, a position Lens and the
+#                             broker disagree on (the order-desk alerts)
+# Never: Paper or Shadow deployments (no real money), trades, data / system notices, research. "test_ring" = the Test the ring button.
+RING_SAFETY = ("not_placed", "alert", "halted", "exit_stopped", "step")
+RING_BROKER = ("login", "login_stop")
 
 
 def urgent(n):
-    """a failure that needs the person (owner 2026-12-15: "a call to my mobile if anything fails" → "the app rings like a call"): a notice
-    of Orders & safety / Broker login / Data login / System that needs a look or needs them now — the Lens app rings in its urgent channel
-    until it is opened; on Web Push it stays on screen and vibrates like a call"""
-    return n.get("sev") in ("warn", "alert") and n.get("cat") in URGENT_CATS
+    """does this notice ring like a call? (the Lens app's urgent channel: the alarm sound until it is opened; Web Push: stays on screen,
+    a long vibration). n carries its deployment's mode (dep_mode / dep_shadow) when it is about a deployment"""
+    if n.get("kind") == "test_ring":
+        return True
+    live = n.get("dep_mode") is None or (n.get("dep_mode") == "live" and not n.get("dep_shadow"))   # (no deployment: an account-level notice)
+    if n.get("cat") == "safety" and n.get("kind") in RING_SAFETY:
+        return live
+    if n.get("cat") == "broker" and n.get("kind") in RING_BROKER:
+        return n.get("sev") in ("warn", "alert")
+    return False
 
 
 def channel_of(cat):
@@ -285,14 +298,17 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
     c.execute("UPDATE lens_inbox n SET pushed_at = now() WHERE pushed_at IS NULL AND (read_at IS NOT NULL OR done_at IS NOT NULL "
               "OR updated_at < now() - interval '30 minutes' OR NOT (EXISTS (SELECT 1 FROM lens_push_web s WHERE s.user_id = n.user_id) "
               "OR EXISTS (SELECT 1 FROM lens_push_app a WHERE a.user_id = n.user_id)))")
-    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.sev, n.title, n.body, p.phone FROM lens_inbox n LEFT JOIN lens_inbox_prefs p ON p.user_id = n.user_id "
+    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.sev, n.title, n.body, p.phone, d.mode AS dep_mode, "
+                     "coalesce((d.settings->>'shadow')::boolean, false) AS dep_shadow FROM lens_inbox n "
+                     "LEFT JOIN lens_inbox_prefs p ON p.user_id = n.user_id "
+                     "LEFT JOIN live_deployments d ON d.id = CASE WHEN n.ref->>'dep' ~ '^[0-9]+$' THEN (n.ref->>'dep')::bigint END "
                      "WHERE n.pushed_at IS NULL ORDER BY n.id LIMIT %s FOR UPDATE OF n SKIP LOCKED", (limit,)).fetchall()
     if not rows:
         return 0, 0
     keys = c.execute("SELECT private_pem, public_b64 FROM lens_push_keys WHERE id = 1").fetchone()
     sent = reached = 0
     for r in rows:
-        if r["kind"] != "test" and (r["phone"] or {}).get(r["cat"]) is False:
+        if r["kind"] not in ("test", "test_ring") and (r["phone"] or {}).get(r["cat"]) is False:
             c.execute("UPDATE lens_inbox SET pushed_at = now() WHERE id = %s", (r["id"],))
             continue
         head, text = phone_text(r)
