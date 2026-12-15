@@ -21,6 +21,7 @@ _Last updated: 2026-12-15_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-15 **Qubit fill**: Donchian Channel filled by itself, names spaced as Qubit shows them ("S 1 And R 1"), the guide updated from the extension's Q648 fill (0 hand steps on Q648 now).
 - 2026-12-15 **Brokers → Validate**: the funds line adds the money added today (Shoonya's pay-in) — "₹1,000.00 available (opening cash ₹500.00 + added today ₹500.00)".
 - 2026-12-15 **Adjustment research, round 3**: it reads your own adjustments (Q193: Adjustment 1 = your exit, left alone; 2 + 3 = your
   reverse trade) and works on them — tunes them, tries each ready-made one INSTEAD of yours, never a second on top; "a reverse trade only after

@@ -18,7 +18,9 @@ const PREC = { "+": 1, "-": 1, "*": 2, "/": 2 };
 const QSIGN = { "+": "+", "-": "-", "*": "*", "/": "/" };          // (Quantman's operator list: the plain signs)
 
 // a name as Quantman keeps it: letters, digits and spaces, each word capitalised
-export const qmName = raw => String(raw || "").replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean)
+// (2026-12-15, the extension's GUIDE UPDATE: Qubit puts a space before digits in a name — "S1 And R1" shows as "S 1 And R 1" — so the plan
+// writes names that way, or the Math options and QF.check do not find them)
+export const qmName = raw => String(raw || "").replace(/[^A-Za-z0-9]+/g, " ").replace(/([A-Za-z])(\d)/g, "$1 $2").trim().split(" ").filter(Boolean)
   .map(w => w[0].toUpperCase() + w.slice(1)).join(" ") || "Item";
 
 // a Math item's expression → one-operation steps. tokens: operands · {op} · {paren}; → [{a, op, b}] with a / b: {o} an operand · {s} a step
@@ -145,10 +147,12 @@ const Q_IND = {       // Lens type → [option text, search word, fields(params)
   sma: ["SMA (Simple Moving Average)", "SMA", p => ({ Period: p.period }), () => [], {}, true],
   wma: ["WMA (Weighted Moving Average)", "WMA", p => ({ Period: p.period }), () => [], {}, true],
   hma: ["HMA (Hull Moving Average)", "HMA", p => ({ Period: p.period }), () => [], {}, true],
+  // 2026-12-15 (the extension filled Q648): Name, Candle Interval, "Length", Field, "Lag" select true / false (default false); outputs Upper / Lower
+  donchian: ["Don Chian Channel", "Don Chian", p => ({ Length: p.period }), p => [p.lag === "yes" ? "true" : "false"], { upper: "Upper", lower: "Lower" }, true],
 };
 // in Qubit's list, but their fields were not seen yet → a MANUAL step with the option text
 const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)", stochastic: "Stochastic Oscillator", stoch_rsi: "Stochastic RSI", psar: "Parabolic SAR",
-  halftrend: "Half Trend", donchian: "Don Chian Channel", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
+  halftrend: "Half Trend", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
 const Q_OP = { above: "isAbove", below: "isBelow", crosses_above: "crossesAbove", crosses_below: "crossesBelow", at_or_above: "equalOrAbove",
   at_or_below: "equalOrBelow", equal: "equalTo" };
 const Q_LEG = { profit_pct: "Profit %", loss_pct: "Loss %", profit_amount: "Profit Amount", loss_amount: "Loss Amount", profit_pts: "Profit Points",

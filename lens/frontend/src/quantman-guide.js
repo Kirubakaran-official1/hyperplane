@@ -7,12 +7,17 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 3,
-  learned: "2026-12-14",
+  version: 4,
+  learned: "2026-12-15",
   // only for steps done by hand (the program does the rest)
   text: `- Dates (the last step): the Backtest Duration box shows start / To / end as separate pieces; JavaScript clicks on its menu failed — use
   your own clicks: box → menu Last week / Last month / Last 3 months / Last year / Custom → Custom → Start Date box (a calendar: month select
   "Jan"…"Dec", year select, then the day) → End Date box the same → Apply. The two boxes show DD-MM-YYYY; the main box then DD-Mon-YYYY.
+  Picking the Start day leaves the Custom panel open; if the page scrolled, find the panel again before End Date (closing it resets the start).
+  Day cells are named like "Choose Tuesday, January 18th, 2022"; the month / year selects take form_input ("Jan", "2022").
+- Closing an indicator dialog without saving asks "Are you sure to close without saving" — Yes / No.
+- Qubit puts a space before digits in names ("S1 And R1" shows as "S 1 And R 1"; CPR outputs "R 1", "S 1"); the plan already writes them so.
+- Qubit numbers the adjustment legs by its own count (e.g. Leg 2, Leg 4, Leg 5, Leg 7): a Close row picks the leg the plan names, by its text.
 - Act on the VISIBLE dialog only; refs change when a dialog opens or closes — find them again. Click options by their exact text.
 - React boxes: a number / text box = focus, type with the keyboard, click a blank spot in the dialog (Tab can jump into a dropdown).
   Native selects = form_input(ref, VALUE). Searchable boxes = click, type a word, click the option with exactly that text.
@@ -22,7 +27,9 @@ export const QM_GUIDE = {
 - Transaction Targets: Stop Loss / Take Profit each with a % ₹ Pts toggle and a value box. Daily Targets: Stop Loss / Take Profit in ₹.
 - Leg row selects (values): Segment future / option · Expiry 1-weekly 2-weekly 1-monthly 2-monthly · Strike mode EquityBasedStrikeIndex- (Spot
   Based), PremiumBased-Nearest / -GreaterThan / -LesserThan (+ the "Strike Index" box = the premium), IndicatorValueBasedStrikeIndex- · Strike
-  -30 … 30 (ITM negative, 0 = ATM) · Item 0 / 1 · SL / TP type Percent-self, Amount-self, Points-self. CE / PE and Buy / Sell are toggles.
+  -30 … 30 (ITM negative, 0 = ATM) · Item 0 / 1 · SL / TP type Percent-self, Amount-self, Points-self (also Percent- / Points-underlyingSpot).
+  Strike mode also offers FutureBasedStrikeIndex-, StrikePrice- and DeltaBased-Nearest / -GreaterThan / -LesserThan; an unlabeled select
+  *10 … *500 (values 10 / 20 / 50 / 100 / 500). CE / PE and Buy / Sell are toggles.
 - Trailing: tick Features → Trailing Stop Loss, then the leg's "Add" button (Trailing Stop Loss column) → X %, Y % (Book Profit for P1 /
   P2; Clear All) → that dialog's Submit. The leg then shows "X : n  Y : m".
 - Fields: one instrument → "Equity" | "Future" | "INDIAVIX"; a pair → "Equity Item 1" / "Future Item 2" …

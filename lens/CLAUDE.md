@@ -3720,3 +3720,14 @@ morning's cash (Limits `payin`) until the next day; Validate showed `cash` only.
 cash ₹500.00 + added today ₹500.00 − margin in use …)" — the same sum the live test already used (`brokercheck.funds`: cash + payin −
 marginused). Orders never depended on it (the broker checks its own margin). The MCX line's "TimeoutError" is Shoonya not answering the
 commodity-segment Limits request in time; unchanged.
+
+## 2026-12-15: the Qubit fill learned from the extension's fill of Q648 (the research's rebuilt reversal)
+The extension filled Q648 (66 indicators, 28 entry rows, 4 adjustments) with three hand steps; its GUIDE UPDATE went into the fill:
+- `Q_IND.donchian` = "Don Chian Channel" (search "Don Chian"): Length, the "Lag" select true / false (Lens lag yes → true), outputs Upper /
+  Lower (Lens's middle has no Qubit output). Out of `Q_SEEN_NAME`.
+- `qmName` puts a space between a letter and a digit, as Qubit shows names ("S1 And R1" → "S 1 And R 1") — the Math options and `QF.check`
+  found the Position-between-S1-and-R1 items missing before.
+- `QM_GUIDE` v4: the close-without-saving confirmation, the date panel (re-find it after a scroll; day cells "Choose Tuesday, January 18th,
+  2022"), Qubit's own adjustment-leg numbering, the extra strike modes / SL types / the *10 … *500 select.
+- Checks: Q648's plan — 0 manual steps (was 1), 0 STOP, every adjustment and action; the research outputs 138 / 138, 0 manual; the wide
+  check 332 / 332, 0 STOP, 38 genes still need a guided step (Stochastic, ROC, Parabolic SAR …: forms not seen yet).
