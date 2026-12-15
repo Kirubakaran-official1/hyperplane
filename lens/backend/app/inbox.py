@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS lens_inbox_prefs (
   phone jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS lens_meta (key text PRIMARY KEY, val text NOT NULL);
+ALTER TABLE lens_inbox ADD COLUMN IF NOT EXISTS remind_at timestamptz;
+CREATE INDEX IF NOT EXISTS lens_inbox_remind ON lens_inbox (remind_at) WHERE remind_at IS NOT NULL;
 """
 CATS = {"live": "Live trades", "paper": "Paper trades", "safety": "Orders & safety", "broker": "Broker login", "data": "Data login",
         "research": "Research", "system": "System"}
@@ -464,6 +466,14 @@ def research_done(c, run):
     return 1
 
 
+def reminders_due(c):
+    """Remind me later (owner 2026-12-15: "a complete, easy reminder in the inbox"): a notice whose time came is unread again, back on top
+    and sent to the phone again (and out of Done)"""
+    return c.execute("UPDATE lens_inbox SET remind_at = NULL, read_at = NULL, done_at = NULL, pushed_at = NULL, updated_at = now(), "
+                     "body = body || jsonb_build_object('reminded_you', to_char(now() AT TIME ZONE 'Asia/Kolkata', 'DD Mon HH24:MI')) "
+                     "WHERE remind_at IS NOT NULL AND remind_at <= now()").rowcount
+
+
 def cleanup(c):
     return c.execute("DELETE FROM lens_inbox WHERE updated_at < now() - make_interval(days => %s)", (KEEP_DAYS,)).rowcount
 
@@ -472,6 +482,7 @@ def tick(c, now=None):
     """lens-worker, every loop: new trades / orders, the morning reminders, the day's summary at each market's close (once a day)"""
     now = now or datetime.now(IST)
     n = scan(c)
+    n += reminders_due(c)
     n += broker_reminders(c, now)
     n += data_reminders(c, now)
     day = now.date()

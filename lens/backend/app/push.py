@@ -298,7 +298,7 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
     c.execute("UPDATE lens_inbox n SET pushed_at = now() WHERE pushed_at IS NULL AND (read_at IS NOT NULL OR done_at IS NOT NULL "
               "OR updated_at < now() - interval '30 minutes' OR NOT (EXISTS (SELECT 1 FROM lens_push_web s WHERE s.user_id = n.user_id) "
               "OR EXISTS (SELECT 1 FROM lens_push_app a WHERE a.user_id = n.user_id)))")
-    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.sev, n.title, n.body, p.phone, d.mode AS dep_mode, "
+    rows = c.execute("SELECT n.id, n.user_id, n.cat, n.kind, n.sev, n.title, n.body, n.ref, p.phone, d.mode AS dep_mode, "
                      "coalesce((d.settings->>'shadow')::boolean, false) AS dep_shadow FROM lens_inbox n "
                      "LEFT JOIN lens_inbox_prefs p ON p.user_id = n.user_id "
                      "LEFT JOIN live_deployments d ON d.id = CASE WHEN n.ref->>'dep' ~ '^[0-9]+$' THEN (n.ref->>'dep')::bigint END "
@@ -312,9 +312,13 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
             c.execute("UPDATE lens_inbox SET pushed_at = now() WHERE id = %s", (r["id"],))
             continue
         head, text = phone_text(r)
-        payload = {"title": head, "body": text, "url": f"/inbox?n={r['id']}", "tag": f"n{r['id']}", "cat": channel_of(r["cat"])}
-        if urgent(r):
-            payload.update(urgent=True, cat="urgent")
+        # a tap opens where it happened (owner 2026-12-15: "if some live gone wrong, take me to the respective live itself")
+        dep = ((r.get("ref") or {}) if isinstance(r.get("ref"), dict) else {}).get("dep")
+        url = (f"/live/{int(dep)}?n={r['id']}" if dep and r["cat"] in ("live", "paper", "safety") else
+               f"/brokers?n={r['id']}" if r["cat"] == "broker" else f"/inbox?n={r['id']}")
+        payload = {"title": head, "body": text, "url": url, "tag": f"n{r['id']}", "cat": channel_of(r["cat"])}
+        if urgent(r) and (r["kind"] == "test_ring" or (r["phone"] or {}).get(f"ring:{r['cat']}") is not False):
+            payload.update(urgent=True, cat="urgent")                 # (the person may switch the ring off per kind: still a notification)
         subs = c.execute("SELECT id, endpoint, p256dh, auth FROM lens_push_web WHERE user_id = %s", (r["user_id"],)).fetchall() if keys else []
         apps = c.execute("SELECT id, token, key FROM lens_push_app WHERE user_id = %s", (r["user_id"],)).fetchall()
         res = [_settle(c, "lens_push_web", x["id"], sender(x, payload, keys)) for x in subs]

@@ -115,7 +115,7 @@ export function PhonePush() {
     {msg && <div className="ok" id="ph-msg">{msg}</div>}
     <p className="muted small" id="ph-ringwhen" style={{ margin: 0 }}>Rings like a call (until you open it) only when a <b>live</b> trade fails, a broker is not
       signed in or stops orders, or a leg is out of control. Everything else is a normal notification.</p>
-    {prefs && <div className="ph-cats" id="ph-cats"><small className="muted">Ring the phone for:</small>{prefs.map(p =>
+    {prefs && <div className="ph-cats" id="ph-cats"><small className="muted">Send to this phone:</small>{prefs.map(p =>
       <label key={p.key} className="ph-cat"><input type="checkbox" data-cat={p.key} checked={p.on} onChange={e => flip(p.key, e.target.checked)}/><span>{p.label}</span></label>)}</div>}
   </div>);
 }

@@ -4026,3 +4026,29 @@ you" → Sound), repeating until the notice is opened, at the alarm volume. Test
 - **Fix (2026-12-15, "no ring in the phone")**: the Inbox tick and the phone sends ran inside lens-worker's main loop, and a data job (the evening
   update, job 95) runs inside that loop for hours — the test rings waited unsent. Now `worker.notices_loop()` runs them in their own
   thread every 3 s (a notice is handled in ~0.5 s whatever the data jobs do; the 08:00 – 09:30 reminders can no longer be held back).
+
+## 2026-12-15: the new Dashboard; Remind me; a tap goes to the deployment; Notification settings
+Owner: "the dashboard is just a junk of data — a proper dashboard with intelligent stats … a complete easy reminder in the Inbox … if a live
+goes wrong, take me to that live … proper notification management".
+- **`GET /api/dash`** (main.py, own rows through `udb`): `_ratio` = profit ÷ |worst fall| of the quant's latest backtest; `_grade`: losing
+  (profit ≤ 0) · fragile (< 30 trades or ratio < 1) · strong (ratio ≥ 3 and risk per trade ≥ 1) · fair (the rest). Returns `grades`, `lead`
+  (the top 6 not losing — strong / fair first, then by ratio — each with a 60-point curve `_thin`), `profitable`, `best_ratio`,
+  `median_win`, `favourites`, `running` {bt, opt}, `need` (unfinished warn / alert notices) + `need_n`, `unread`, `brokers` [{id, name,
+  signed}], `live` (today's P&L live / paper, running, open, trades, rows — only when live is on), `research` (30 days: done, failed,
+  running, settings tested, better found, recent), `activity` (30 days, backtests / optimizations a day), `data` (scripts, last day).
+  `tested` / `better` are read as numeric (`better` may be a count, never an array).
+- **Page** (`dashboard.jsx`, `DASH_CSS` `.db-*`): greeting + Create quant; 5 tiles (Today's P&L or the best ratio · Needs you · Brokers signed
+  in · Profitable quants · Research 30 days), each opens its page; Live now (deployments table) | Needs you (the notices, a click opens
+  them); Best quants, risk-adjusted (curve, profit, worst fall, profit ÷ fall, win %, trades, the grade word) | Quality of your quants
+  (one bar + the four grades in words); Research activity (30-day bars: backtests `--acc`, optimizations `--ret`) | Recent optimizations;
+  favourites; the data line. Phone: one column, an odd last tile spans the row.
+- **Remind me** (Inbox): `lens_inbox.remind_at`; `POST /api/inbox/{id}/remind` {minutes | tomorrow (09:00 IST) | off}; `inbox.reminders_due`
+  (in `tick`) brings it back unread / not done / not pushed with `body.reminded_you`, so the phone gets it again. Inbox reading pane:
+  15 min · 1 hour · 3 hours · Tomorrow 9:00, Cancel (`RemindMe`, `.ib-remind`).
+- **A tap goes to the place**: `push.from_inbox` url = `/live/{dep}?n=<id>` for live / paper / safety notices with a deployment,
+  `/brokers?n=` for broker notices, else `/inbox?n=`; `app.jsx` marks `?n=` read on any page.
+- **Notification settings** (Inbox gear `#ib-settings` → `#ns-modal`): this phone (PhonePush), which failures ring (`ring:safety` /
+  `ring:broker` in `lens_inbox_prefs.phone`; `push` rings only when not switched off; Test ring always), and each deployment's
+  Notifications switch. `/api/inbox/prefs` returns / takes the `ring` rows.
+- Tests (scratchpad): `dash_ui.py` 19, `inbox_ui2.py` 26, `push_unit.py` 18, `ring_unit.py` 18, `tenant_test.py` 14, `user_smoke.py` 29,
+  `signin_ui.py` 13.

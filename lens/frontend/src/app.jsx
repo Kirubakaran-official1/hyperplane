@@ -219,6 +219,10 @@ export function App({ me, onOut, reload }) {
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
   const upd = useNewBuild();
   useEffect(() => { appPushSync(); }, []);                         // the Lens Android app: its notifications for this person, once signed in
+  useEffect(() => {                                                // a notice opened on its own page (a live failure → that deployment): read
+    const n = +new URLSearchParams(window.location.search).get("n");
+    if (n && r.page !== "inbox") api("/api/inbox/read", { method: "POST", json: { ids: [n] } }).then(() => window.dispatchEvent(new Event("lens-inbox"))).catch(() => {});
+  }, [r]);
   useEffect(() => {
     const f = () => { if (upd) { window.location.reload(); return; } setR(route()); setNav(false); setNavMkt(null); };
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);

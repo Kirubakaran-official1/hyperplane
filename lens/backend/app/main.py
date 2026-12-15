@@ -1035,7 +1035,7 @@ def deployment_notify(did: int, body: NotifyIn, u=Depends(current)):
 
 
 # ── the Inbox (owner 2026-12-15; lens/backend/app/inbox.py): own notices only (udb + row-level security) ──
-INBOX_COLS = "id, cat, kind, sev, title, body, ref, created_at, updated_at, read_at, done_at"
+INBOX_COLS = "id, cat, kind, sev, title, body, ref, created_at, updated_at, read_at, done_at, remind_at"
 
 
 @app.get("/api/inbox")
@@ -1174,13 +1174,15 @@ def inbox_prefs(u=Depends(current)):
         r = c.execute("SELECT phone FROM lens_inbox_prefs WHERE user_id = %s", (u["id"],)).fetchone()
     cats = {k: v for k, v in _ib.CATS.items() if k not in _ib.ADMIN_CATS or u["role"] == "admin"}
     have = (r or {}).get("phone") or {}
-    return {"phone": [{"key": k, "label": v, "on": have.get(k, True)} for k, v in cats.items()]}
+    rings = [("safety", "A live trade fails or a leg is out of control"), ("broker", "A broker is not signed in or stops orders")]
+    return {"phone": [{"key": k, "label": v, "on": have.get(k, True)} for k, v in cats.items()],
+            "ring": [{"key": f"ring:{k}", "label": l, "on": have.get(f"ring:{k}", True)} for k, l in rings]}
 
 
 @app.post("/api/inbox/prefs")
 def inbox_prefs_set(body: PrefsIn, u=Depends(current)):
     from . import inbox as _ib
-    phone = {k: bool(v) for k, v in body.phone.items() if k in _ib.CATS}
+    phone = {k: bool(v) for k, v in body.phone.items() if k in _ib.CATS or k in ("ring:safety", "ring:broker")}
     with udb(u) as c:
         c.execute("INSERT INTO lens_inbox_prefs (user_id, phone) VALUES (%s, %s::jsonb) ON CONFLICT (user_id) DO UPDATE SET "
                   "phone = lens_inbox_prefs.phone || EXCLUDED.phone, updated_at = now()", (u["id"], json.dumps(phone)))
@@ -1203,6 +1205,32 @@ def inbox_done(nid: int, body: InboxDoneIn, u=Depends(current)):
     with udb(u) as c:
         r = c.execute(f"UPDATE lens_inbox SET done_at = now(), read_at = coalesce(read_at, now()), body = body || %s::jsonb WHERE id = %s AND user_id = %s "
                       f"RETURNING {INBOX_COLS}", (json.dumps({"note": body.note} if body.note else {}), nid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
+
+
+class RemindIn(Model):
+    minutes: int | None = Field(None, ge=5, le=7 * 24 * 60)
+    tomorrow: bool = False
+    off: bool = False
+
+
+@app.post("/api/inbox/{nid}/remind")
+def inbox_remind(nid: int, body: RemindIn, u=Depends(current)):
+    """Remind me later: the notice comes back unread (and to the phone) at that time — in N minutes, or tomorrow 09:00 IST; off = cancel"""
+    if body.off:
+        at = None
+    elif body.tomorrow:
+        t = datetime.now(fy.IST) + timedelta(days=1)
+        at = t.replace(hour=9, minute=0, second=0, microsecond=0)
+    elif body.minutes:
+        at = datetime.now(fy.IST) + timedelta(minutes=body.minutes)
+    else:
+        raise HTTPException(422, "Choose when")
+    with udb(u) as c:
+        r = c.execute(f"UPDATE lens_inbox SET remind_at = %s, read_at = coalesce(read_at, now()) WHERE id = %s AND user_id = %s RETURNING {INBOX_COLS}",
+                      (at, nid, u["id"])).fetchone()
     if not r:
         raise HTTPException(404, "Not found")
     return r
@@ -2269,20 +2297,103 @@ def _folder_ok(c, fid, uid):
         raise HTTPException(422, "No such folder")
 
 
+def _ratio(m):
+    """profit ÷ worst fall — the risk-adjusted number the dashboard ranks by (a quant that made ₹1 L by risking ₹10 K beats one that
+    made ₹2 L by risking ₹1 L)"""
+    p, dd = float(m.get("profit") or 0), abs(float(m.get("max_drawdown") or 0))
+    return round(p / max(dd, 1.0), 2)
+
+
+def _grade(m):
+    """strong · fair · fragile · losing — from the quant's own last run (owner 2026-12-15: "better intelligent stats", not raw counts)"""
+    p, t, r = float(m.get("profit") or 0), int(m.get("trades") or 0), _ratio(m)
+    if p <= 0:
+        return "losing"
+    if t < 30 or r < 1:
+        return "fragile"                                   # too few trades to trust, or it risked more than it made
+    return "strong" if r >= 3 and float(m.get("risk_per_trade") or 0) >= 1 else "fair"
+
+
+def _thin(eq, n=60):
+    if not eq:
+        return []
+    step = max(1, len(eq) // n)
+    pts = [[k, float(v[1])] for k, v in enumerate(eq) if k % step == 0]
+    if pts[-1][0] != len(eq) - 1:
+        pts.append([len(eq) - 1, float(eq[-1][1])])
+    return pts
+
+
 @app.get("/api/dash")
 def dash(u=Depends(current)):
+    """the command centre (owner 2026-12-15: "the dashboard is just junk data — a proper dashboard with intelligent stats"): today's live
+    P&L and what needs you, the quality of every quant (risk-adjusted), the best quants with their curves, research, the data in one line"""
+    from . import inbox as _ib
     with udb(u) as c:
-        k = c.execute("SELECT (SELECT count(*) FROM lens_quants WHERE user_id = %(u)s) AS quants, (SELECT count(*) FROM lens_folders WHERE user_id = %(u)s) AS folders, "
-                      "count(*) AS runs, count(*) FILTER (WHERE created_at >= date_trunc('month', now())) AS runs_month, "
-                      "count(*) FILTER (WHERE status IN ('queued', 'running')) AS running, count(*) FILTER (WHERE status = 'done') AS done "
-                      "FROM bt_runs WHERE kind = 'backtest' AND user_id = %(u)s", {"u": u["id"]}).fetchone()
-        fav = c.execute(f"SELECT {QUANT_COLS} {QUANT_FROM} WHERE q.user_id = %s AND q.favourite ORDER BY q.updated_at DESC LIMIT 12", (u["id"],)).fetchall()
-        recent = c.execute("SELECT r.id, r.status, r.progress, r.created_at, r.ended_at, r.ms, r.result -> 'metrics' AS metrics, r.quant_id, q.name "
-                           "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.kind = 'backtest' AND r.user_id = %s "
-                           "ORDER BY r.id DESC LIMIT 8", (u["id"],)).fetchall()
-        best = c.execute(f"SELECT {QUANT_COLS} {QUANT_FROM} WHERE q.user_id = %s AND r.status = 'done' "
-                         "ORDER BY (r.result -> 'metrics' ->> 'profit')::float DESC LIMIT 1", (u["id"],)).fetchone()
-    return {"counts": k, "favourites": fav, "recent": recent, "best": best, "data": _blocks_view()}
+        q = c.execute("SELECT q.id, q.name, q.favourite, q.strategy->>'index' AS idx, r.result->'metrics' AS m, r.ended_at "
+                      "FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id AND r.status = 'done' WHERE q.user_id = %s", (u["id"],)).fetchall()
+        total = c.execute("SELECT count(*) AS n FROM lens_quants WHERE user_id = %s", (u["id"],)).fetchone()["n"]
+        running = c.execute("SELECT count(*) FILTER (WHERE kind = 'backtest') AS bt, count(*) FILTER (WHERE kind = 'optimise') AS opt FROM bt_runs "
+                            "WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()
+        opts = c.execute("SELECT r.id, r.status, r.message, r.created_at, r.ended_at, r.quant_id, q.name, "
+                         "coalesce((r.result->'summary'->>'tested_all')::numeric, (r.result->'summary'->>'tested')::numeric, 0)::bigint AS tested, "
+                         "coalesce((r.result->'summary'->>'better')::numeric, 0)::bigint AS better "
+                         "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.user_id = %s AND r.kind = 'optimise' "
+                         "AND r.created_at > now() - interval '30 days' ORDER BY r.id DESC", (u["id"],)).fetchall()
+        act = c.execute("SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM-DD') AS d, "
+                        "count(*) FILTER (WHERE kind = 'backtest') AS bt, count(*) FILTER (WHERE kind = 'optimise') AS opt FROM bt_runs "
+                        "WHERE user_id = %s AND created_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1", (u["id"],)).fetchall()
+        need = c.execute("SELECT id, cat, kind, sev, title, ref, updated_at FROM lens_inbox WHERE user_id = %s AND done_at IS NULL "
+                         "AND sev IN ('warn', 'alert') ORDER BY (sev = 'alert') DESC, updated_at DESC LIMIT 6", (u["id"],)).fetchall()
+        need_n = c.execute("SELECT count(*) AS n FROM lens_inbox WHERE user_id = %s AND done_at IS NULL AND sev IN ('warn', 'alert')",
+                           (u["id"],)).fetchone()["n"]
+        unread = c.execute("SELECT count(*) AS n FROM lens_inbox WHERE user_id = %s AND read_at IS NULL", (u["id"],)).fetchone()["n"]
+        accs = c.execute("SELECT id, broker, client_id, label, status, sealed ? 'session' AS has_session, public FROM live_accounts WHERE user_id = %s",
+                         (u["id"],)).fetchall()
+        eq = {}
+        rows = []
+    for r in q:
+        m = r["m"] or {}
+        rows.append({"id": r["id"], "name": r["name"], "idx": r["idx"], "fav": r["favourite"], "profit": m.get("profit"), "dd": m.get("max_drawdown"),
+                     "win": m.get("win_pct"), "kelly": m.get("risk_per_trade"), "sharpe": m.get("sharpe"), "trades": m.get("trades"),
+                     "ratio": _ratio(m), "grade": _grade(m)})
+    lead = sorted([x for x in rows if x["grade"] != "losing"], key=lambda x: (x["grade"] == "fragile", -x["ratio"]))[:6]   # strong / fair first
+    if lead:
+        with udb(u) as c:
+            for r in c.execute("SELECT q.id, r.result->'equity' AS e FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id WHERE q.id = ANY(%s)",
+                               ([x["id"] for x in lead],)).fetchall():
+                eq[r["id"]] = _thin(r["e"] or [])
+    for x in lead:
+        x["curve"] = eq.get(x["id"], [])
+    grades = {g: sum(1 for x in rows if x["grade"] == g) for g in ("strong", "fair", "fragile", "losing")}
+    from .live import accounts as _acm
+    brokers = [{"id": a["id"], "name": f"{(a['broker'] or '').title()} {a['client_id'] or ''}".strip(), "signed": _acm.signed_today(dict(a, sealed={"session": 1} if a["has_session"] else {}))}
+               for a in accs]
+    live = None
+    if u.get("live_on"):
+        try:
+            deps = deployments(u)["deployments"]
+        except HTTPException:
+            deps = []
+        on = [d for d in deps if d["status"] in ("running", "paused", "stopping")]
+        live = {"pnl": round(sum((d.get("pnl") or 0) for d in on), 2),
+                "pnl_live": round(sum((d.get("pnl") or 0) for d in on if d["mode"] == "live" and not d.get("shadow")), 2),
+                "pnl_paper": round(sum((d.get("pnl") or 0) for d in on if d["mode"] != "live" or d.get("shadow")), 2),
+                "running": len(on), "open": sum((d.get("open") or 0) for d in on), "trades": sum((d.get("count") or 0) for d in on),
+                "rows": [{k: d.get(k) for k in ("id", "name", "mode", "shadow", "status", "phase", "phase_text", "pnl", "open", "count", "idx", "broker", "error", "today")}
+                         for d in sorted(on, key=lambda d: (d["mode"] != "live", -(abs(d.get("pnl") or 0))))][:8]}
+    blocks = _blocks_view()
+    main = [v.get("last") for k, v in blocks.items() if k in ("NIFTY", "BANKNIFTY", "SENSEX") and v.get("last")]
+    return {"name": u["name"], "total": total, "run": len(rows), "grades": grades, "lead": lead,
+            "profitable": sum(1 for x in rows if (x["profit"] or 0) > 0),
+            "best_ratio": max((x["ratio"] for x in rows), default=None), "median_win": sorted(x["win"] or 0 for x in rows)[len(rows) // 2] if rows else None,
+            "favourites": [x for x in sorted(rows, key=lambda x: -x["ratio"]) if x["fav"]][:6],
+            "running": running, "need": need, "need_n": need_n, "unread": unread, "brokers": brokers, "live": live,
+            "research": {"done": sum(1 for o in opts if o["status"] == "done"), "failed": sum(1 for o in opts if o["status"] == "failed"),
+                         "running": running["opt"], "tested": sum(int(o["tested"] or 0) for o in opts),
+                         "better": sum(1 for o in opts if (o["better"] or 0) > 0), "recent": opts[:6]},
+            "activity": act, "data": {"scripts": len(blocks), "last": max(main) if main else None,
+                                      "indices": {k: blocks[k].get("last") for k in ("NIFTY", "BANKNIFTY", "SENSEX") if k in blocks}}}
 
 
 class FolderIn(Model):

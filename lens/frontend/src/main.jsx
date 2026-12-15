@@ -10,9 +10,10 @@ import { APP_CSS } from "./app.css.js";
 import { SLICER_CSS } from "./slicer.jsx";
 import { INBOX_CSS } from "./inbox.jsx";
 import { PHONE_CSS } from "./phone.jsx";
+import { DASH_CSS } from "./dashboard.jsx";
 
 const style = document.createElement("style");
-style.textContent = COPIED_CSS + LENS_CSS + APP_CSS + SLICER_CSS + INBOX_CSS + PHONE_CSS;
+style.textContent = COPIED_CSS + LENS_CSS + APP_CSS + SLICER_CSS + INBOX_CSS + PHONE_CSS + DASH_CSS;
 document.head.appendChild(style);
 try { document.documentElement.dataset.theme = localStorage.getItem("lens-theme") === "dark" ? "dark" : "light"; } catch { document.documentElement.dataset.theme = "light"; }
 

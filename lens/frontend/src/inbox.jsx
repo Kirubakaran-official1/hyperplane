@@ -9,6 +9,7 @@
 // in, a refused order, prices down); Updates = everything else; Done = settled or marked done. Own notices only (/api/inbox, row-level security).
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./ui.jsx";
+import { PhonePush } from "./phone.jsx";
 
 const META = {
   live: { code: "LT", name: "Live trades", c: "var(--acc)" },
@@ -101,6 +102,46 @@ function Activity({ x }) {
     <li key={i} className={k}><i><Ic n={k === "g" ? "check" : k === "a" ? "bell" : "list"} s={12}/></i><div><b>{t}</b><small>{dt(at)}{s ? ` · ${s}` : ""}</small></div></li>))}</ol>;
 }
 
+// Remind me later (owner 2026-12-15: "a complete, easy reminder in the inbox"): the notice comes back unread and to the phone then
+function RemindMe({ x, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const set = async json => { setBusy(true); try { onChange(await api(`/api/inbox/${x.id}/remind`, { method: "POST", json })); } catch { /* stays */ } finally { setBusy(false); } };
+  if (x.remind_at) return <div className="ib-remind on" id="ib-remind">⏰ Reminder at <b>{dt(x.remind_at)}</b>
+    <button type="button" className="ghost sm" disabled={busy} onClick={() => set({ off: true })} id="ib-remind-off">Cancel</button></div>;
+  return <div className="ib-remind" id="ib-remind"><span>Remind me</span>{[["15 min", { minutes: 15 }], ["1 hour", { minutes: 60 }], ["3 hours", { minutes: 180 }], ["Tomorrow 9:00", { tomorrow: true }]].map(([l, j]) =>
+    <button key={l} type="button" className="ghost sm" disabled={busy} data-remind={l} onClick={() => set(j)}>{l}</button>)}</div>;
+}
+
+// Notification settings (owner 2026-12-15: "the proper notification management"): this phone, what rings like a call, what reaches the
+// phone, and each deployment's notifications — in one centred window
+export function NotifSettings({ onClose, go }) {
+  const [p, setP] = useState(null), [deps, setDeps] = useState(null);
+  useEffect(() => {
+    api("/api/inbox/prefs").then(setP).catch(() => setP({ phone: [], ring: [] }));
+    api("/api/live/deployments").then(r => setDeps(r.deployments)).catch(() => setDeps([]));
+    const k = e => e.key === "Escape" && onClose(); document.addEventListener("keydown", k); return () => document.removeEventListener("keydown", k);
+  }, []);
+  const flip = async (key, v) => { setP(o => ({ ...o, ring: o.ring.map(x => x.key === key ? { ...x, on: v } : x) }));
+    await api("/api/inbox/prefs", { method: "POST", json: { phone: { [key]: v } } }).catch(() => {}); };
+  return <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div className="modal ns-modal" role="dialog" aria-label="Notification settings" id="ns-modal">
+      <div className="modal-h"><h3>Notification settings</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+      <div className="modal-b">
+        <section className="ns-sec"><PhonePush/></section>
+        <section className="ns-sec" id="ns-ring"><h4>Ring like a call</h4>
+          <p className="muted small">Rings with the alarm sound until you open it — only for live deployments with real orders.</p>
+          {(p ? p.ring : []).map(r => <label key={r.key} className="ns-sw"><input type="checkbox" data-ring={r.key} checked={r.on} onChange={e => flip(r.key, e.target.checked)}/>
+            <span>{r.label}</span></label>)}</section>
+        <section className="ns-sec" id="ns-deps"><h4>Each deployment</h4>
+          <p className="muted small">On: its trades come to your Inbox and phone. Off: only its failures. Live and Shadow start on, Paper off.</p>
+          {deps === null ? <span className="muted small">Loading…</span> : !deps.length ? <span className="muted small">Nothing deployed yet.</span>
+            : <div className="ns-deps">{deps.map(d => <div key={d.id} className="ns-dep" data-dep={d.id}>
+              <span><b>{d.name}</b><small className="muted"> · {d.mode === "live" && !d.shadow ? "Live" : d.shadow ? "Shadow" : "Paper"} · {d.status}</small></span>
+              <NotifyToggle d={d} label/></div>)}</div>}</section>
+      </div>
+    </div></div>;
+}
+
 function Detail({ x, go, onChange, onBack }) {
   const [tab, setTab] = useState("overview"), [note, setNote] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   useEffect(() => { setTab("overview"); setNote(""); setErr(""); }, [x.id]);
@@ -135,6 +176,8 @@ function Detail({ x, go, onChange, onBack }) {
               : <><input value={note} onChange={e => setNote(e.target.value.slice(0, 200))} placeholder="Add a note (optional)" aria-label="Note" maxLength={200} id="ib-note"/>
                 <button type="button" className="ghost sm" onClick={() => set("done")} disabled={busy} id="ib-done"><Ic n="check"/> Mark done</button></>}
           </div>
+          <RemindMe x={x} onChange={onChange}/>
+          {b.reminded_you && <p className="ib-note">⏰ You asked to be reminded — {b.reminded_you}.</p>}
           {err && <div className="err-box" role="alert">{err}</div>}
           {(x.cat === "live" || x.cat === "paper") && <p className="ib-note">Worked out from the deployment's own log{x.cat === "live" ? " and the broker's fills" : ""}. Past results do not promise future returns.</p>}
         </>}
@@ -150,7 +193,7 @@ function Detail({ x, go, onChange, onBack }) {
 export function InboxPage({ open: openId, go }) {
   const [items, setItems] = useState(null), [err, setErr] = useState("");
   const [tab, setTab] = useState("action"), [q, setQ] = useState(""), [group, setGroup] = useState("cat"), [only, setOnly] = useState(null);
-  const [shut, setShut] = useState(() => new Set()), [sel, setSel] = useState(null), [cats, setCats] = useState([]);
+  const [shut, setShut] = useState(() => new Set()), [sel, setSel] = useState(null), [cats, setCats] = useState([]), [ns, setNs] = useState(false);
   const load = useCallback(() => api("/api/inbox?limit=500").then(r => { setItems(r.items); setCats(r.cats); setErr(""); }).catch(e => setErr(e.message)), []);
   useEffect(() => { load(); const t = setInterval(() => document.visibilityState === "visible" && load(), 30000); return () => clearInterval(t); }, [load]);
   const pick = x => {
@@ -189,7 +232,9 @@ export function InboxPage({ open: openId, go }) {
         <div className="ib-tabs" role="tablist">{TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} id={`ib-t-${k}`}>{l}{counts[k] > 0 && <em>({counts[k]})</em>}</button>)}</div>
         <div className="ib-tools">
           <div className="ib-srch"><label><Ic n="search" s={15}/><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search title, quant, #id" aria-label="Search inbox" id="ib-q"/></label>
-            <button type="button" className="ghost sm" id="ib-allread" disabled={!unread} onClick={allRead} title="Mark every notice read">Read all</button></div>
+            <button type="button" className="ghost sm" id="ib-allread" disabled={!unread} onClick={allRead} title="Mark every notice read">Read all</button>
+            <button type="button" className="ghost sm ib-gear" id="ib-settings" onClick={() => setNs(true)} title="Notification settings" aria-label="Notification settings">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>
           <div className="ib-sel">
             <select value={only || ""} onChange={e => setOnly(e.target.value || null)} aria-label="Category" id="ib-app">
               <option value="">All categories</option>
@@ -220,7 +265,7 @@ export function InboxPage({ open: openId, go }) {
       {cur ? <Detail x={cur} go={go} onChange={changed} onBack={() => setSel(null)}/>
         : <><div className="ib-m"><div className="ib-empty"><div><b>Select an item</b>Pick anything on the left to see the details and its history.</div></div></div>
           <aside className="ib-r"><div className="ib-rh">Status flow</div><div className="ib-empty">The steps of the item you pick show here.</div></aside></>}
-    </div></div>);
+    </div>{ns && <NotifSettings onClose={() => setNs(false)} go={go}/>}</div>);
 }
 
 // the bell in the top bar: unread notices (red when one needs you now); it follows every reading
@@ -316,6 +361,10 @@ export const INBOX_CSS = `
 .ib-bell em.alert{background:var(--short)}
 .dp-bell{display:inline-grid;place-items:center;width:30px;height:28px;border-radius:7px;border:1px solid var(--b1);background:var(--s1);color:var(--t3);cursor:pointer;padding:0}
 .dp-bell.on{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 40%,var(--b1))}
+.ib-remind{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--t2)}.ib-remind>span{margin-right:4px}.ib-remind.on{color:var(--t1)}
+.ns-modal{max-width:620px}.ns-sec{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-bottom:1px solid var(--b1)}.ns-sec:last-child{border-bottom:0}.ns-sec h4{margin:0;font-size:14px}.ns-sec p{margin:0}
+.ns-sw{display:flex;gap:8px;align-items:center;font-size:13px}.ns-deps{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto}.ns-dep{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--b1)}.ns-dep:last-child{border-bottom:0}.ns-dep span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-gear{flex:none;display:inline-grid;place-items:center;width:34px;padding:0}
 `;
 
 // the deployment's Inbox switch (the Live list's rows and the run page): a bell on / off — Live and Shadow on by default, Paper off
