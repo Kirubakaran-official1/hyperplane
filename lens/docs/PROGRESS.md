@@ -13,6 +13,21 @@ _Last updated: 2026-12-14_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## NEXT (owner 2026-12-14, not started — tokens ran out)
+- **Adjustment research (owner 2026-12-15)** — plan, nothing built. Every search (manual Optimizer, genetic optimization / mutation,
+  templates, LENS Deep Research agent) gets one switch **"Work on: Entry & exit only (default) | Adjustments"**. Adjustments → pick the focus
+  (one or several): (1) **Reverse trade** — after the entry, if the trade turns (e.g. within N minutes / price back through entry / SL
+  near), open a small opposite leg with a tight SL / target (the owner's two BN PE quants already have such a leg); (2) **Quick exit** — close
+  legs N minutes after entry when not working; (3) **Scaling** — add lots to a winning long leg after N minutes / X % in profit; a writer adds
+  a trend-side buy (PE sell + CE buy); (4) **Straddle / strangle repair** — when one side hits its SL, roll / re-centre / add the hedge.
+  More, as used by hedge funds: delta-neutral re-hedge of a short straddle, rolling the threatened strike (up-and-out), converting to an
+  iron fly / condor wing when a side is tested, time-based profit lock (book half at X %, trail the rest), volatility-gated adjustments
+  (only when ATR / IV expands), pyramiding with a pause after each add. Each focus = a small set of TEMPLATE adjustment legs + their
+  numbers (minutes, %, SL, target, lots) searched within the owner's **budget**; the main entry / exit stay frozen. Report: the original
+  quant vs + the adjustment (profit, drawdown removed, trades, money made by the adjustment legs alone — the leg chooser exists). A
+  "Find a reverse trade" button on the result page like "Find a non-correlated quant". Engine: adjustments already run in the Rust kernel
+  (`manage`, opening-leg callbacks); the new template legs / knobs go through the sweep (`knob_path` for adjustment numbers exists).
+- **Fewer trades / Kelly goals with a target (owner 2026-12-15)**: in the Optimizer, genetic optimization and mutation, when "Fewer trades"
+  or "Good Kelly" is picked, an OPTIONAL box: "trades around N" / "Kelly at least K"; empty = today's behaviour.
 - **Q550 (laptop) with the corrected Aroon**: the owner likes Q550's result, found with the old (wrong) Aroon. Wanted: a new quant on the
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
