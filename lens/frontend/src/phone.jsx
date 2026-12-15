@@ -15,6 +15,29 @@ const b64 = s => { const p = "=".repeat((4 - (s.length % 4)) % 4); const raw = a
 let installEvt = null;
 if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; window.dispatchEvent(new Event("lens-installable")); });
 
+// the Lens Android app (lens/deploy/android): at every open it hands the page "#lna=<FCM address>.<the phone's key>.<allowed 1/0>.<version>"
+// — a fragment, never sent to the server's logs. Read once at load and cleared at once; the key is kept for this visit only.
+export const APP_LATEST = 1;                                      // raise with each new versionCode, so older apps are asked to update
+const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* blocked */ } } };
+const ss = { get: k => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* blocked */ } } };
+if (typeof window !== "undefined") {
+  const m = /^#lna=([^&]*)/.exec(window.location.hash || "");
+  if (m) {
+    const [token, key, allowed, v] = m[1].split(".");
+    ls.set("lens-app", JSON.stringify({ token: token || "", allowed: allowed === "1", v: +v || 0 }));
+    if (key) ss.set("lens-app-key", key);
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+}
+export const appInfo = () => { try { return JSON.parse(ls.get("lens-app") || "null"); } catch { return null; } };
+const appDevice = () => "Lens Android app";
+// after the sign-in: this phone's app registered for the signed-in person (once per address; not again after Turn off on this phone)
+export async function appPushSync() {
+  const a = appInfo(), key = ss.get("lens-app-key");
+  if (!a || !a.token || !a.allowed || !key || ls.get("lens-app-off") === "1" || ls.get("lens-app-reg") === a.token) return;
+  try { await api("/api/push/app", { method: "POST", json: { token: a.token, key, device: appDevice() } }); ls.set("lens-app-reg", a.token); } catch { /* next open */ }
+}
+
 async function reg() {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
   try { return await navigator.serviceWorker.ready; } catch { return null; }
@@ -23,6 +46,12 @@ async function reg() {
 export function PhonePush() {
   const [st, setSt] = useState("…"), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [prefs, setPrefs] = useState(null);
   const check = async () => {
+    const a = appInfo();
+    if (a) {                                                      // inside the Lens Android app: its own notifications
+      if (!a.allowed) return setSt("app-blocked");
+      try { const s = await api("/api/push/status", { method: "POST", json: { token: a.token } }); return setSt(s.this ? "on" : ls.get("lens-app-off") === "1" ? "app-off" : "app-wait"); }
+      catch { return setSt("app-off"); }
+    }
     if (IOS() && !INSTALLED()) return setSt("ios");
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) return setSt("no");
     if (Notification.permission === "denied") return setSt("blocked");
@@ -31,7 +60,16 @@ export function PhonePush() {
     try { const s = await api("/api/push/status", { method: "POST", json: { endpoint: sub.endpoint } }); setSt(s.this ? "on" : "off"); } catch { setSt("off"); }
   };
   useEffect(() => { check(); api("/api/inbox/prefs").then(p => setPrefs(p.phone)).catch(() => {}); }, []);
+  const appOn = async () => {
+    setBusy(true); setMsg("");
+    try { const a = appInfo(), key = ss.get("lens-app-key");
+      if (!key) throw new Error("Close Lens and open it again from your apps, then press Turn on");
+      ls.set("lens-app-off", null); await api("/api/push/app", { method: "POST", json: { token: a.token, key, device: appDevice() } });
+      ls.set("lens-app-reg", a.token); setSt("on"); setMsg("Notifications are on for this phone."); }
+    catch (e) { setMsg(e.message); } finally { setBusy(false); }
+  };
   const on = async () => {
+    if (appInfo()) return appOn();
     setBusy(true); setMsg("");
     try {
       if ((await Notification.requestPermission()) !== "granted") { setSt(Notification.permission === "denied" ? "blocked" : "off"); return; }
@@ -46,6 +84,9 @@ export function PhonePush() {
   };
   const off = async () => {
     setBusy(true); setMsg("");
+    const a = appInfo();
+    if (a) { try { await api("/api/push/off", { method: "POST", json: { token: a.token } }); ls.set("lens-app-off", "1"); ls.set("lens-app-reg", null); setSt("app-off"); setMsg("Notifications are off for this phone."); }
+      catch (e) { setMsg(e.message); } finally { setBusy(false); } return; }
     try { const r = await reg(); const sub = r && await r.pushManager.getSubscription();
       if (sub) { await api("/api/push/off", { method: "POST", json: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }
       setSt("off"); setMsg("Notifications are off for this phone."); }
@@ -58,12 +99,14 @@ export function PhonePush() {
   const say = { "…": "Checking…", no: "This browser cannot show notifications. On a phone use Chrome (Android) or add Lens to the Home Screen (iPhone).",
     ios: "On iPhone, Lens must be on your Home Screen first: in Safari tap Share → Add to Home Screen, then open Lens from the Home Screen and turn this on there.",
     blocked: "Notifications are blocked for Lens. Allow them in the phone's settings (Android: tap the lock next to the address → Notifications; iPhone: Settings → Notifications → Lens), then come back.",
-    off: "Get your trades, broker sign-in reminders and finished optimizations on this phone, even when Lens is closed.", on: "On for this phone." }[st];
+    off: "Get your trades, broker sign-in reminders and finished optimizations on this phone, even when Lens is closed.", on: "On for this phone.",
+    "app-wait": "Turning on…", "app-off": "Off for this phone. Urgent notices (a refused order, a broker not signed in) ring like a call when on.",
+    "app-blocked": "Android has notifications switched off for Lens: phone Settings → Apps → Lens → Notifications → On, then open Lens again." }[st];
   return (<div className="ph-push" id="ph-push">
     <h4 style={{ margin: "6px 0 0", fontSize: 14 }}>Phone notifications</h4>
     <p className="muted small" id="ph-state" data-state={st} style={{ margin: 0 }}>{say}</p>
     <div className="row" style={{ gap: 8 }}>
-      {st === "off" && <button type="button" className="primary sm" id="ph-on" disabled={busy} onClick={on}>Turn on</button>}
+      {(st === "off" || st === "app-off" || st === "app-wait") && <button type="button" className="primary sm" id="ph-on" disabled={busy} onClick={on}>Turn on</button>}
       {st === "on" && <><button type="button" className="ghost sm" id="ph-test" disabled={busy} onClick={test}>Send a test</button>
         <button type="button" className="ghost sm" id="ph-off" disabled={busy} onClick={off}>Turn off</button></>}</div>
     {msg && <div className="ok" id="ph-msg">{msg}</div>}
@@ -88,9 +131,11 @@ export function MobileAppPop({ onClose }) {
             <div><b>Your quants, live trades and alerts — in your pocket.</b><span className="muted small">Install it in a few seconds. It opens full screen like any app and
               rings for your trades and the morning broker sign-in.</span></div></div>
           {!ios && <div className="mob-step" id="mob-android"><h4>Android</h4>
-            {can ? <button type="button" className="primary" id="mob-install" onClick={install}>Install Lens</button>
-              : <ol><li>Open <b>{location.host}</b> in <b>Chrome</b>.</li><li>Tap <b>⋮</b> (top right) → <b>Install app</b> (or <b>Add to Home screen</b>).</li>
-                <li>Open Lens from your apps, sign in, then Account → <b>Phone notifications</b> → Turn on.</li></ol>}</div>}
+            <a className="primary mob-dl" id="mob-download" href="/download/lens.apk" download="Lens.apk">Download for Android</a>
+            <ol><li>Open the downloaded <b>Lens.apk</b> (Downloads, or the notification).</li>
+              <li>If Android asks, allow installing apps from this browser → <b>Install</b>.</li>
+              <li>Open <b>Lens</b> from your apps, allow notifications, sign in. Urgent notices ring like a call.</li></ol>
+            <small className="muted">Not from the Play Store: Android may warn once — it is QuantFriday's own app for lens.quantfriday.in.</small></div>}
           {!android && <div className="mob-step" id="mob-ios"><h4>iPhone</h4><ol><li>Open <b>{location.host}</b> in <b>Safari</b>.</li>
             <li>Tap <b>Share</b> (the square with an arrow) → <b>Add to Home Screen</b> → Add.</li>
             <li>Open Lens from the Home Screen, sign in, then Account → <b>Phone notifications</b> → Turn on (iOS 16.4 or newer).</li></ol></div>}
@@ -106,5 +151,6 @@ export const PHONE_CSS = `
 .ph-push{display:flex;flex-direction:column;gap:8px}
 .ph-cats{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}.ph-cat{display:inline-flex;gap:6px;align-items:center;font-size:12.5px;color:var(--t2)}
 .mob-pop{max-width:520px}.mob-hero{display:flex;gap:14px;align-items:center}.mob-hero img{border-radius:14px;flex:none}.mob-hero div{display:flex;flex-direction:column;gap:4px}
+.mob-dl{display:inline-flex;align-items:center;justify-content:center;height:40px;padding:0 18px;border-radius:8px;text-decoration:none;font-weight:600;margin:2px 0 8px}
 .mob-step h4{margin:4px 0 6px;font-size:14px}.mob-step ol{margin:0;padding-left:20px;font-size:13px;line-height:1.7;color:var(--t1)}
 `;

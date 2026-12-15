@@ -14,7 +14,7 @@ import { Brokers } from "./brokers.jsx";
 import { LivePage } from "./deploy.jsx";
 import { Optimise } from "./optimise.jsx";
 import { InboxPage, InboxBell } from "./inbox.jsx";
-import { PhonePush, MobileAppPop, INSTALLED } from "./phone.jsx";
+import { PhonePush, MobileAppPop, INSTALLED, appInfo, appPushSync } from "./phone.jsx";
 
 const Ic = ({ d }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>;
 const NAV = [
@@ -218,6 +218,7 @@ export function App({ me, onOut, reload }) {
   const setDark = v => { setDarkRaw(v); try { localStorage.setItem("lens-theme", v ? "dark" : "light"); } catch { /* storage blocked */ } };
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
   const upd = useNewBuild();
+  useEffect(() => { appPushSync(); }, []);                         // the Lens Android app: its notifications for this person, once signed in
   useEffect(() => {
     const f = () => { if (upd) { window.location.reload(); return; } setR(route()); setNav(false); setNavMkt(null); };
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);

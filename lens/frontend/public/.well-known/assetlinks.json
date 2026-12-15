@@ -1,0 +1,4 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": { "namespace": "android_app", "package_name": "in.quantfriday.lens", "sha256_cert_fingerprints": ["4D:C2:C2:C2:DF:B9:83:95:08:44:79:04:36:C0:C4:CA:34:07:CB:82:5E:CD:A2:B0:96:CB:32:E5:67:76:BC:42"] }
+}]

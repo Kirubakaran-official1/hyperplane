@@ -1,0 +1,43 @@
+{
+  "packageId": "in.quantfriday.lens",
+  "host": "lens.quantfriday.in",
+  "name": "Hyperplane LENS",
+  "launcherName": "Lens",
+  "display": "fullscreen",
+  "orientation": "default",
+  "themeColor": "#070D1A",
+  "themeColorDark": "#070D1A",
+  "navigationColor": "#070D1A",
+  "navigationColorDark": "#070D1A",
+  "navigationDividerColor": "#070D1A",
+  "navigationDividerColorDark": "#070D1A",
+  "backgroundColor": "#070D1A",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://lens.quantfriday.in/icons/icon-512.png",
+  "maskableIconUrl": "https://lens.quantfriday.in/icons/maskable-512.png",
+  "monochromeIconUrl": "https://lens.quantfriday.in/icons/badge-96.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "/keys/lens.keystore",
+    "alias": "lens"
+  },
+  "appVersion": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://lens.quantfriday.in/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://lens.quantfriday.in/",
+  "minSdkVersion": 24,
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": []
+}

@@ -12,3 +12,5 @@ frontend/dist/
 __pycache__/
 *.pyc
 .DS_Store
+# the Android app's build folder
+deploy/android/build/

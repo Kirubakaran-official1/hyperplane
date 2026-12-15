@@ -3989,3 +3989,26 @@ the list takes up to 500. The row's parts are `ib-tt / ib-sm / ib-mt / ib-ag / i
   and not chosen. `push_unit.py` checks it.
 - **Still waiting for the owner** (3b): `secrets/android/lens-google-services.json` (Firebase → the existing project → Add app → Android
   `in.quantfriday.lens`) and `lens/secrets/firebase/service-account.json` (a copy of the existing one, PC and server).
+
+## 2026-12-15: the Lens Android app — a real app like Hyperplane's (Phase 3b; owner: "the app is not really an app, just a shortcut … the exact separate app like Hyperplane")
+- **Build** (`lens/deploy/android/`, Lens's COPY of Hyperplane's `deploy/android/`): `bash lens/deploy/android/build-apk.sh` from the
+  hyperplane folder (Docker image `lens-apk-builder` = the same Dockerfile; Gradle cache volume shared). Trusted Web Activity
+  `in.quantfriday.lens`, "Lens" / "Hyperplane LENS", opens `https://lens.quantfriday.in/` full screen (camera strip too, `cutout.java.txt`),
+  version 1.0.0 (code 1). Signing key: `secrets/android/lens.keystore` + `lens-keystore.pass` (made on the first build — **the owner must back
+  them up**; without them the app can never be updated in place). Firebase: `secrets/android/lens-google-services.json` (the existing project,
+  the Android app in.quantfriday.lens — the owner added it 2026-12-15); `patch-app.js` writes its four public values into `res/values/firebase.xml`.
+  Output: `lens/frontend/public/download/lens.apk` and `lens/frontend/public/.well-known/assetlinks.json` (the key's SHA-256) → commit, deploy.
+- **The receiver** (`LensMessaging.java.txt`, from Hyperplane's HpMessaging): FCM data messages AES-GCM-opened with the phone's own key; channels
+  `lens_urgent` ("Urgent — needs you": the ALARM sound with USAGE_ALARM, a long vibration, bypass DND when allowed, lock-screen public;
+  each urgent notice gets FLAG_INSISTENT — it keeps ringing until opened), `lens_trades`, `lens_safety`, `lens_login`, `lens_research`,
+  `lens_system`; the white icon `notify-icon/*/ic_lens_notify.png` (from icons/badge-96, scratchpad `make_lens_notify.py`); a tap opens
+  `https://lens.quantfriday.in/inbox?n=<id>` (only this site's own paths). `launcher-notify.java.txt`: Android 13+'s Allow once, then the page
+  gets `#lna=<FCM token>.<key>.<allowed>.<version>`.
+- **The page** (`phone.jsx`): reads `#lna` at load and clears it (the key kept for this visit only); `appPushSync()` (App mount) registers
+  the app for the signed-in person (`POST /api/push/app`) unless turned off on this phone; Phone notifications shows the app's states (on /
+  off / Android blocked) — Turn off → `/api/push/off {token}`; `APP_LATEST` = 1. Mobile app pop-up: **Download for Android**
+  (`/download/lens.apk`, "Lens.apk") + the install steps; the iPhone stays Add to Home Screen (Apple allows no app file outside the App Store).
+- **Caddy** (Lens): `/download/*.apk` as `application/vnd.android.package-archive`, attachment "Lens.apk"; `/.well-known/assetlinks.json`
+  as JSON, no-cache.
+- **Server**: `lens/secrets/firebase/service-account.json` (a copy of the existing one, root-owned 600 — the folder was made by Docker)
+  → lens-worker reads it (`push.fcm_creds()` checked True).

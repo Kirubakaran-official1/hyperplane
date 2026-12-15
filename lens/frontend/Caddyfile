@@ -30,6 +30,12 @@
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		-Server
 	}
-	@html path / /index.html /admin* /sw.js /manifest.json /offline.html
+	@html path / /index.html /admin* /sw.js /manifest.json /offline.html /.well-known/assetlinks.json
 	header @html Cache-Control "no-cache"
+	# the Lens Android app (2026-12-15): a download, and the site link that lets it open without an address bar
+	@apk path /download/*.apk
+	header @apk Content-Type application/vnd.android.package-archive
+	header @apk Content-Disposition "attachment; filename=\"Lens.apk\""
+	@links path /.well-known/assetlinks.json
+	header @links Content-Type application/json
 }
