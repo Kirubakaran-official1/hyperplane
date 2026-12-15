@@ -351,7 +351,7 @@ def tpl_job(c, r, t0):
             lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
             K = kb.KB(c, p["kind"], p["style"], grp) if p.get("source") == "agent" else None
             res = tplmake.make(idx, p["kind"], p["style"], days_avail=days, lot=lot, grp=grp, source=p.get("source", "default"), kb=K,
-                               avoid_days=p.get("avoid_days"), threads=_tpl_threads(), log=log)
+                               avoid_days=p.get("avoid_days"), threads=_tpl_threads(), log=log, tf_same=p.get("tf_same"))
             if K is not None:
                 res["profile"]["evidence"] = K.evidence
             for o in res["templates"]:                            # each template judged on its UNSEEN months teaches the agent

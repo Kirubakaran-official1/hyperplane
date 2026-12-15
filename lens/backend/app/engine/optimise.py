@@ -1201,6 +1201,9 @@ class Search:
                            else np.full(len(combos), float(q[1])))
             xs, ys = v(rr["x"]), v(rr["y"])
             ok = ok & ((ys <= rr.get("ratio", 0.75) * xs + 1e-9) | ((xs == rr["orig"][0]) & (ys == rr["orig"][1])))
+        if self.job.get("tf_rule") and len(items):              # the timeframe rule (owner 2026-12-15, engine/tfrule.py): never ranked
+            from .tfrule import mask as _tf_mask
+            ok = ok & _tf_mask(self.job["base"], self.knobs, combos, self.job["tf_rule"])
         band = self.job.get("trades_band")                      # the LENS Agent's "around N trades" (owner 2026-12-13: ±10 %, never past ±20 %)
         if band and len(items):                                   # whole-period trades inside the band; none → those nearer to it than the
             tt = M[:, 2 * NF + ni]                                # quant the search began from (a step on the way); none of those → as before

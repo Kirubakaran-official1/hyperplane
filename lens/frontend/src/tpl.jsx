@@ -2,7 +2,7 @@
 // template or trained agent template … add more similar indicators after the template, for entry and exit"). The engine does the work
 // (bt_runs kind 'tpl' → engine/tplmake.py on the Rust template maker); these pieces only ask and show — every number is measured.
 import React, { useEffect, useRef, useState } from "react";
-import { api, Info } from "./ui.jsx";
+import { api, Info, TfRule } from "./ui.jsx";
 import { go } from "./app.jsx";
 
 const inr = v => `₹${Math.round(v).toLocaleString("en-IN")}`;
@@ -205,6 +205,7 @@ export function TemplateCard({ index, onUse, mode = "template", setMode, data })
   const [locked, setLocked] = useState(() => agentTabOwned()), [maxT, setMaxT] = useState("");
   const [opt, setOpt] = useState(null), [kind, setKind] = useState("ce_buy"), [style, setStyle] = useState("intraday"), [src, setSrc] = useState("default");
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [res, setRes] = useState(null), [open, setOpen] = useState(0);
+  const [tfOn, setTfOn] = useState(false), [tfPct, setTfPct] = useState(80);
   const stop = useRef(false);
   useEffect(() => { api(`/api/tpl/options?index=${encodeURIComponent(index)}`).then(setOpt).catch(() => setOpt(null)); }, [index]);
   useEffect(() => () => { stop.current = true; }, []);
@@ -212,7 +213,7 @@ export function TemplateCard({ index, onUse, mode = "template", setMode, data })
   const make = async () => {
     setBusy(true); setErr(""); setRes(null); setMsg("Starting…");
     try {
-      const r = await api("/api/tpl/make", { method: "POST", json: { index, kind, style, source: src } });
+      const r = await api("/api/tpl/make", { method: "POST", json: { index, kind, style, source: src, ...(tfOn ? { tf_same: tfPct } : {}) } });
       const out = await poll(r.run_id, setMsg, stop);
       if (out) { setRes(out); setOpen(0); }
     } catch (e) { setErr(e.message); } finally { setBusy(false); setMsg(""); }
@@ -231,7 +232,7 @@ export function TemplateCard({ index, onUse, mode = "template", setMode, data })
           onClick={() => setMode(k)}>{l}</button>)}</span>}
       {mode === "template" && <Info>Lens builds a quant in your style — 6 to 10 entry confirmations that must all be true, and 3 to 4 exits (any one closes the trade).
         Every condition is measured on {index}'s own minutes: it must add something the others do not say, the timeframes are mixed (a quick
-        trigger, a trend and a bigger picture), and the best combinations are run as ordinary backtests. The most recent months are never used
+        trigger, a trend and a bigger picture) unless you tick Timeframes below, and the best combinations are run as ordinary backtests. The most recent months are never used
         to choose — their result is shown as it is. The Trained agent template also uses what Lens has learned from every backtest and
         optimization so far.</Info>}</div>
     {mode === "agent" && <AgentCard index={index} data={data} kinds={kinds} styles={styles} seg={seg} onRunning={setLocked}/>}
@@ -244,6 +245,7 @@ export function TemplateCard({ index, onUse, mode = "template", setMode, data })
       {src === "agent" && <small className="muted" id="tpl-ev">{ev ? `learned from ${Math.round(ev)} results so far` : "nothing learned yet for this kind and style — it starts from the default"}</small>}</div>
     <div className="tpl-row"><span className="muted small">Trades</span><TradesPick id="tpl-maxt" value={maxT} onChange={setMaxT} disabled={busy}/>
       <small className="muted">around this many over the template's period (±20%) — templates further off are listed last</small></div>
+    <TfRule id="tpl-tf" on={tfOn} pct={tfPct} setOn={setTfOn} setPct={setTfPct} disabled={busy}/>
     <div className="row"><button type="button" className="primary sm" id="tpl-make" disabled={busy} onClick={make}>{busy ? "Making…" : `Make ${index} template`}</button>
       {busy && <small className="muted" id="tpl-msg">{msg}</small>}</div>
     {err && <div className="err" id="tpl-err">{err}</div>}

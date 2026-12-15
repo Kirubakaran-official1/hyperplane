@@ -218,3 +218,14 @@ export async function copyText(t) {               // the clipboard, or a hidden 
     let ok = false; try { ok = document.execCommand("copy"); } catch (x) { ok = false; } a.remove(); return ok;
   }
 }
+
+// the timeframe rule (owner 2026-12-15: "80 % the same timeframe, 20 % different — today every indicator has a different timeframe, it becomes
+// curve fitting … the most different timeframes can lose the validity of the alpha"): a check box; ticked, a slider (80 % by default)
+export function TfRule({ on, pct, setOn, setPct, id, disabled }) {
+  return <div className="fld tf-rule" id={id}><span>Timeframes <Info label="Keep the timeframes together">Mixing many candle intervals (1, 3, 5, 15, 30 minutes …) lets a search fit the past by chance — the more different timeframes, the less an edge can be trusted. Ticked, at least this share of the indicators the conditions read sit on ONE interval; the rest may differ. 80% means 4 of 5 on the same interval. Day-based ones (CPR, yesterday) and Math / Previous / Signal items do not count. A quant that already mixes more is never made to mix more than it does now.</Info></span>
+    <span className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+      <label className="chk"><input type="checkbox" data-tf="on" checked={!!on} disabled={disabled} onChange={e => setOn(e.target.checked)}/><span>Keep most indicators on one timeframe</span></label>
+      {on && <span className="row tf-slide" style={{ gap: 8, alignItems: "center" }}><input type="range" min="50" max="100" step="5" value={pct} disabled={disabled}
+        onChange={e => setPct(+e.target.value)} aria-label="Share on the same timeframe" data-tf="pct"/>
+        <b data-tf="val">{pct}%</b><span className="muted small">on one timeframe · {100 - pct}% may differ</span></span>}</span></div>;
+}

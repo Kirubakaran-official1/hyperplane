@@ -1755,6 +1755,7 @@ class TplIn(Model):
     kind: str = Field(pattern="^(ce_buy|pe_buy|range_sell)$")
     style: str = Field(pattern="^(hf|intraday|swing)$")
     source: str = Field("default", pattern="^(default|agent)$")
+    tf_same: int | None = Field(None, ge=50, le=100)                     # the timeframe rule (owner 2026-12-15): at least this % on one interval
 
 
 class TplSuggestIn(Model):
@@ -3130,7 +3131,8 @@ class OptIn(Model):
     adj_shares: dict[str, int] | None = None
     adj_mode: str = Field("ready", pattern="^(ready|optimize|mutate)$")   # ready-made numbers · + Optimization · + Mutation (owner 2026-12-15)
     adj_math: bool = True                                                # (older requests: the Mutation's Math — now allow.math)
-    adj_when: str = Field("after", pattern="^(after|any)$")             # a reverse trade only after your trade closes (the same money) · any time (owner 2026-12-15)
+    adj_when: str = Field("after", pattern="^(after|any)$")
+    tf_same: int | None = Field(None, ge=50, le=100)                     # the timeframe rule (owner 2026-12-15): at least this % on one interval             # a reverse trade only after your trade closes (the same money) · any time (owner 2026-12-15)
 
 
 @app.post("/api/quants/{qid}/optimise")
@@ -3209,6 +3211,7 @@ def _smart_start(c, q, body, u):
     job = {"base": base, "knobs": [], "method": "genmut" if gm else "smartauto", "target": "score", "goals": body.goals or ["smooth", "drawdown", "profit"],
            "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
            "no_fade": body.no_fade, "budget": body.budget, "allow": body.allow.model_dump(), "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
+           **({"tf_same": body.tf_same} if body.tf_same else {}),
            "aim": body.aim, **({"focus": body.focus} if body.focus else {}),
            **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
     if body.corr_refs:                                              # owner 2026-12-13: "a non-correlated strategy against the quant … same segment and type"
@@ -3261,6 +3264,7 @@ def _adjres_start(c, q, body, u):
            "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
            "no_fade": body.no_fade, "budget": body.budget, "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
            "adj_focus": focus, "adj_shares": sh, "adj_mode": body.adj_mode, "adj_when": body.adj_when, "aim": body.aim, "focus": body.focus,
+           **({"tf_same": body.tf_same} if body.tf_same else {}),
            "allow": {**body.allow.model_dump(), **({"math": body.adj_math} if body.adj_mode == "mutate" and not body.adj_math else {})},
            **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",

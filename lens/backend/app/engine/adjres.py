@@ -34,7 +34,7 @@ import time
 
 import numpy as np
 
-from . import auto as A, optimise as O
+from . import auto as A, optimise as O, tfrule as TF
 from .sim import Run
 from .strategy import normalize
 
@@ -1288,7 +1288,7 @@ class AdjSmart(A.Smart):
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
                                            for k in self.knobs(last["base"]) if tuple(k["path"]) in imp], key=lambda x: -x[1])[:20],
                        "direction": A.direction(base0), "kind": A.kind_of(base0), "kind_text": A.KIND_TXT.get(A.kind_of(base0), ""), "built": [],
-                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "adj_rows": self.adj_rows}
+                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "adj_rows": self.adj_rows, "tf_rule": self.tf_rule}
         return rep
 
 
@@ -1314,6 +1314,8 @@ class AdjMut(AdjSmart):
         self.rng = np.random.default_rng(seed)
         b = job["base"]
         self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math) if qubit_ok(g.items)]
+        if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
+            self.genes = GM.same_tf(self.genes, self.tf_rule["main"])
         self.hall, self.seen, self.gens, self.bank, self.T, self.R, self.NK = {}, set(), 0, [], [], [], []
         self.batch = max(32, 4 * self.cores)
 
@@ -1733,6 +1735,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
     when = job.get("adj_when") if job.get("adj_when") in ("after", "any") else "any"
     B = max(MIN_VARIANT, int(B_all * READY_SHARE[mode]))
     H = O.Search({**job, "knobs": [], "method": "grid", "budget": 1, "goals": goals, "target": "score"}, market, lot)
+    tfr = TF.rule(base, job.get("tf_same"))                       # the timeframe rule (owner 2026-12-15), None = off
 
     def lean(q):
         return Run(normalize(q), market, lot, cache=H.cache, lean=True).run()
@@ -1777,8 +1780,10 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
             try:
                 q, knobs = tpl.make(base, s0, grid=grid)
                 normalize(q)
+                if tfr and not TF.ok(q, tfr["pct"], tfr["floor"]):
+                    raise O.Invalid(f"it reads indicators on other timeframes — your limit is {tfr['pct']:.0f} % on one timeframe")
                 sub = {**job, "base": q, "knobs": O.check_knobs(q, knobs) if knobs else [], "method": method, "goals": goals, "target": "score",
-                       "budget": size}
+                       "budget": size, **({"tf_rule": tfr} if tfr else {})}
             except O.Invalid as e:                                 # (a quant at its limits: 20 adjustments / 30 legs) — said, not fatal
                 fams.append({"fam": f, "key": tpl.key, "label": tpl.label, "tested": 0, "found": False, "why": str(e)})
                 continue

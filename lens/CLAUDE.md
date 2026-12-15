@@ -3751,3 +3751,38 @@ copy with longer dates, 11 Dec 2021 – 11 Dec 2026). Scratchpad `qcmp/cmp.py` (
   minute and price. What is left: the reverse CE's entry price (Quantman fills an adjustment at hh:mm:14, a tick Fyers' minutes do not have —
   ± a few rupees, both ways); exits Quantman makes 15 s after an adjustment opens (hh:mm:29, the condition already true) where Lens closes at
   the next minute; and the base quant's own known entry differences (MRC R1 warm-up, Signal Ex on a few days — the BN 3N comparison).
+
+## 2026-12-15: the timeframe rule — "keep most indicators on one timeframe" (templates, genetic optimization, mutation, adjustment research)
+Owner: "a timeframe selector in the new template, the optimization and the mutation — if I choose 80 % same timeframe and 20 % different it
+must follow that … today every indicator has a different timeframe, it becomes curve fitting … a check box; ticked, a slider, 80 % by
+default … the most different timeframes can lose the validity of the alpha".
+- **The share** (`engine/tfrule.py`): of the indicators the conditions read (entry, exit, adjustments, through Math / Previous / Signal —
+  `auto.used_ids`), the share on their most common candle interval. Day-based types (`indicators.DAILY`: CPR, yesterday, candle at) and
+  Math / Previous / Signal items do not count. `share(s)` → (main interval, share, count); `ok(s, pct, floor)` — passes at ≥ pct OR at ≥ the
+  starting quant's own share (`floor`: a quant that already mixes more is never made to mix more). `rule(base, pct)` → {pct, floor, main}
+  (None = off); `mask(base, knobs, combos, r)` = the grid rows that keep it (only interval knobs change the share). Measured shares: Q185
+  82 % (1 min), Q193 81 % (3 min), Q550 25 % (5 min), Q648 61 % (3 min).
+- **Where it acts** (all only when `tf_same` is sent; unticked = exactly as before):
+  - `main.py`: `TplIn.tf_same`, `OptIn.tf_same` (int 50 – 100); `_smart_start` / `_adjres_start` put it in the job.
+  - Optimizer grid (`optimise.Search.report`): settings that break the rule are never ranked (`job["tf_rule"]`).
+  - Genetic optimization (`auto.Smart`): `self.tf_rule`; `realistic()` refuses a quant that breaks it (every step: removal, feel, tuning,
+    exits, filters, build-up); the inner grids get `tf_rule`; report `auto.tf_rule`.
+  - Genetic mutation (`genmut`): the gene pool only on the main interval (or day-based) — `same_tf(genes, tf)`; finalists filtered by
+    `realistic`; the Rust search does not know the rule, its quants are judged in Python.
+  - Adjustment research (`adjres`): ready-made ways that read other intervals are "Invalid" with the reason; AdjMut genes through `same_tf`;
+    the sub-jobs carry `tf_rule`.
+  - Templates (`tplmake.make(..., tf_same)`, `runner` passes it): the composer mixes intervals by design, so with the rule the entries are
+    composed per interval — for the 4 most common intervals among the candidates, from that interval's blocks plus day-based ones
+    (`_btf`: a block's interval, None = day-based, −1 = mixed); the sets merged, best 40 by the search score. Exits: the full exit pool
+    first; when no exit set keeps the share, the exit pool narrowed to the entry's interval. The final quant is checked with `tfrule.ok`;
+    none → "No template keeps X % … lower the share, or untick it".
+- **Screens**: `ui.TfRule` (check box "Keep most indicators on one timeframe" + range 50 – 100 step 5, "{pct}% on one timeframe ·
+  {100 − pct}% may differ", (i)); template card `#tpl-tf` (its (i) says timeframes are mixed unless ticked), optimizer `#opt-sm-tf`
+  (genetic optimization), `#opt-gm-tf` (mutation), `#opt-adj-tf` (adjustment research); result chip `#opt-tf-chip` "Timeframes: at least
+  75% on one (3 min)"; Edit and run again keeps it (`prefillOf.tfSame`). The manual "I choose the numbers" grid has no control (the owner
+  picks the intervals himself).
+- **Tests** (scratchpad): `tf_unit.py` (MODES=share,smart,gm,adj,tpl — the shares above, the grid mask on every setting at 60 / 80 / 100 %,
+  smart Q185 26 quants / gm Q185 36 / adj mutate Q648 36 all keep it at 80 %, templates NIFTY CE buy: 6 made, shares 1.0 / 0.8 / 1.0 …);
+  `tf_ui.py` (35: the four controls, unticked → no tf_same, ticked → the slider's share in the request, a real genetic optimization with 75 %
+  → the chip, Edit keeps 75 %, the control inside its card at 400 px, console). Known, not from this change: the Optimizer page is ~511 px
+  wide at a 400 px phone (its runs table / ranking tables).

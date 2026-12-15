@@ -21,6 +21,7 @@ import numpy as np
 from .. import session as SES
 from . import core
 from . import tpl as TP
+from .indicators import DAILY
 from .market import HISTORY, Market
 from .metrics import summarize
 from .sim import Run
@@ -29,6 +30,25 @@ from .strategy import normalize
 ROLE_BIT = {"trigger": 1, "trend": 2, "regime": 4, "level": 8}
 XROLE_BIT = {"quick": 1, "fade": 2, "trend": 4}
 RED_MAX = 0.85                  # two blocks true together on more than 85 % of the rarer one's minutes "say the same thing"
+
+
+_NOT_TF = ("math", "prev", "signal")
+
+
+def _item_tfs(blocks):
+    """the candle intervals the blocks' indicators read (day-based levels and formulas have none)"""
+    return [int(x.get("tf") or 1) for bl in blocks for x in bl.get("items") or [] if x.get("type") not in DAILY and x.get("type") not in _NOT_TF]
+
+
+def _btf(bl):
+    """a block's candle interval: one interval → it; none (day-based levels, formulas) → None; several → -1"""
+    tfs = set(_item_tfs([bl]))
+    return tfs.pop() if len(tfs) == 1 else (None if not tfs else -1)
+
+
+def _tf_share_ok(blocks, pct):
+    tfs = _item_tfs(blocks)
+    return not tfs or max(tfs.count(t) for t in set(tfs)) / len(tfs) >= pct / 100.0 - 1e-9
 
 
 def _hm(t):
@@ -703,8 +723,9 @@ def block_out(b, st, P):
 
 
 def make(idx, kind, style, *, days_avail, lot, grp="index", source="default", kb=None, avoid_days=None, d_to=None, threads=4, topn=6,
-         log=lambda m: None, backtest=True, months=None, unseen=None):
-    """→ {"templates": [...best first], "profile": {...}} — see the file's notes"""
+         log=lambda m: None, backtest=True, months=None, unseen=None, tf_same=None):
+    """→ {"templates": [...best first], "profile": {...}} — see the file's notes. tf_same (owner 2026-12-15): at least this share (%) of the
+    indicators on one candle interval (engine/tfrule.py) — the entry sets checked by their blocks' intervals, every template by its own"""
     t0 = time.monotonic()
     P = Profile(idx, kind, style, d_to=d_to, grp=grp, log=log, days_avail=days_avail, months=months, unseen=unseen)   # (months / unseen: the LENS Agent's period)
     S, mk = P.S, P.mk
@@ -742,14 +763,40 @@ def make(idx, kind, style, *, days_avail, lot, grp="index", source="default", kb
     if avoid_days:
         av = set(avoid_days)
         avoid = np.array([1 if d.isoformat() in av else 0 for d in mk.days], np.uint8)
-    sets, objs = [], []
-    for kmin, rmax, roles in ((6, RED_MAX, True), (6, 0.92, True), (5, 0.92, False), (4, 0.95, False)):
-        cfg = compose_cfg(P, kmin=kmin, kmax=10, beam=48, w_prior=W_PRIOR, topn=40, min_diff=4, red_max=rmax)
-        if not roles:
-            cfg[7], cfg[8] = 0, 0
-        sets, objs = compose(P, cand, b, red, prior, cfg, avoid, threads)
+    def compose_on(pos):
+        """the beam search on these candidates (positions in cand) → sets as positions in cand"""
+        sub = [cand[j] for j in pos]
+        rs, ps = red[np.ix_(pos, pos)], prior[pos]
+        for kmin, rmax, roles in ((6, RED_MAX, True), (6, 0.92, True), (5, 0.92, False), (4, 0.95, False)):
+            cfg = compose_cfg(P, kmin=kmin, kmax=10, beam=48, w_prior=W_PRIOR, topn=40, min_diff=4, red_max=rmax)
+            if not roles:
+                cfg[7], cfg[8] = 0, 0
+            ss, oo = compose(P, sub, b, rs, ps, cfg, avoid, threads)
+            if ss:
+                return [[pos[j] for j in s_] for s_ in ss], oo
+        return [], np.zeros((0, 5))
+    if not tf_same:
+        sets, objs = compose_on(list(range(len(cand))))
+    else:
+        # the timeframe rule (owner 2026-12-15): the template maker mixes a quick trigger, a trend and a bigger picture on different intervals —
+        # with the rule its entries are composed from ONE interval's blocks (plus day-based levels: CPR, yesterday), the most common intervals
+        # tried in turn; its exits may read another interval only while the whole template keeps the share
+        tf_of = {i: _btf(P.blocks[i]) for i in cand}
+        common = sorted({t for t in tf_of.values() if t and t > 0}, key=lambda t: -sum(1 for v in tf_of.values() if v == t))
+        sets, objs = [], np.zeros((0, 5))
+        for T in common[:4]:
+            pos = [j for j, i in enumerate(cand) if tf_of[i] in (T, None)]
+            if len(pos) < 6:
+                continue
+            ss, oo = compose_on(pos)
+            sets += ss
+            objs = np.vstack([objs, oo]) if len(oo) else objs
+            log(f"Timeframes kept together: {len(ss)} entry combinations on the {T}-minute interval")
         if sets:
-            break
+            order = sorted(range(len(sets)), key=lambda k: -float(objs[k][0]))[:40]
+            sets, objs = [sets[k] for k in order], objs[order]
+        else:
+            raise ValueError(f"No template keeps {tf_same:.0f} % of its indicators on one timeframe here — lower the share, or untick it")
     if not sets:
         raise ValueError("No template could be built from this instrument's data in this period (too few signals)")
     # the validation stretch: the search never saw these days — each finalist's edge there decides the order with its search score
@@ -785,9 +832,21 @@ def make(idx, kind, style, *, days_avail, lot, grp="index", source="default", kb
         e_ix = [cand[j] for j in es]
         ep = eps(P, e_ix)
         xs, xo = exits(P, xc, ep, xred, xprior, xcfg, threads)
+        xpool = xc
+        if tf_same:                                               # the timeframe rule: exits that keep the share, else from the entry's interval
+            T = next((t for t in (_btf(P.blocks[i]) for i in e_ix) if t and t > 0), None)
+            fits = lambda xset: _tf_share_ok([P.blocks[i] for i in e_ix] + [P.blocks[xc[j]] for j in xset], tf_same)    # noqa: E731
+            if not any(fits(x_) for x_ in xs or [[]]) and T:
+                xpool = [i for i in xc if _btf(P.blocks[i]) in (T, None)]
+                if xpool:
+                    xs, xo = exits(P, xpool, ep, redundancy(overlap(P, xpool, threads)), np.array([xprior_of(i) for i in xpool]), xcfg, threads)
         for xj, (xset, xob) in enumerate(zip(xs or [[]], xo if len(xo) else [np.zeros(5)])):
-            x_ix = [xc[j] for j in xset]
+            x_ix = [xpool[j] for j in xset]
             q = TP.assemble(base_q, [P.blocks[i] for i in e_ix], [P.blocks[i] for i in x_ix], cut=cut)
+            if tf_same:
+                from .tfrule import ok as _tf_ok
+                if not _tf_ok(q, tf_same):
+                    continue                                       # (its exit blocks took it past the timeframe rule)
             out.append({"strategy": q, "entry": [block_out(P.blocks[i], stmap[i], P) for i in e_ix],
                         "exit": [{"key": P.blocks[i]["key"], "idea": P.blocks[i]["idea"], "name": P.blocks[i]["name"], "why": P.blocks[i]["why"],
                                   "role": P.blocks[i]["xrole"], "tf": P.blocks[i]["tf"]} for i in x_ix],

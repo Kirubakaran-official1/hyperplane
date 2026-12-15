@@ -688,6 +688,10 @@ class Smart:
         self.thr = 0.25 * float(plain[O.FIELDS.index("max_dd")])
         self.cur = self._ext(plain, self.cur_t)                    # the quant as it is now: every comparison is against it
         self.orig_trails = {(ci, li): (x, y) for ci, li, x, y in trail_pairs(job["base"])}
+        # the timeframe rule (owner 2026-12-15: "80 % the same timeframe, 20 % different — or it becomes curve fitting"): a quant breaking it is
+        # never tested (realistic), a grid's setting breaking it never ranked (optimise.Search.report); None = off
+        from . import tfrule
+        self.tf_rule = tfrule.rule(job["base"], job.get("tf_same"))
         self.thin = None                                            # (kind, indicators read) when the quant is thin
         self.S.cache.pin()
         self.pool, self.pool_n, self.shrink, self.ok_n = None, 0, 0, 0
@@ -777,7 +781,12 @@ class Smart:
 
     def realistic(self, s):
         """realistic only (owner 2026-11-27 / 2026-12-13, REAL_*): a trailing stop moves at most REAL_RATIO of the move it follows, X ≥ REAL_X,
-        Y ≥ REAL_Y on an option leg — the quant's own pair is always allowed"""
+        Y ≥ REAL_Y on an option leg — the quant's own pair is always allowed; and the timeframe rule when it is on"""
+        tr = getattr(self, "tf_rule", None)
+        if tr:
+            from .tfrule import ok as _tf_ok
+            if not _tf_ok(s, tr["pct"], tr["floor"]):
+                return False
         for ci, li, x, y in trail_pairs(s):
             if x is None or y is None or self.orig_trails.get((ci, li)) == (x, y):
                 continue
@@ -1168,6 +1177,7 @@ class Smart:
         total = math.prod(len(k["values"]) for k in knobs)
         job = {**self.job, "base": s, "knobs": knobs, "method": "grid", "budget": total, "target": "score", "goals": self.goals,
                "only_better": False if self.fade_aim else True if not final else bool(self.job.get("only_better")), "realism": self._realism(s, knobs),
+               **({"tf_rule": self.tf_rule} if getattr(self, "tf_rule", None) else {}),
                **({"no_fade": False} if self.fade_aim else {}),
                **({} if final else {"lean_report": True, "check_n": 12}),
                **({"_refd": self.refd} if self.corr_on and self.refd is not None else {})}
@@ -1557,6 +1567,7 @@ class Smart:
         rep["auto"]["kind"], rep["auto"]["kind_text"], rep["auto"]["built"] = kind, KIND_TXT.get(kind, kind), built
         rep["auto"]["aim"] = "fade" if self.fade_aim else "better"
         rep["auto"]["focus"] = self.job.get("focus")
+        rep["auto"]["tf_rule"] = self.tf_rule
         rep["summary"]["auto_phases"] = {"load": round(self.load_s, 1), "total": round(time.monotonic() - self.t0, 1), "budget": self.budget,
                                          **{k: round(v, 1) for k, v in self.tm.items()}, "quick_n": self.tested}
         rep["summary"]["tested_all"] = self.used

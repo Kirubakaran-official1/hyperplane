@@ -7,7 +7,7 @@
 // time, and re-draws the best one's trades at random (Monte Carlo). A winner becomes a new quant (opened in a new tab); the quant swept
 // never changes. The method is in backend app/engine/optimise.py.
 import React, { useEffect, useMemo, useState } from "react";
-import { api, fmtDT, inr, Info, QuantName, StatusChip } from "./ui.jsx";
+import { api, fmtDT, inr, Info, QuantName, StatusChip, TfRule } from "./ui.jsx";
 import { go, markNav } from "./app.jsx";
 import { EquityChart, Spark, VsChart, fmtDay } from "./charts.jsx";
 import { COMMODITY_HINT, KINDS } from "./builder.jsx";
@@ -258,6 +258,8 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   // owner 2026-12-15 (round 3): "a reversal only after the main trade closes — then I can re-use the same fund"; and the research reads the quant's
   // own adjustments first ("it must sense my existing reversal, not create a new one")
   const [aw, setAw] = useState(pre && pre.adjWhen ? pre.adjWhen : "after"), [own, setOwn] = useState(null);
+  const [tfOn, setTfOn] = useState(!!(pre && pre.tfSame)), [tfPct, setTfPct] = useState(pre && pre.tfSame ? pre.tfSame : 80);   // the timeframe rule
+  const tfBody = tfOn ? { tf_same: tfPct } : {};
   useEffect(() => { if (isAr && own == null) api(`/api/quants/${q.id}/adjustments`).then(x => setOwn(x.units || [])).catch(() => setOwn([])); }, [isAr, q.id]);
   const shTot = af.reduce((a, f) => a + (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)), 0) || 1;
   const shOf = f => Math.round(100 * (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)) / shTot);
@@ -300,10 +302,10 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
       const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: isAr
         ? { knobs: [], method: "adjres", budget: +ab, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent,
           no_fade: noFade, adj_focus: af, adj_shares: Object.fromEntries(af.filter(f => ash[f] != null && ash[f] !== "").map(f => [f, Math.round(+ash[f])])),
-          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn) }
+          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn), ...tfBody }
         : isSmart
         ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
-          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)) }
+          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody }
         : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: k.label, scope: k.scope, also: k.also || [] })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
           only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
@@ -410,6 +412,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
             <span className="seg sm" id="opt-gm-mside">{[["entry", "the Entry"], ["exit", "the Exit"], ["both", "both"]].map(([v, l]) =>
               <button key={v} type="button" data-mside={v} className={(allow.math_side || "both") === v ? "on" : ""} onClick={() => setAllow({ ...allow, math_side: v })}>{l}</button>)}</span></span>}
         </div>
+        <TfRule id="opt-gm-tf" on={tfOn} pct={tfPct} setOn={setTfOn} setPct={setTfPct}/>
         {allow.ind === false && <span className="note" id="opt-gm-noind">The genetic mutation builds the quant by adding indicators — tick “Add indicators”. To tune only your own numbers, choose the genetic optimization.</span>}</div>
     </div>}
     {isAr && <div className="card c-pad" id="opt-adj">
@@ -471,6 +474,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
                 <button key={v} type="button" data-mside={v} className={(allow.math_side || "both") === v ? "on" : ""} onClick={() => setAllow({ ...allow, math_side: v })}>{l}</button>)}</span></span>}
             {allow.ind === false && <span className="note" id="opt-adj-noind">The Mutation works by adding indicators — tick “Add indicators”, or choose the Optimization.</span>}</div>}
       </div>}
+      <TfRule id="opt-adj-tf" on={tfOn} pct={tfPct} setOn={setTfOn} setPct={setTfPct}/>
       {af.length > 0 && <p className="note" id="opt-adj-plan" style={{ margin: 0 }}>The plan: {af.map(f => `${ADJ_FAMS.find(x => x[0] === f)[1]} ${shOf(f)}%`).join(" · ")}
         {af.length > 1 ? " — then the best of each, all together" : ""}{am === "optimize" ? " — then the Optimization" : am === "mutate" ? " — then the Mutation" : ""} — then the final ranking.</p>}
     </div>}
@@ -507,6 +511,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         indicators only the Entry reads.</Info></span>
         <span className="seg sm" id="opt-sm-focus">{[["both", "Both"], ["entry", "Entry only"], ["exit", "Exit only"]].map(([v, l]) =>
           <button key={v} type="button" data-focus={v} className={(allow.focus || "both") === v ? "on" : ""} onClick={() => setAllow({ ...allow, focus: v })}>{l}</button>)}</span></div>
+      <TfRule id="opt-sm-tf" on={tfOn} pct={tfPct} setOn={setTfOn} setPct={setTfPct}/>
       <div className="sw-allow" id="opt-allow">{[["remove", "Remove conditions that give little value"], ["add", "Try a better exit, and a filter only if really needed"], ["target", "Try a target, only if really needed"]]
         .map(([k, l]) => <label key={k} className="chk"><input type="checkbox" data-allow={k} checked={allow[k]} onChange={e => setAllow({ ...allow, [k]: e.target.checked })}/><span>{l}</span></label>)}</div>
       {(() => { const k = kindOf(q.strategy), n = usedCount(q.strategy);
@@ -773,6 +778,7 @@ function SmartSteps({ au, orig, runSimple, gm, ar }) {
     <div className="c-h"><h3>{ar ? "What the adjustment research did" : gm ? "What the genetic mutation did" : "What the genetic optimization did"}</h3>
       {au.kind && <span className="chip" id="opt-kind-chip" title={au.kind_text}>{KIND_TXT[au.kind] || au.kind}</span>}
       {au.aim === "fade" && <span className="chip" id="opt-aim-chip">Aim: remove the fade</span>}
+      {au.tf_rule && <span className="chip" id="opt-tf-chip" title="The timeframe rule: settings that mixed more intervals were not tested">Timeframes: at least {Math.round(au.tf_rule.pct)}% on one{au.tf_rule.main ? ` (${au.tf_rule.main} min)` : ""}</span>}
       {au.focus && <span className="chip" id="opt-focus-chip">Aim: {FOCUS_TXT[au.focus]} · profit, Kelly, worst fall kept</span>}
       <span className="chip">{ar ? "adjustment conditions" : "conditions"} {e0} → {e1}</span><span className="chip">indicators {n0} → {n1}</span>
       <span className="chip">{(au.tested || 0).toLocaleString("en-IN")} settings tested · {(au.tested_alone || 0).toLocaleString("en-IN")} quick tests</span></div>
@@ -1561,7 +1567,7 @@ function prefillOf(job, q, knobs) {
     method: o.method || st.method || "auto", budget: o.budget || st.budget || 300, oos: o.oos_pct || st.oos_pct || 30, minT: o.min_trades || st.min_trades || 20,
     slip: String(o.slippage_pct != null ? o.slippage_pct : ((st.base.options || {}).slippage_pct || 0)), onlyBetter: (rq ? o.only_better : st.only_better) !== false,
     adjFocus: o.adj_focus || st.adj_focus || null, adjShares: o.adj_shares || null, abudget: st.method === "adjres" ? st.budget : null,
-    adjMode: o.adj_mode || st.adj_mode || null, adjMath: o.adj_math != null ? o.adj_math : st.adj_math != null ? st.adj_math : null, adjWhen: o.adj_when || st.adj_when || null,
+    tfSame: o.tf_same || st.tf_same || null, adjMode: o.adj_mode || st.adj_mode || null, adjMath: o.adj_math != null ? o.adj_math : st.adj_math != null ? st.adj_math : null, adjWhen: o.adj_when || st.adj_when || null,
     recent: o.recent_pct || st.recent_pct || 20, corr: o.corr_refs && o.corr_refs.length ? { refs: o.corr_refs, target: o.corr_target != null ? o.corr_target : 0.3, from: o.period_from || null, to: o.period_to || null,
       math: !!(o.allow && o.allow.math) } : null };
 }

@@ -89,6 +89,15 @@ def side_genes():
     return out
 
 
+def same_tf(genes, tf):
+    """the genes whose indicators are all on interval tf (or have none — day-based, formulas), renumbered in order (Gene.i = its place)"""
+    keep = [g for g in genes if all(int(x.get("tf") or tf) == tf or x.get("type") in DAILY or x.get("type") in ("math", "prev", "signal")
+                                    for x in g.items)]
+    for i, g in enumerate(keep):
+        g.i = i
+    return keep
+
+
 class Gene:
     __slots__ = ("i", "key", "name", "group", "items", "operand", "levels", "nbytes", "warm", "vol", "unit")
 
@@ -494,6 +503,8 @@ class GenMut(A.Smart):
         self.ses = session_of(base["index"])
         self.math = (job.get("allow") or {}).get("math", True) is not False      # (older jobs: on, as before)
         self.genes = gene_pool(base, self.ses, self._has_volume(), math=self.math)
+        if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
+            self.genes = same_tf(self.genes, self.tf_rule["main"])
         self.br = Breeder(base, self.genes, time_genes(self.ses), legs_ok=True)
         self.n0 = n_terms(base)
         self.hall, self.seen = {}, set()
@@ -888,6 +899,8 @@ class GenMut(A.Smart):
     # ── the final pick: better than now in every way first, then held on the unseen days, then the number ──
     def _finalists(self, n=12):
         top = sorted(self.hall.values(), key=lambda v: -v[0])[:200]
+        if self.tf_rule:                                          # (the Rust search does not know the timeframe rule: its quants are judged here)
+            top = [v for v in top if self.realistic(v[1])]
         # owner 2026-12-05 (goals in strict order): after the gates, the goals' order on the ranked days decides (optimise.score) — the
         # search's own number only breaks ties; the fade aim keeps its own number
         st = O.score(np.array([r[:O.NF] for _, _, r, _ in top]), self.goals, self.tg) if (O.STRICT and top and not self.fade_aim) else [0.0] * len(top)
@@ -985,7 +998,7 @@ class GenMut(A.Smart):
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
                                            for k in self.knobs(last["base"]) if tuple(k["path"]) in imp], key=lambda x: -x[1])[:20],
                        "direction": A.direction(base0), "kind": A.kind_of(base0), "kind_text": A.KIND_TXT.get(A.kind_of(base0), ""), "built": [],
-                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus")}
+                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "tf_rule": self.tf_rule}
         hall, shapes = [], set()
         for key, s2, r2, where2 in self._finalists(200):
             seen_as = (round(float(r2[2 * O.NF]), 0), int(r2[2 * O.NF + 1]), round(float(r2[2 * O.NF + O.FIELDS.index("max_dd")]), 0))   # the same result = the same quant
