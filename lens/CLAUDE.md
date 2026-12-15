@@ -3713,3 +3713,10 @@ research page like the optimization or the mutation, along with the additional s
   way, every exit / filter the Optimization may add — 138 plans, 0 STOP, 0 manual steps, every action, 406 / 406 flag checks) · `adj3_ui.py`
   (43: the setup, a real Optimization (35 s) and Mutation (56 s) through the app, the optimizer's page + the adjustment cards, Edit, phone,
   console) · `smart_unit.py` (the genetic optimization unchanged).
+
+## 2026-12-15: Brokers → Validate shows the money added today
+Owner: "I added ₹500 two hours back — Lens still shows ₹500". Shoonya / Flattrade (Noren) keep the money added during the day apart from the
+morning's cash (Limits `payin`) until the next day; Validate showed `cash` only. `main._funds_line`: "NSE funds: ₹1,000.00 available (opening
+cash ₹500.00 + added today ₹500.00 − margin in use …)" — the same sum the live test already used (`brokercheck.funds`: cash + payin −
+marginused). Orders never depended on it (the broker checks its own margin). The MCX line's "TimeoutError" is Shoonya not answering the
+commodity-segment Limits request in time; unchanged.

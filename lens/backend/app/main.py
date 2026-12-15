@@ -2538,6 +2538,27 @@ def broker_autologin(aid: int, u=Depends(current)):
         raise HTTPException(503, "The automatic sign-in service (lens-login) is not running — on the server: docker compose up -d lens-login")
 
 
+def _funds_line(word, f):
+    """the money a segment has → one line. 2026-12-15 (owner: "I added ₹500 two hours back, Lens still shows ₹500"): Shoonya / Flattrade
+    (Noren) keep the money added today apart from the morning's cash — "payin" — until the next day; the line shows what can be used now:
+    the opening cash + added today − the margin in use (as the live test reads it, brokercheck.funds)"""
+    if f is None:
+        return None
+    if f.get("err"):
+        return {"ok": True, "text": f"{word} funds: not available ({f['err'][:80]})"}
+    if f.get("cash") is None:
+        return {"ok": True, "text": f"{word} funds read"}
+
+    def num(k):
+        try:
+            return float(f.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    cash, pin, used = num("cash"), num("payin"), num("marginused")
+    how = f"opening cash ₹{cash:,.2f}" + (f" + added today ₹{pin:,.2f}" if pin else "") + (f" − margin in use ₹{used:,.2f}" if used else "")
+    return {"ok": True, "text": f"{word} funds: ₹{cash + pin - used:,.2f} available" + (f" ({how})" if pin or used else "")}
+
+
 @app.post("/api/brokers/{aid}/validate")
 def broker_validate(aid: int, u=Depends(current)):
     """owner 2026-12-12 ("a validate button — check the connection is properly established"): the saved session asked for the funds / limits
@@ -2566,17 +2587,8 @@ def broker_validate(aid: int, u=Depends(current)):
         except BrokerError as e:
             com = {"err": str(e)}
 
-        def line(word, f):
-            if f is None:
-                return None
-            if f.get("err"):
-                return {"ok": True, "text": f"{word} funds: not available ({f['err'][:80]})"}
-            if f.get("cash") is None:
-                return {"ok": True, "text": f"{word} funds read"}
-            return {"ok": True, "text": f"{word} funds: cash ₹{float(f['cash']):,.2f}"
-                    + (f" · margin used ₹{float(f['marginused']):,.2f}" if f.get("marginused") else "")}
         steps = [{"ok": True, "text": f"The session works — {row['broker'].title()} answered in {ms} ms"},
-                 line("NSE", funds)] + ([line("Commodity (MCX)", com)] if com is not None else []) + [
+                 _funds_line("NSE", funds)] + ([_funds_line("Commodity (MCX)", com)] if com is not None else []) + [
                  {"ok": today, "text": "Signed in today" if today else "Signed in on an earlier day — it may stop working any time today: sign in again"}]
         _order_log(c, aid, "validate", {"ok": True, "ms": ms})
     return {"ok": today, "steps": steps}
