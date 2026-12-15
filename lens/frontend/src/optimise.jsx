@@ -55,6 +55,26 @@ function GoalPicker({ goals, onChange }) {
         {GOALS.filter(([k]) => !goals.includes(k)).map(([k, l]) => <button key={k} type="button" className="fchip sm" data-add={k} onClick={() => onChange([...goals, k])}>+ {l}</button>)}</div>
     </div>);
 }
+// owner 2026-12-15 ("if i choose the less trades … the option to bring the trades count … non mandatory … same for the kelly"): optional
+// targets for two goals — empty = as before (engine/optimise.targets)
+function GoalTargets({ trades, kelly, gt, onChange }) {
+  if (!trades && !kelly) return null;
+  const set = (k, v) => onChange({ ...gt, [k]: v });
+  return (
+    <div className="fld" id="opt-gtargets"><span>Goal targets (optional) <Info label="About the goal targets"><b>Trades around:</b> with Fewer trades, settings
+      closest to this many trades rank first (not simply the fewest). <b>Kelly at least:</b> with Good Kelly, settings below it are not ranked (0 – 5,
+      as the Kelly shown on the results). Leave a box empty to rank as usual.</Info></span>
+      <div className="row gap">
+        {trades && <label className="fld sm"><span>Trades around</span><input id="opt-gt-trades" type="number" min="1" step="1" placeholder="Any"
+          value={gt.trades} onChange={e => set("trades", e.target.value)}/></label>}
+        {kelly && <label className="fld sm"><span>Kelly at least</span><input id="opt-gt-kelly" type="number" min="0" max="5" step="0.05" placeholder="Any"
+          value={gt.kelly} onChange={e => set("kelly", e.target.value)}/></label>}
+      </div></div>);
+}
+const gtBody = (gt, on) => {
+  const t = on.trades && +gt.trades >= 1 ? Math.round(+gt.trades) : null, k = on.kelly && gt.kelly !== "" && isFinite(+gt.kelly) ? Math.min(5, Math.max(0, +gt.kelly)) : null;
+  return t == null && k == null ? {} : { goal_targets: { trades: t, kelly: k } };
+};
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }) : "—";
 const r4 = v => Math.round(v * 1e4) / 1e4;
 const nice = x => { const m = 10 ** Math.floor(Math.log10(Math.max(x, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(s => s >= x) || 10 * m; };
@@ -197,7 +217,14 @@ const Seg = ({ id, value, options, onChange }) => <span className="seg sm" id={i
 const PAUSABLE = ["grid", "smart", "genmut", "smartauto"];   // (every kind: each engine saves its place)
 const SECS = [["ind", "Indicators"], ["entry", "Entry levels"], ["exit", "Exit levels"], ["legs", "Legs"], ["adj", "Adjustment levels"], ["trade", "Trade & day"]];
 
-function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
+// the Adjustment Research (owner 2026-12-15: "the money from the adjustment legs … all the research in my control"): the families it may add
+const ADJ_FAMS = [["reverse", "Reverse trade", "The trade turns against you soon after the entry, or closes without a big profit and the trend turns: a small opposite trade with its own stop loss, target and time limit."],
+  ["quick", "Quick exit", "The trade is still not working some minutes after the entry: close it."],
+  ["scale", "Scaling", "The trade runs your way: a buyer adds 1 more lot (twice in the pyramid); a writer adds the trend-side buy. Never adds to a losing trade."],
+  ["repair", "Straddle / strangle repair", "One side hits its stop loss: sell it again at the money, roll the other side in, close the other side too, or buy a wing while a side is tested."]];
+const ADJ_PAIR = ["straddle_sell", "strangle_sell", "iron_condor"];
+
+function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   const knobs = useMemo(() => knobsOf(q.strategy), [q]);
   const pre = useMemo(() => preJob ? prefillOf(preJob, q, knobs) : null, [preJob, q, knobs]);
   // the non-correlated finder (owner 2026-12-13: "a button to bring the non-correlated strategy against the quant … one more page … the same
@@ -213,16 +240,32 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
   useEffect(() => { if (finder) api("/api/quants").then(x => setMine(x.filter(y => y.idx === q.strategy.index))).catch(() => setMine([])); }, [finder]);
   const [on, setOn] = useState(pre ? pre.on : {}), [rg, setRg] = useState(pre ? pre.rg : {}), [scope, setScope] = useState(pre ? pre.scope : {});
   const [goals, setGoals] = useState(pre ? pre.goals : ["smooth", "drawdown", "profit"]), [slip, setSlip] = useState(pre ? pre.slip : String((q.strategy.options || {}).slippage_pct || 0));
-  const [method, setMethod] = useState(pre ? pre.method : corr ? "genmut" : "auto"), [budget, setBudget] = useState(pre ? pre.budget : 300), [oos, setOos] = useState(pre ? pre.oos : 30), [minT, setMinT] = useState(pre ? pre.minT : 20);
+  const [method, setMethod] = useState(pre ? pre.method : corr ? "genmut" : adj ? "adjres" : "auto"), [budget, setBudget] = useState(pre ? pre.budget : 300), [oos, setOos] = useState(pre ? pre.oos : 30), [minT, setMinT] = useState(pre ? pre.minT : 20);
   // "Only better than now" is ticked by default for every search type (owner 2026-11-27)
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [onlyBetter, setOnlyBetter] = useState(pre ? pre.onlyBetter : true), [recent, setRecent] = useState(pre ? pre.recent : 20);
   // the smart optimizer (owner 2026-11-27): how many settings it may test in all, and which of its steps may run
   const [sb, setSb] = useState(pre && pre.sbudget ? pre.sbudget : finder && ask.sb ? Math.min(ask.sb, lim.combos) : Math.min(100000, lim.combos)), [allow, setAllow] = useState({ remove: true, add: true, target: true, ind: true, math: true, focus: "both", ...(pre && pre.allow ? pre.allow : {}), ...(finder ? { math: !!ask.math } : {}) });
   const isGm = method === "genmut";                                         // the genetic mutation (owner 2026-11-29): it builds the quant
   const isSmart = method === "smartauto" || isGm;                           // (both choose the numbers themselves: the same budget, aim, checks)
+  const isAr = method === "adjres";                                          // the Adjustment Research: the quant stays, ready-made adjustments are added
+  const pairOk = ADJ_PAIR.includes(kindOf(q.strategy));
+  const fitFams = ADJ_FAMS.map(f => f[0]).filter(f => f !== "repair" || pairOk);
+  const [af, setAf] = useState(pre && pre.adjFocus ? pre.adjFocus : adj && adj !== "all" && fitFams.includes(adj) ? [adj] : fitFams);
+  const [ab, setAb] = useState(pre && pre.abudget ? pre.abudget : Math.min(20000, lim.combos)), [ash, setAsh] = useState(pre && pre.adjShares ? pre.adjShares : {});
+  // owner 2026-12-15: "under the adjustment, the option for the mutation or the optimization" — after the ready-made search, the Optimization removes
+  // what the adjustments do not need and tunes every adjustment number; the Mutation adds indicator conditions (with or without Math) to the adjustment
+  const [am, setAm] = useState(pre && pre.adjMode ? pre.adjMode : "ready");
+  // owner 2026-12-15 (round 3): "a reversal only after the main trade closes — then I can re-use the same fund"; and the research reads the quant's
+  // own adjustments first ("it must sense my existing reversal, not create a new one")
+  const [aw, setAw] = useState(pre && pre.adjWhen ? pre.adjWhen : "after"), [own, setOwn] = useState(null);
+  useEffect(() => { if (isAr && own == null) api(`/api/quants/${q.id}/adjustments`).then(x => setOwn(x.units || [])).catch(() => setOwn([])); }, [isAr, q.id]);
+  const shTot = af.reduce((a, f) => a + (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)), 0) || 1;
+  const shOf = f => Math.round(100 * (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)) / shTot);
   // "Still strong lately" (owner 2026-11-27: "recent trades are not faded — give a better name"), ticked by default
   const [noFade, setNoFade] = useState(pre && pre.noFade != null ? pre.noFade : true);
   const [aim, setAim] = useState(pre && pre.aim ? pre.aim : "better");
+  const [gt, setGt] = useState(pre && pre.gt ? pre.gt : { trades: "", kelly: "" });
+  const gOn = isSmart && aim.startsWith("f:") ? { trades: aim === "f:trades", kelly: aim === "f:kelly" } : { trades: goals.includes("trades"), kelly: goals.includes("kelly") };
   const both = useMemo(() => Object.fromEntries(q.strategy.indicators.map(x => { const u = usedIn(q.strategy, x.id); return [x.id, u.entry && u.exit]; })), [q]);
   const chosen = knobs.map((k, i) => on[i] ? { ...k, values: valuesOf(k, rg[i] || range0(k)), scope: (k.ind && both[k.ind] && scope[i]) || "both" } : null).filter(Boolean);
   const total = chosen.reduce((a, k) => a * Math.max(1, k.values.length), chosen.length ? 1 : 0);
@@ -233,7 +276,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
   const smart = method === "smart" || (method === "auto" && !autoGrid);
   const tests = smart ? Math.min(budget, total) : total, smartN = Math.min(+budget || 0, total), es = estOf(ms, smartN);
   const est = smart ? estOf(ms, tests) : eg, mins = est.all / 60, mUsed = smart ? ms : mg;
-  const tooMany = !isSmart && ((!smart && total > lim.combos) || (smart && budget > lim.combos)), tooLong = !isSmart && chosen.some(k => k.values.length > MAXV);
+  const tooMany = !isSmart && !isAr && ((!smart && total > lim.combos) || (smart && budget > lim.combos)), tooLong = !isSmart && !isAr && chosen.some(k => k.values.length > MAXV);
   // the smart optimizer's time: the grids on the Rust sweep (its budget) + a few hundred quick tests + three reports
   const lastSmart = (list || []).find(x => x.status === "done" && x.summary && x.summary.auto_phases && (x.method === "genmut") === isGm);
   const esm = estOf(mg, sb), ap = lastSmart && lastSmart.summary.auto_phases;
@@ -245,16 +288,25 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
   const gmPrep = gp ? gp.load + (gp.rust_plan || 0) : esm.load + 30, gmSearch = 0.85 * (+sb || 0) / gmRate;
   const gmRest = gp ? Math.max(5, gp.total - gp.load - (gp.rust_plan || 0) - gp.rust_search) * Math.max(0.3, sb / (gp.budget || sb)) : 0.15 * esm.test + esm.report + 2 * mg.rb + 20;
   const smartAll = isGm ? gmPrep + gmSearch + gmRest : ap ? ap.load + (ap.total - ap.load) * Math.max(0.3, sb / (ap.budget || sb)) : esm.all + 30 + 2 * mg.rb;
-  const overTime = (isSmart ? smartAll / 60 : mins) > lim.hours * 60;
+  // (one grid a way: a report each; Optimization / Mutation: half the budget in quick tests on the cores — measured on Q193: optimization
+  // ~600 a second, mutation ~250 — then the final grid)
+  const lastAr = (list || []).find(x => x.status === "done" && x.method === "adjres" && x.summary && x.summary.adj_secs && (x.adj_mode || "ready") === am && x.budget);
+  const ea = estOf(mg, +ab || 0), arAll = lastAr ? lastAr.summary.adj_secs * Math.max(0.3, (+ab || 0) / lastAr.budget)
+    : ea.load + ea.test + 8 * ea.report + 10 + (am === "mutate" ? 0.5 * (+ab || 0) / 250 + 2 * mg.rb + 40 : am === "optimize" ? 0.5 * (+ab || 0) / 600 + 2 * mg.rb + 40 : 0);
+  const overTime = (isAr ? arAll / 60 : isSmart ? smartAll / 60 : mins) > lim.hours * 60;
   const start = async () => {
     setBusy(true); setErr("");
     try {
-      const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: isSmart
+      const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: isAr
+        ? { knobs: [], method: "adjres", budget: +ab, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent,
+          no_fade: noFade, adj_focus: af, adj_shares: Object.fromEntries(af.filter(f => ash[f] != null && ash[f] !== "").map(f => [f, Math.round(+ash[f])])),
+          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn) }
+        : isSmart
         ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
-          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : {}) }
+          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)) }
         : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: k.label, scope: k.scope, also: k.also || [] })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
-          only_better: onlyBetter, recent_pct: +recent, no_fade: noFade } });
+          only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
       onStarted(r.id);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -312,9 +364,10 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
     </div>}
     {!finder && <div className="card c-pad opt-kind" id="opt-kind">
       <span className="muted small">How to optimize</span>
-      <Seg id="opt-type" value={isGm ? "gm" : isSmart ? "smart" : "manual"} onChange={v => setMethod(v === "gm" ? "genmut" : v === "smart" ? "smartauto" : "auto")}
-        options={[["smart", "Genetic optimization: it chooses"], ["gm", "Genetic mutation: the most powerful"], ["manual", "I choose the numbers"]]}/>
-      <span className="muted small">{isGm ? "It builds the quant: adds, removes and replaces conditions and indicators (hundreds of ready-made formulas), AND / OR, levels, numbers, stop loss and trailing — lakhs of quants, then the best of the best."
+      <Seg id="opt-type" value={isAr ? "ar" : isGm ? "gm" : isSmart ? "smart" : "manual"} onChange={v => setMethod(v === "ar" ? "adjres" : v === "gm" ? "genmut" : v === "smart" ? "smartauto" : "auto")}
+        options={[["smart", "Genetic optimization: it chooses"], ["gm", "Genetic mutation: the most powerful"], ["ar", "Adjustment research"], ["manual", "I choose the numbers"]]}/>
+      <span className="muted small">{isAr ? "Your entry, exit and legs stay exactly as they are. It reads your own adjustments first and works on them, tries ready-made ones instead of yours or adds them (a reverse trade, a quick exit, scaling, a straddle repair), then — if you choose — the Optimization or the Mutation on the adjustments."
+        : isGm ? "It builds the quant: adds, removes and replaces conditions and indicators (hundreds of ready-made formulas), AND / OR, levels, numbers, stop loss and trailing — lakhs of quants, then the best of the best."
         : isSmart ? "It removes the conditions that give little value, tunes your numbers in round values, and adds a filter or a target only when really needed."
         : "Tick the numbers to try and give each a range."}</span>
     </div>}
@@ -359,6 +412,68 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
         </div>
         {allow.ind === false && <span className="note" id="opt-gm-noind">The genetic mutation builds the quant by adding indicators — tick “Add indicators”. To tune only your own numbers, choose the genetic optimization.</span>}</div>
     </div>}
+    {isAr && <div className="card c-pad" id="opt-adj">
+      <div className="c-h"><h3>1 · The adjustments to work on</h3><span className="chip" id="opt-adj-n">{af.length} of {fitFams.length}</span>
+        <Info label="How the adjustment research works">Your quant's entry, exit and legs never change. <b>Your own adjustments come first:</b> it reads them (shown below)
+          and, for each family you tick, searches your own adjustment's numbers as they are, then tries each ready-made one <i>instead of yours</i> — never a second
+          one on top of yours. A family you have none of gets the ready-made ones added. Each way's numbers are searched on the fast engine (every combination,
+          checked against the normal backtest) within its share of the budget; the best of each family, then all of them together. Then, if you choose, the
+          <b> Optimization</b> or the <b>Mutation</b> works on the adjustments with every option of the real ones, and the result page is the optimizer's own: the
+          ranking, your quant against the researched one, the checks against luck — plus what the adjustment legs did. Every stop loss is 10% or more.</Info></div>
+      {own && own.length > 0 && <div className="adj-own" id="opt-adj-own"><b>Your quant's adjustments</b> <small className="muted">— what the research found in it</small>
+        <ul>{own.map((u, i) => { const on = af.includes(u.fam);
+          return <li key={i} data-fam={u.fam} className={on ? "on" : ""}><b>{u.name}</b> <span className="chip">{u.fam_name}</span>
+            <span className="muted small">{u.fam === "exit" ? " · your exit — left as it is" : u.fam === "other" ? " · left as it is" : on ? " · worked on: its numbers, and the ready-made ones tried instead of it"
+              : " · left as it is (tick its family to work on it)"}{u.fam === "reverse" ? (u.after ? " · opens after your trade closes" : " · opens while your trade is open") : ""}</span>
+            <small className="muted" style={{ display: "block" }}>{u.words.join(" · ")}</small></li>; })}</ul></div>}
+      {own && own.length === 0 && <p className="muted small" id="opt-adj-own-none">Your quant has no adjustments of its own — the ready-made ones are added.</p>}
+      <div className="adj-fams" id="opt-adj-fams">{ADJ_FAMS.map(([f, name, txt]) => { const ok = fitFams.includes(f), on = af.includes(f), mine = (own || []).filter(u => u.fam === f);
+        return <label key={f} className={`adj-fam ${on ? "on" : ""} ${ok ? "" : "off"}`} data-fam={f}>
+          <input type="checkbox" checked={on} disabled={!ok} onChange={e => setAf(e.target.checked ? ADJ_FAMS.map(x => x[0]).filter(x => x === f || af.includes(x)) : af.filter(x => x !== f))}/>
+          <span><b>{name}</b>{mine.length > 0 && <em className="chip" data-own={f}>yours: {mine.map(u => u.name).join(", ")}</em>}<small className="muted">{ok ? txt : "Needs a sold CE and PE (a straddle or strangle) — this quant has none."}</small></span>
+          {on && af.length > 1 && <span className="adj-sh" title="Its share of the budget"><input type="number" min="0" max="100" step="5" aria-label={`${name} share`} data-share={f}
+            value={ash[f] != null ? ash[f] : Math.round(100 / af.length)} onChange={e => setAsh({ ...ash, [f]: e.target.value })}/>%</span>}</label>; })}</div>
+      {!af.length && <div className="err-box">Tick at least one adjustment to try.</div>}
+      {af.includes("reverse") && <div className="fld"><span>When a reverse trade may open <Info label="When a reverse trade may open"><b>Only after your trade closes</b>: the reverse
+        trade opens only once your own leg has closed — the money your trade used is free again, so no extra money is needed (the ready-made ways: close yours and take
+        the opposite · after your leg closes in a loss · after it closes, once the trend turns). <b>Also while your trade is open</b>: it may also hedge while your trade
+        still runs (keep yours and add the opposite) — both positions need money at the same time. Your own reverse trade is always tried as it is; with "only after",
+        also opening only once your leg has closed, when it does not already.</Info></span>
+        <Seg id="opt-adj-when" value={aw} onChange={setAw} options={[["after", "Only after your trade closes — the same money"], ["any", "Also while your trade is open — needs more money"]]}/></div>}
+      <div className="fld"><span>Settings it may test in all <Info label="About the budget">One budget for the whole research. Each way's numbers are tested at every mix on the fast
+        engine; a bigger budget tests more values of each number, closer together (a stop loss every 1% instead of every 5%) — up to 1 crore settings. With
+        Optimization or Mutation: 30% for the ready-made step, 50% for that step, 20% for the final ranking.</Info></span>
+        <span className="row" style={{ gap: 6, flexWrap: "wrap" }} id="opt-ab">{[[5000, "5 K"], [20000, "20 K"], [100000, "1 L"], [500000, "5 L"], [1000000, "10 L"], [2000000, "20 L"], [5000000, "50 L"], [10000000, "1 Cr"]]
+          .filter(([v]) => v <= lim.combos).map(([v, l]) => <button key={v} type="button" data-ab={v} className={`fchip ${+ab === v ? "on" : ""}`} onClick={() => setAb(v)}>{l}</button>)}</span></div>
+      <div className="fld"><span>Then <Info label="Optimization or Mutation"><b>Ready-made only:</b> the best of your own and the ready-made ways, its numbers finer in the final ranking.
+        <b> Optimization</b> — the genetic optimization on the adjustments: it removes the adjustment conditions that give little value (and brings back any needed
+        again), feels each number alone, tunes the ones that matter together and zooms in, round after round on two paths; only if still not better, a better exit for
+        the adjustment legs, a filter on when they open and a target. <b>Mutation</b> — the genetic mutation on the adjustments: it adds any number of indicator
+        conditions (and with Math, the ready-made formulas) to when an adjustment opens and as new exits for its legs, removes its conditions and moves its numbers,
+        lakhs of ways, then the best ones step by step. Both start from the best ready-made result, keep your entry, exit and legs, and every stop loss 10% or more.</Info></span>
+        <span className="seg sm" id="opt-adj-mode">{[["ready", "Ready-made only"], ["optimize", "Optimization"], ["mutate", "Mutation"]].map(([v, l]) =>
+          <button key={v} type="button" data-amode={v} className={am === v ? "on" : ""} onClick={() => setAm(v)}>{l}</button>)}</span></div>
+      {am !== "ready" && <div className="adj-mode-box" id={am === "optimize" ? "opt-adj-opt" : "opt-adj-mut"}>
+        <div className="fld"><span>What to aim for <Info label="What to aim for"><b>Better in every way:</b> more profit, the same Kelly or better, no bigger fall, no recent fade.
+          <b> Fewer trades · Less drawdown · More profit · Higher Kelly:</b> improve only that one, while profit, Kelly and the worst fall each stay within 2% of your
+          quant now. <b>Remove the fade:</b> earning at the same pace in every part of the period.</Info></span>
+          <span className="seg sm seg-wrap" id="opt-adj-aim">{[["better", "Better in every way"], ["f:trades", "Fewer trades"], ["f:drawdown", "Less drawdown"], ["f:profit", "More profit"], ["f:kelly", "Higher Kelly"], ["fade", "Remove the fade — steady in every part"]].map(([v, l]) =>
+            <button key={v} type="button" data-aim={v} className={aim === v ? "on" : ""} onClick={() => setAim(v)}>{l}</button>)}</span>
+          {aim.startsWith("f:") && <small className="muted" data-focus-note>Improves only this: {FOCUS_TXT[aim.slice(2)]} — while profit, Kelly and the worst fall each stay within 2% of your quant now.</small>}</div>
+        {am === "optimize" ? <div className="sw-allow" id="opt-adj-allow">{[["remove", "Remove adjustment conditions that give little value"], ["add", "Try a better exit for the adjustment legs, and a filter on when they open, only if really needed"],
+          ["target", "Try a target on the adjustment legs, only if really needed"]].map(([k, l]) => <label key={k} className="chk"><input type="checkbox" data-allow={k} checked={allow[k] !== false}
+            onChange={e => setAllow({ ...allow, [k]: e.target.checked })}/><span>{l}</span></label>)}</div>
+          : <div className="sw-allow" id="opt-adj-mallow">
+            <label className="chk"><input type="checkbox" data-allow="ind" checked={allow.ind !== false} onChange={e => setAllow({ ...allow, ind: e.target.checked, math: e.target.checked && allow.math !== false })}/><span>Add indicators</span></label>
+            <label className="chk"><input type="checkbox" data-allow="math" id="opt-adj-math" checked={allow.ind !== false && allow.math !== false} disabled={allow.ind === false} onChange={e => setAllow({ ...allow, math: e.target.checked })}/><span>Add indicators with Math</span></label>
+            {allow.ind !== false && allow.math !== false && <span className="row" style={{ gap: 6, alignItems: "center" }}><span className="muted small">Math in</span>
+              <span className="seg sm" id="opt-adj-mside">{[["entry", "when it opens"], ["exit", "when its leg closes"], ["both", "both"]].map(([v, l]) =>
+                <button key={v} type="button" data-mside={v} className={(allow.math_side || "both") === v ? "on" : ""} onClick={() => setAllow({ ...allow, math_side: v })}>{l}</button>)}</span></span>}
+            {allow.ind === false && <span className="note" id="opt-adj-noind">The Mutation works by adding indicators — tick “Add indicators”, or choose the Optimization.</span>}</div>}
+      </div>}
+      {af.length > 0 && <p className="note" id="opt-adj-plan" style={{ margin: 0 }}>The plan: {af.map(f => `${ADJ_FAMS.find(x => x[0] === f)[1]} ${shOf(f)}%`).join(" · ")}
+        {af.length > 1 ? " — then the best of each, all together" : ""}{am === "optimize" ? " — then the Optimization" : am === "mutate" ? " — then the Mutation" : ""} — then the final ranking.</p>}
+    </div>}
     {isSmart && !isGm && <div className="card c-pad" id="opt-smart">
       <div className="c-h"><h3>1 · The genetic optimization</h3>
         <Info label="How the genetic optimization works">Every decision is made on the first part of the period only and checked on the unseen days. <b>1 · Remove:</b> each
@@ -401,7 +516,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
       <p className="muted small">It may change: indicator settings and candle intervals, the levels of the entry and exit conditions, each leg's stop loss and trailing X / Y — always
         in round numbers (26, not 25.67; a multiplier in steps of 0.5 or 0.2). Never the strike, premium, expiry or lots.</p>
     </div>}
-    {!isSmart && <div className="card c-pad" id="opt-setup">
+    {!isSmart && !isAr && <div className="card c-pad" id="opt-setup">
       <div className="c-h"><h3>1 · The numbers to optimize</h3><span className="chip" id="opt-count">{chosen.length} of 8 chosen</span>
         <Info label="About choosing numbers">Tick a number to try other values of it (up to 8 numbers). <b>From → to, step</b>: 10 → 20 step 2 tries 10, 12, 14 … 20.
           For a candle interval, click the intervals to try. <b>Entry + exit / Entry only / Exit only</b>: an indicator used in both the entry and the exit can
@@ -422,13 +537,14 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
       <div className="c-h"><h3>2 · Rank and test</h3></div>
       <div className="sw-how">
         <GoalPicker goals={goals} onChange={setGoals}/>
-        {!isSmart && <label className="fld"><span>Search <Info label="About the search types"><b>Every combination</b> backtests every mix of the values — sure to find the best,
+        {!finder && <GoalTargets trades={gOn.trades} kelly={gOn.kelly} gt={gt} onChange={setGt}/>}
+        {!isSmart && !isAr && <label className="fld"><span>Search <Info label="About the search types"><b>Every combination</b> backtests every mix of the values — sure to find the best,
           but slow when there are thousands. <b>Sampled</b> is approximate: it tests a sample — a few hundred mixes, keeping the best and combining them, round after round —
           usually nearly as good, much faster, but the very best mix can be missed. <b>Automatic</b> picks every combination whenever it fits the admin's
           limits (exact), else the sampled search. When there are fewer combinations
           than "Tests at most", the sampled search tests them all too — so the time is the same.</Info></span>
           <Seg id="opt-method" value={method} onChange={setMethod} options={[["auto", "Automatic"], ["grid", "Every combination"], ["smart", "Sampled (approximate)"]]}/></label>}
-        {!isSmart && smart && <label className="fld"><span>Tests at most <Info label="About tests at most">The sampled search only: how many settings it may try. More gives a better
+        {!isSmart && !isAr && smart && <label className="fld"><span>Tests at most <Info label="About tests at most">The sampled search only: how many settings it may try. More gives a better
           chance of the very best one, but takes longer.</Info></span><input id="opt-budget" type="number" min="20" max={lim.combos} value={budget} onChange={e => setBudget(e.target.value)}/></label>}
         <label className="fld"><span>Keep unseen for the check <Info label="About the unseen days">The last part of the period is hidden while the settings are ranked.
           Then the winner is tried on those unseen days — if it still makes money there, it is less likely to be luck.</Info></span>
@@ -449,12 +565,12 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
           faded later is left out, even if its total looks good. The unseen days are not used for this: they stay an honest test.</Info></span><label className="chk"><input type="checkbox" id="opt-nofade" checked={noFade} onChange={e => setNoFade(e.target.checked)}/>
           <span>No recent fade</span></label></label>
       </div>
-      {!isSmart && chosen.length > 0 && total > 1 && <p className="note" id="opt-times"><b>Every combination</b>: {total.toLocaleString("en-IN")} tests · {durS(eg.all)}
+      {!isSmart && !isAr && chosen.length > 0 && total > 1 && <p className="note" id="opt-times"><b>Every combination</b>: {total.toLocaleString("en-IN")} tests · {durS(eg.all)}
         {" "}· <b>Sampled</b> (approximate): about {smartN.toLocaleString("en-IN")} tests · {durS(es.all)}{total <= +budget ? ` (only ${total.toLocaleString("en-IN")} combinations — it tests them all too)` : ""}
         {" "}· <b>Automatic</b> would use {autoGrid ? "every combination" : "the sampled search"}.</p>}
       {tooMany && <div className="err-box" id="opt-toomany">{(smart ? +budget : total).toLocaleString("en-IN")} {smart ? "tests" : "combinations"} is above the admin's limit of {lim.combos.toLocaleString("en-IN")} for one
         optimization — {smart ? "lower Tests at most" : "choose the sampled search, or fewer values"}; the admin can raise it (Lens admin → Backtest data → Search limits).</div>}
-      {!tooMany && overTime && (isSmart || chosen.length > 0) && <div className="note" id="opt-overtime">This would take {dur(isSmart ? smartAll / 60 : mins)} — longer than the admin's limit of {lim.hours} h. It stops then and
+      {!tooMany && overTime && (isSmart || isAr || chosen.length > 0) && <div className="note" id="opt-overtime">This would take {dur(isAr ? arAll / 60 : isSmart ? smartAll / 60 : mins)} — longer than the admin's limit of {lim.hours} h. It stops then and
         shows the settings it tested; the sampled search or fewer values finish sooner.</div>}
       {tooLong && <div className="err-box">A number can try at most {MAXV.toLocaleString("en-IN")} values — make its step bigger.</div>}
       {chosen.some(k => k.path[k.path.length - 2] === "trail") && <p className="note" id="opt-trail-yx">Trailing stop loss: a mix where Y (how far the stop moves) is above
@@ -462,7 +578,9 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
       {err && <div className="err-box" role="alert">{err}</div>}
     </div>
     <div className="row sw-foot">
-      <span className="opt-total" id="opt-total">{isSmart ? <><b>{isGm ? "Genetic mutation" : "Genetic optimization"}</b> · up to <b>{(+sb).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(smartAll)}</b>
+      <span className="opt-total" id="opt-total">{isAr ? <><b>Adjustment research</b> · {af.length} famil{af.length === 1 ? "y" : "ies"} · up to <b>{(+ab).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(arAll)}</b>
+        <small className="muted" id="opt-est-parts" style={{ display: "block" }}>{lastAr ? `measured on this quant's O${lastAr.id}` : "a first estimate — it is measured from this quant's first run on"}</small></>
+        : isSmart ? <><b>{isGm ? "Genetic mutation" : "Genetic optimization"}</b> · up to <b>{(+sb).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(smartAll)}</b>
         {isGm ? <small className="muted" id="opt-est-parts" style={{ display: "block" }}>preparing {durS(gmPrep).replace("about ", "")} · the search {durS(gmSearch).replace("about ", "")} ·
           the final tuning and report {durS(gmRest).replace("about ", "")} — {gp ? `measured on this quant's O${lastGmR.id}` : "a first estimate; it is measured from this quant's first run on"}</small>
         : <small className="muted" id="opt-est-parts" style={{ display: "block" }}>loading the data {durS(esm.load).replace("about ", "")} · testing {durS(esm.test + 30).replace("about ", "")} ·
@@ -476,7 +594,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr }) {
         them; the last {oos}% stay unseen and show whether the winner holds up or was luck. <b>Every combination</b> tests them all (up to the admin's
         limit). The <b>sampled search</b> breeds the best settings together, generation after generation, with small random changes — it usually finds the
         top settings with a fraction of the tests. An optimization stops at the admin's time limit and shows what it tested.</Info>
-      <button type="button" className="primary" id="opt-start" disabled={busy || (!isSmart && (!chosen.length || total < 2)) || tooMany || tooLong || (isGm && allow.ind === false) || (finder && !refs.length)} onClick={start}>{finder ? "Find a non-correlated quant" : isGm ? "Start the genetic mutation" : isSmart ? "Start the genetic optimization" : "Optimize"}</button>
+      <button type="button" className="primary" id="opt-start" disabled={busy || (isAr ? !af.length || (am === "mutate" && allow.ind === false) : !isSmart && (!chosen.length || total < 2)) || tooMany || (!isAr && tooLong) || (isGm && allow.ind === false) || (finder && !refs.length)} onClick={start}>{isAr ? "Start the adjustment research" : finder ? "Find a non-correlated quant" : isGm ? "Start the genetic mutation" : isSmart ? "Start the genetic optimization" : "Optimize"}</button>
     </div>
   </>);
 }
@@ -585,6 +703,8 @@ function smartRows(au) {
   (au.removed || []).forEach(t => { const [side, ...w] = t.split(": "); out.push({ part: `${side} condition`, what: w.join(": "), now: "in your quant", v: "—", dir: -1, tag: "removed" }); });
   if (au.added) out.push({ part: "Entry condition", what: au.added, now: "—", v: "in the quant", dir: 1, tag: "added" });
   if (au.target) out.push({ part: "Target", what: au.target, now: "—", v: "in the quant", dir: 1, tag: "added" });
+  (au.adj_rows || []).forEach(r => out.push({ part: r.part, what: r.what, now: r.tag === "added" ? "—" : "in your quant", v: r.tag === "removed" ? "—" : "in the quant",
+    dir: r.tag === "removed" ? -1 : 1, tag: r.tag }));
   (au.changes || []).forEach(c => { const [part, what] = nameOf(c), d = Math.round((c.new - c.old) * 10000) / 10000;
     out.push({ part, what, now: String(c.old), v: String(c.new), dir: Math.sign(d), diff: d === 0 ? "same" : `${d > 0 ? "+" : "−"}${Math.abs(d)}` }); });
   return out;
@@ -596,11 +716,11 @@ function GenMutCard({ g, run }) {
   const [open, setOpen] = useState(false);
   const L = (t, xs) => xs && xs.length ? <div className="gm-l"><b>{t}</b><ul>{xs.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null;
   return <div className="card c-pad" id="opt-gm-found">
-    <div className="c-h"><h3>What the genetic mutation found</h3>
-      <span className="chip">{(g.tried || 0).toLocaleString("en-IN")} different quants</span><span className="chip">{g.generations} generations</span>
+    <div className="c-h"><h3>{g.ar ? "What the mutation found in the adjustments" : "What the genetic mutation found"}</h3>
+      <span className="chip">{(g.tried || 0).toLocaleString("en-IN")} {g.ar ? "versions of the adjustments" : "different quants"}</span><span className="chip">{g.generations} generations</span>
       <span className="chip">{g.genes} values to build from</span>
       {g.formulas && g.formulas.made > 0 && <span className="chip" id="opt-gm-forms">{g.formulas.made.toLocaleString("en-IN")} new formulas tried</span>}</div>
-    <div className="gm-cols">{L("Conditions added", g.added)}{L("Conditions removed", g.removed)}{L("Ready-made formulas and values it used", g.genes_used)}
+    <div className="gm-cols">{L(g.ar ? "What it changed in the adjustments" : "Conditions added", g.added)}{L("Conditions removed", g.removed)}{L("Ready-made formulas and values it used", g.genes_used)}
       {L("New formulas it built and used", g.formulas_used)}</div>
     {g.hall && g.hall.length > 0 && <><div className="row" style={{ justifyContent: "space-between", marginTop: 10 }}><b>Its {g.hall.length} best different quants</b>
       <button type="button" className="ghost sm" id="opt-gm-more" onClick={() => setOpen(!open)}>{open ? "Hide the conditions" : "Show the conditions"}</button></div>
@@ -613,7 +733,7 @@ function GenMutCard({ g, run }) {
           {h.corr != null && <td className={`num ${h.corr > (g.corr_t != null ? g.corr_t : 0.3) ? "down" : "up"}`}>{h.corr.toFixed(2)}</td>}
           <td>{h.beats ? <span className="up">{g.focus ? `✓ ${FOCUS_TXT[g.focus]}` : "✓ in every way"}</span> : <span className="muted">{g.focus ? "not yet" : "not in every way"}</span>}</td>
           <td><button type="button" className="ghost sm" data-hall={i} onClick={() => run(h.quant, `mutation #${i + 1}`)}>Run as a quant ↗</button></td></tr>
-          {open && <tr className="gm-cond"><td/><td colSpan={h.corr != null ? 9 : 8}><span className="muted small">Entry: </span>{h.entry.join(" · ")}{h.exit.length ? <><span className="muted small"> · Exit: </span>{h.exit.join(" · ")}</> : null}</td></tr>}
+          {open && <tr className="gm-cond"><td/><td colSpan={h.corr != null ? 9 : 8}>{h.adj ? h.adj.join(" · ") : <><span className="muted small">Entry: </span>{h.entry.join(" · ")}{h.exit.length ? <><span className="muted small"> · Exit: </span>{h.exit.join(" · ")}</> : null}</>}</td></tr>}
         </React.Fragment>)}</tbody></table></div></>}
   </div>;
 }
@@ -645,15 +765,16 @@ function CorrCard({ c }) {
 }
 
 // what the smart optimizer did, step by step (owner 2026-11-27: "eliminate what is not good … add an indicator only if needed")
-function SmartSteps({ au, orig, runSimple, gm }) {
-  const n0 = (orig.indicators || []).length, n1 = (au.base.indicators || []).length;
-  const e0 = orig.cases.reduce((a, c) => a + c.entry.terms.length + ((c.exit || {}).terms || []).length, 0), e1 = au.base.cases.reduce((a, c) => a + c.entry.terms.length + ((c.exit || {}).terms || []).length, 0);
+function SmartSteps({ au, orig, runSimple, gm, ar }) {
+  const n0 = (orig.indicators || []).length, n1 = (au.base.indicators || []).length, jr = au.journey || [];
+  const e0 = ar ? (jr[0] || {}).conds || 0 : orig.cases.reduce((a, c) => a + c.entry.terms.length + ((c.exit || {}).terms || []).length, 0);
+  const e1 = ar ? (jr[jr.length - 1] || {}).conds || 0 : au.base.cases.reduce((a, c) => a + c.entry.terms.length + ((c.exit || {}).terms || []).length, 0);
   return <div className="card c-pad" id="opt-smart-steps">
-    <div className="c-h"><h3>{gm ? "What the genetic mutation did" : "What the genetic optimization did"}</h3>
+    <div className="c-h"><h3>{ar ? "What the adjustment research did" : gm ? "What the genetic mutation did" : "What the genetic optimization did"}</h3>
       {au.kind && <span className="chip" id="opt-kind-chip" title={au.kind_text}>{KIND_TXT[au.kind] || au.kind}</span>}
       {au.aim === "fade" && <span className="chip" id="opt-aim-chip">Aim: remove the fade</span>}
       {au.focus && <span className="chip" id="opt-focus-chip">Aim: {FOCUS_TXT[au.focus]} · profit, Kelly, worst fall kept</span>}
-      <span className="chip">conditions {e0} → {e1}</span><span className="chip">indicators {n0} → {n1}</span>
+      <span className="chip">{ar ? "adjustment conditions" : "conditions"} {e0} → {e1}</span><span className="chip">indicators {n0} → {n1}</span>
       <span className="chip">{(au.tested || 0).toLocaleString("en-IN")} settings tested · {(au.tested_alone || 0).toLocaleString("en-IN")} quick tests</span></div>
     {au.verified && <p className={`small ${au.verified.ok ? "up" : "down"}`} id="opt-verified">{au.verified.ok
       ? `✓ Checked: the recommended setting re-run as an ordinary backtest gives the same ${money(au.verified.profit)} and ${au.verified.trades} trades.`
@@ -812,7 +933,7 @@ function Progress({ job, model }) {
   const cell = (l, v, id) => <div className="pg-c" id={id}><span>{l}</span><b>{v}</b></div>;
   // the smart optimizer: its step (and the time left of the whole job, from its budget)
   // the smart optimizer: its step — the message before " · N of M settings tested" (e.g. "Remove first · round 2 · tuning 8 numbers together")
-  const smartJob = ["smartauto", "genmut", "corrfind", "agent"].includes(job.strategy.method);
+  const smartJob = ["smartauto", "genmut", "corrfind", "agent", "adjres"].includes(job.strategy.method);
   const stepTxt = smartJob && msg && !/^[\d,]+ /.test(msg) && !/^Loading/.test(msg) ? msg.split(/ · [\d,]+ (?:of [\d,]+ )?settings tested/)[0].replace(/[ ·]+$/, "") : null;
   const word = stepTxt ? stepTxt : { wait: "Waiting for the engine", load: "Loading the data", test: "Testing the settings", report: "Preparing the report" }[phase];
   // smart: the first guess from the budget, then — once a tenth of the budget is used — what the pace so far says (it may finish early)
@@ -997,6 +1118,182 @@ function AgentReport({ ag, rep }) {
   </div>;
 }
 
+// ── the Adjustment Research's result (owner 2026-12-15): your quant vs with the adjustment, what the adjustment itself did, each family tried ──
+const ADJ_NAME = Object.fromEntries(ADJ_FAMS.map(f => [f[0], f[1]]));
+const ADJ_ROWS = [      // (owner 2026-12-15: "how many trades scaled, how many made the profit, how many hit the loss, the max loss — for all 4 types")
+  ["Trades it acted on", x => x.trades, "The trades where this adjustment opened a leg or closed one."],
+  ["Legs it opened", x => x.legs, null, true], ["… of them in profit / in loss", x => `${x.legs_won} / ${x.legs_lost}`, null, true],
+  ["Money made by those legs", x => inr(Math.round(x.legs_money)), null, true, x => x.legs_money],
+  ["Biggest loss on one of its legs", x => x.legs_lost ? inr(Math.round(x.legs_max_loss)) : "none lost", null, true, x => x.legs_max_loss],
+  ["Biggest profit on one of its legs", x => x.legs_won ? inr(Math.round(x.legs_max_profit)) : "—", null, true, x => x.legs_max_profit],
+  ["Average leg win / loss", x => `${x.legs_won ? inr(Math.round(x.legs_avg_win)) : "—"} / ${x.legs_lost ? inr(Math.round(x.legs_avg_loss)) : "—"}`, null, true],
+  ["Legs it closed", x => x.closed, null, false],
+  ["Those trades in profit / in loss", x => `${x.trades_won} / ${x.trades_lost}`, "How the whole trades ended (every leg added up), on the trades it acted on."],
+  ["Biggest loss on those trades", x => x.trades_lost ? inr(Math.round(x.trades_max_loss)) : "none lost", null, null, x => x.trades_max_loss],
+  ["Helped / hurt against your quant", x => `${x.helped} / ${x.hurt}`, "Of those trades: how many ended better than in your quant as it is, and how many worse."],
+  ["Against your quant on those trades", x => inr(Math.round(x.vs_quant)), null, null, x => x.vs_quant]];
+
+// round 3 (owner 2026-12-15: "the research page exactly like the optimization or the mutation, along with the additional stats of the adjustment
+// legs"): the optimizer's own page, plus what the research read in your quant and tried, and what the adjustment legs did
+const adjStatSrc = a => [...(a.final && a.final.per_adj ? [["final", "The recommended setting", a.final.per_adj, "Every adjustment of the recommended setting, your own exit included."]] : []),
+  ...(a.templates || []).filter(t => t.stats && t.stats.length).map(t => [`${t.fam}:${t.key}`, `${ADJ_NAME[t.fam]}'s best`, t.stats, `${ADJ_NAME[t.fam]}'s best ready-made step: ${t.label}${t.words ? " — " + t.words : ""}${t.beats ? "" : " (not better than now on its own)"}`])];
+
+function AdjSense({ a }) {
+  const own = a.sensed || [], T = a.templates || [], cur = a.current;
+  return <div className="card c-pad" id="adj-sense">
+    <div className="c-h"><h3>Your adjustments, and every way tried</h3>
+      {(a.focus || []).includes("reverse") && a.when && <span className="chip" id="adj-when-chip">{a.when === "after" ? "Reverse trade only after your trade closes — the same money" : "Reverse trade also while your trade is open"}</span>}
+      <span className="chip">{(a.used || 0).toLocaleString("en-IN")} settings in all</span>
+      <Info label="Your adjustments, and every way tried">First it read your quant's own adjustments: each family you ticked was worked on as it is (its numbers searched), and each
+        ready-made adjustment was tried instead of yours — never a second one on top. A family you had none of got the ready-made ones added. Each line below is one way,
+        with its best numbers on the days used to choose; ★ = its family's winner. The best of them (or all of them together) is where the next step started.</Info></div>
+    {own.length ? <ul className="adj-words" id="adj-sensed">{own.map((u, i) => <li key={i} data-fam={u.fam}><b>{u.name}</b> <span className="chip">{u.fam_name}</span>{" "}
+      <span className="muted small">{u.worked ? "worked on" : u.fam === "exit" ? "your exit — left as it is" : "left as it is"}</span>
+      <small className="muted" style={{ display: "block" }}>{u.words.join(" · ")}</small></li>)}</ul>
+      : <p className="muted small" id="adj-sensed-none">Your quant had no adjustments of its own — the ready-made ones were added.</p>}
+    <p className="small" id="adj-start"><b>The next step started from:</b> {a.start}</p>
+    {Object.keys(a.skipped || {}).length > 0 && <small className="muted" id="adj-skipped">Not tried: {Object.values(a.skipped).map(x => `${x.name} (${x.why})`).join(" · ")}</small>}
+    <div className="opt-tbox"><div className="tw"><table className="t" id="adj-table"><thead><tr><th>Family</th><th>Way</th><th>Numbers tried</th><th className="num">Tested</th><th className="num">Profit (chosen days)</th>
+      <th className="num">Max DD</th><th className="num">Unseen profit</th><th>Better than now</th></tr></thead>
+      <tbody><tr className="muted"><td>—</td><td>Your quant as it is</td><td/><td className="num">—</td><td className="num">{inr(cur.ranked.profit)}</td><td className="num">{inr(cur.ranked.max_dd)}</td><td className="num">{inr(cur.unseen.profit)}</td><td>—</td></tr>
+        {T.map(t => <tr key={t.fam + t.key} data-tpl={t.key} data-own={t.own ? "1" : undefined} title={t.words || t.why || ""}><td>{ADJ_NAME[t.fam]}</td>
+          <td>{t.winner ? "★ " : ""}{t.label}{t.words ? <small className="muted" style={{ display: "block" }}>{t.words}{t.beats === false ? " · its best, not better than now" : ""}</small> : null}</td>
+          <td className="adj-rng" data-ranges>{(t.ranges || []).map(r => <small key={r.label} style={{ display: "block" }}>{r.label.replace(" …", "")}: {r.lo === r.hi ? r.lo : `${r.lo} – ${r.hi}`} <span className="muted">({r.n})</span></small>)}</td>
+          <td className="num">{(t.tested || 0).toLocaleString("en-IN")}</td><td className="num">{t.ranked ? inr(t.ranked.profit) : "—"}</td><td className="num">{t.ranked ? inr(t.ranked.max_dd) : "—"}</td>
+          <td className="num">{t.unseen ? inr(t.unseen.profit) : "—"}</td><td>{t.ranked ? (t.beats ? "✓" : "✗") : t.why ? "not tried" : "none found"}</td></tr>)}</tbody></table></div></div>
+  </div>;
+}
+
+function AdjLegs({ a }) {
+  const f = a.final;
+  if (!f) return null;
+  return <div className="card c-pad" id="adj-legs">
+    <div className="c-h"><h3>What the adjustment legs did</h3><Info label="What the adjustment legs did">The recommended setting, trade by trade, against your quant as it is (both ordinary
+      backtests over the whole period): the money the adjustment legs made on their own, the trades it changed, the losing trades it turned into a profit, and the worst days.</Info></div>
+    <div className="tiles adj-tiles" id="adj-tiles">
+      <div className="tile" data-k="legs"><span>Made by the adjustment legs</span><b className={f.legs_money >= 0 ? "up" : "down"}>{inr(Math.round(f.legs_money))}</b><small className="muted">{f.legs_opened} legs opened</small></div>
+      <div className="tile" data-k="rescued"><span>Rescued trades <Info label="Rescued trades">Trades that lost money in your quant and made money with the adjustment.</Info></span><b>{f.rescued}</b><small className="muted">loss saved {inr(Math.round(f.loss_saved))}</small></div>
+      <div className="tile" data-k="hit"><span>Helped / hurt <Info label="Helped / hurt">Of the trades the adjustment changed: how many ended better and how many worse, and what the worse ones cost.</Info></span><b>{f.improved} / {f.worse}</b><small className="muted">{f.hit_rate != null ? `${f.hit_rate}% helped · cost ${inr(Math.round(f.cost))}` : "—"}</small></div>
+      <div className="tile" data-k="cvar"><span>Worst days <Info label="Worst days">The average of the worst 5% of days (what a bad day costs, on average): your quant → with the adjustment.</Info></span><b>{inr(Math.round(f.cvar_before))} → {inr(Math.round(f.cvar_after))}</b></div>
+    </div>
+  </div>;
+}
+
+function AdjStats({ src }) {               // what each adjustment did, for the final pick and for each family's best
+  const [k, setK] = useState(src[0][0]);
+  const cur = src.find(x => x[0] === k) || src[0], st = cur[2].filter(x => x.trades > 0 || x.legs > 0);
+  const anyLegs = st.some(x => x.legs > 0), anyClosed = st.some(x => x.closed > 0);
+  return <div className="card c-pad" id="adj-stats">
+    <div className="c-h"><h3>What each adjustment did</h3>
+      {src.length > 1 && <Seg id="adj-stats-pick" value={cur[0]} onChange={setK} options={src.map(x => [x[0], x[1]])}/>}
+      <Info label="What each adjustment did">Every trade worked out as an ordinary backtest over the whole period. "Acted on" = the trades where the adjustment opened or
+        closed a leg; its own legs are counted on their own, then the whole trades (every leg added up), and against the same trades in your quant as it is.</Info></div>
+    {cur[3] && <small className="muted" data-stats-what>{cur[3]}</small>}
+    {st.length ? <div className="opt-tbox"><div className="tw"><table className="t" id="adj-stats-t"><thead><tr><th></th>{st.map(x => <th key={x.name} className="num">{x.name}</th>)}</tr></thead>
+      <tbody>{ADJ_ROWS.filter(r => r[3] == null || (r[3] ? anyLegs : anyClosed)).map(([l, fn, tip, , sign]) => <tr key={l}><td>{l}{tip && <> <Info label={l}>{tip}</Info></>}</td>
+        {st.map(x => { const v = sign ? sign(x) : 0; const off = (l.includes("leg") && !x.legs) || (l === "Legs it closed" && !x.closed);
+          return <td key={x.name} className={`num ${off ? "muted" : v > 0 ? "up" : v < 0 ? "down" : ""}`}>{off ? "—" : fn(x)}</td>; })}</tr>)}</tbody></table></div></div>
+      : <p className="muted small">It never acted on a trade.</p>}
+  </div>;
+}
+
+function AdjAlts({ a, run }) {             // the other good choices (owner 2026-12-15: "a few best others, with the original, Kelly and everything")
+  const cur = a.current, alts = a.alternatives || [];
+  if (!alts.length) return null;
+  const cells = r => <><td className="num">{inr(Math.round(r.profit))}</td><td className="num">{inr(Math.round(r.max_dd))}</td><td className="num">{r.kelly}</td>
+    <td className="num">{r.win_pct}%</td><td className="num">{r.trades}</td></>;
+  return <div className="card c-pad" id="adj-alts">
+    <div className="c-h"><h3>Other good choices</h3><span className="chip">{alts.length}</span>
+      <Info label="Other good choices">The best settings of every ready-made adjustment tried, ranked together by your goals on the days used to choose. The numbers are the whole
+        period; "Unseen" = the days kept aside. ✓ = better than your quant now in every way (more profit, a Kelly as good, no bigger fall, no fade). Run any of them as a new quant.</Info></div>
+    <div className="opt-tbox"><div className="tw"><table className="t" id="adj-alts-t"><thead><tr><th>#</th><th>Adjustment</th><th className="num">Profit</th><th className="num">Max drawdown</th>
+      <th className="num">Kelly</th><th className="num">Win %</th><th className="num">Trades</th><th className="num">Unseen profit</th><th className="num">Robust</th><th>Better than now</th><th/></tr></thead>
+      <tbody><tr className="muted" data-alt="now"><td>—</td><td>Your quant as it is</td>{cells(cur.all)}<td className="num">{inr(Math.round(cur.unseen.profit))}</td><td className="num">—</td><td>—</td><td/></tr>
+        {alts.map((x, i) => <tr key={i} data-alt={i} title={x.words}><td>{i + 1}</td><td><b>{x.name}</b> · {x.label}<small className="muted" style={{ display: "block" }}>{x.words}</small></td>
+          {cells(x.all)}<td className={`num ${x.unseen.profit >= cur.unseen.profit ? "up" : "down"}`}>{inr(Math.round(x.unseen.profit))}</td>
+          <td className="num">{x.robust != null ? Math.round(x.robust) : "—"}</td><td>{x.beats ? <span className="up">✓</span> : <span className="muted">✗{x.fade ? " fading" : ""}</span>}</td>
+          <td><button type="button" className="sm" data-alt-run={i} onClick={() => run(x.quant, `${x.name.toLowerCase()} ${i + 1}`)}>Run ↗</button></td></tr>)}</tbody></table></div></div>
+  </div>;
+}
+
+function AdjMode({ m, cur }) {             // what the Optimization / the Mutation did (owner 2026-12-15: "bring both under the adjustment")
+  if (!m) return null;
+  const ch = m.changes || [], rm = m.removed || [], ad = m.added || [];
+  const none = !rm.length && !ad.length && !ch.length && !m.dropped_indicators;
+  return <div className="card c-pad" id="adj-mode" data-mode={m.mode}>
+    <div className="c-h"><h3>What the {m.name.toLowerCase()} did</h3>
+      {m.tested != null && <span className="chip">{m.tested.toLocaleString("en-IN")} tested</span>}
+      {m.picked ? <span className="chip ok" id="adj-mode-picked">✓ Chosen as the final pick</span> : m.why ? null : <span className="chip" id="adj-mode-picked">Not chosen{m.beats === false ? " — not better than now" : " — the ready-made pick stays better"}</span>}
+      <Info label={`About the ${m.name.toLowerCase()}`}>{m.mode === "optimize" ? "It started from " + (m.start || "the best adjustment") + ", switched off each adjustment condition in turn and removed those your quant does as well without (never an \"already exited\" check, never an adjustment's last condition; your entry, exit and legs never change), left out the indicators nothing reads any more, then tuned every adjustment number together."
+        : "It started from " + (m.start || "the best adjustment") + " and searched, by a genetic search, up to 3 indicator conditions" + " to add to the adjustment that opens a leg, then tuned the numbers."} Every decision is made on the days used to choose; the unseen days are shown as they are.</Info></div>
+    {m.why ? <p className="muted small" id="adj-mode-why">Nothing to work on: {m.why}.</p>
+      : none ? <p className="muted small" id="adj-mode-none">Nothing changed: no condition could go without a loss, and no number or {m.mode === "mutate" ? "added indicator" : "change"} did better.{m.generations ? ` ${m.tried} mixes tried over ${m.generations} rounds.` : ""}</p>
+      : <ul className="adj-words" id="adj-mode-list">
+        {rm.map((x, i) => <li key={"r" + i} data-ch="removed"><b className="down">Removed</b> — {x}</li>)}
+        {m.dropped_indicators > 0 && <li data-ch="dropped"><b className="muted">Left out</b> — {m.dropped_indicators} indicator{m.dropped_indicators === 1 ? "" : "s"} nothing reads any more</li>}
+        {ad.map((x, i) => <li key={"a" + i} data-ch="added"><b className="up">Added</b> — {x}</li>)}
+        {ch.map((x, i) => <li key={"c" + i} data-ch="changed"><b>{x.label}</b> — {x.from} → {x.to}</li>)}</ul>}
+    {m.ranked && <small className="muted" id="adj-mode-res">On the days used to choose: profit {inr(Math.round(m.ranked.profit))} (your quant {inr(Math.round(cur.ranked.profit))}), max drawdown {inr(Math.round(m.ranked.max_dd))}
+      ({inr(Math.round(cur.ranked.max_dd))}) · unseen profit {inr(Math.round(m.unseen.profit))} ({inr(Math.round(cur.unseen.profit))}){m.fade ? " · fading lately" : ""}.</small>}
+  </div>;
+}
+
+function AdjReport({ rep, run }) {
+  const a = rep.adjres, f = a.final, cur = a.current, cv = a.curves;
+  const statSrc = [...(f && f.per_adj ? [["final", "The final pick", f.per_adj, "Every adjustment of the final pick, your own ones included."]] : []),
+    ...a.templates.filter(t => t.stats && t.stats.length).map(t => [`${t.fam}:${t.key}`, ADJ_NAME[t.fam], t.stats, `${ADJ_NAME[t.fam]}'s best: ${t.label}${t.words ? " — " + t.words : ""}${t.beats ? "" : " (not better than now on its own)"}`])];
+  const delta = (x, y, lowGood) => { const d = y - x; return <b className={d === 0 ? "" : (d > 0) !== !!lowGood ? "up" : "down"}>{d > 0 ? "+" : ""}{inr(Math.round(d))}</b>; };
+  const rows = [["Profit", "profit"], ["Max drawdown", "max_dd", true], ["Kelly", "kelly"], ["Win %", "win_pct"], ["Trades", "trades"]];
+  const held = f && f.unseen.profit >= cur.unseen.profit, ddLess = f && f.dd_removed > 0;
+  const pills = f ? [["beats", true, "Better than your quant on the days used to choose"], ["unseen", held, held ? "As good or better on the unseen days" : "Weaker on the unseen days"],
+    ["dd", ddLess, ddLess ? "Less drawdown over the whole period" : "A deeper drawdown over the whole period"], ["rescued", f.rescued > 0, `${f.rescued} losing trade${f.rescued === 1 ? "" : "s"} turned into a profit`]] : [];
+  const V = !f ? ["bad", "No adjustment beat your quant as it is", "Every family's adjustments were tried; none was better in every way on the days used to choose. Your quant stays as it is — or edit and run again without \"Only better than now\" to see the best ones anyway."]
+    : held && ddLess ? ["ok", `${f.name}: better than your quant`, "Better on the days used to choose, and it held up on the unseen days with less drawdown. Run it as a new quant and look through its trades."]
+      : ["wait", `${f.name}: better on the chosen days, with warnings`, "It beat your quant on the days used to choose, but not everything held up — read the checks before you trust it."];
+  return (<>
+    <div className={`card c-pad opt-verdict v-${V[0]}`} id="adj-verdict">
+      <div className="opt-v1"><i className="opt-dot"/><b id="opt-verdict">{V[1]}</b>
+        <Info label="About the verdict">{V[2]} {a.used.toLocaleString("en-IN")} settings tested over {a.templates.length} ready-made adjustments. Chosen on the first part
+          of the period only; the unseen days are shown as they are.</Info>
+        <ul className="opt-pills" id="adj-checks">{pills.map(([k, ok, t]) => <li key={k} data-check={k} className={ok ? "ok" : "no"}>{ok ? "✓" : "✗"} {t}</li>)}</ul>
+        {f && <button type="button" className="primary sm" id="adj-run" onClick={() => run(f.quant, `with ${f.name.toLowerCase()}`)}>Run as a new quant ↗</button>}</div>
+      {Object.keys(a.skipped || {}).length > 0 && <small className="muted" id="adj-skipped">Not tried: {Object.values(a.skipped).map(x => `${x.name} (${x.why})`).join(" · ")}</small>}
+    </div>
+    <AdjMode m={a.mode_res} cur={cur}/>
+    {f && <div className="card c-pad" id="adj-final">
+      <div className="c-h"><h3>Your quant vs with the adjustment</h3></div>
+      <ul className="adj-words" id="adj-words">{f.words.map((w, i) => <li key={i}><b>{f.labels[i]}</b> — {w}</li>)}</ul>
+      <VsChart days={cv.days} now={cv.base.map((v, i) => [i, v])} opt={cv.new.map((v, i) => [i, v])} mark={cv.days[cv.split]} nowName="Your quant" optName="With the adjustment"/>
+      <div className="tiles adj-tiles" id="adj-tiles">
+        <div className="tile" data-k="profit"><span>Profit added</span>{delta(0, f.profit_added)}</div>
+        <div className="tile" data-k="dd"><span>{f.dd_removed < 0 ? "Drawdown added" : "Drawdown removed"}</span><b className={f.dd_removed > 0 ? "up" : f.dd_removed < 0 ? "down" : ""}>{inr(Math.abs(Math.round(f.dd_removed)))}{f.dd_removed_pct != null ? ` · ${Math.abs(f.dd_removed_pct)}%` : ""}</b></div>
+        <div className="tile" data-k="rescued"><span>Rescued trades <Info label="Rescued trades">Trades that lost money in your quant and made money with the adjustment.</Info></span><b>{f.rescued}</b></div>
+        <div className="tile" data-k="legs"><span>Made by the adjustment legs</span><b className={f.legs_money >= 0 ? "up" : "down"}>{inr(Math.round(f.legs_money))}</b><small className="muted">{f.legs_opened} legs opened</small></div>
+        <div className="tile" data-k="hit"><span>Helped / hurt <Info label="Helped / hurt">Of the trades the adjustment changed: how many ended better and how many worse, and what the worse ones cost.</Info></span><b>{f.improved} / {f.worse}</b><small className="muted">{f.hit_rate != null ? `${f.hit_rate}% helped · cost ${inr(Math.round(f.cost))}` : "—"}</small></div>
+        <div className="tile" data-k="cvar"><span>Worst days <Info label="Worst days">The average of the worst 5% of days (what a bad day costs, on average).</Info></span><b>{inr(Math.round(f.cvar_before))} → {inr(Math.round(f.cvar_after))}</b></div>
+      </div>
+      <div className="opt-tbox"><div className="tw"><table className="t" id="adj-side"><thead><tr><th></th><th className="num">Your quant</th><th className="num">With it</th><th className="num">Unseen: yours</th><th className="num">Unseen: with it</th></tr></thead>
+        <tbody>{rows.map(([l, k, lo]) => <tr key={k}><td>{l}</td><td className="num">{k === "kelly" || k === "win_pct" || k === "trades" ? cur.all[k] : inr(cur.all[k])}</td>
+          <td className="num">{k === "kelly" || k === "win_pct" || k === "trades" ? f.all[k] : inr(f.all[k])}</td>
+          <td className="num">{k === "kelly" || k === "win_pct" || k === "trades" ? cur.unseen[k] : inr(cur.unseen[k])}</td>
+          <td className={`num ${(f.unseen[k] > cur.unseen[k]) !== !!lo && f.unseen[k] !== cur.unseen[k] && k !== "trades" ? "up" : ""}`}>{k === "kelly" || k === "win_pct" || k === "trades" ? f.unseen[k] : inr(f.unseen[k])}</td></tr>)}</tbody></table></div></div>
+    </div>}
+    {statSrc.length > 0 && <AdjStats src={statSrc}/>}
+    <AdjAlts a={a} run={run}/>
+    <div className="card c-pad" id="adj-tried">
+      <div className="c-h"><h3>What was tried</h3><Info label="What was tried">Each ready-made adjustment with its best numbers (by your goals, on the days used to choose). ★ = its family's
+        winner; the final pick is the best of the winners and of the winners all together.</Info></div>
+      <div className="opt-tbox"><div className="tw"><table className="t" id="adj-table"><thead><tr><th>Family</th><th>Adjustment</th><th>Numbers tried</th><th className="num">Tested</th><th className="num">Profit (chosen days)</th>
+        <th className="num">Max DD</th><th className="num">Unseen profit</th><th>Better than now</th></tr></thead>
+        <tbody><tr className="muted"><td>—</td><td>Your quant as it is</td><td/><td className="num">—</td><td className="num">{inr(cur.ranked.profit)}</td><td className="num">{inr(cur.ranked.max_dd)}</td><td className="num">{inr(cur.unseen.profit)}</td><td>—</td></tr>
+          {a.templates.map(t => <tr key={t.fam + t.key} data-tpl={t.key} title={t.words || t.why || ""}><td>{ADJ_NAME[t.fam]}</td><td>{t.winner ? "★ " : ""}{t.label}{t.words ? <small className="muted" style={{ display: "block" }}>{t.words}{t.beats === false ? " · its best, not better than now" : ""}</small> : null}</td>
+            <td className="adj-rng" data-ranges>{(t.ranges || []).map(r => <small key={r.label} style={{ display: "block" }}>{r.label}: {r.lo === r.hi ? r.lo : `${r.lo} – ${r.hi}`} <span className="muted">({r.n})</span></small>)}</td>
+            <td className="num">{(t.tested || 0).toLocaleString("en-IN")}</td><td className="num">{t.ranked ? inr(t.ranked.profit) : "—"}</td><td className="num">{t.ranked ? inr(t.ranked.max_dd) : "—"}</td>
+            <td className="num">{t.unseen ? inr(t.unseen.profit) : "—"}</td><td>{t.ranked ? (t.beats ? "✓" : "✗") : t.why ? "not tried" : "none found"}</td></tr>)}</tbody></table></div></div>
+    </div>
+  </>);
+}
+
 function FinderReport({ rep, st0, st, knobs, okTop, runAs, busy, err }) {
   const sm = rep.summary, c = rep.corr || {}, cf = rep.corrfind, te = rep.top_equity, T = st0.target;
   const corrT = c.target != null ? c.target : (st0.corr || {}).target;
@@ -1096,9 +1393,11 @@ function Report({ job, q }) {
     } catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); }
   };
   if (rep.agent) return <AgentReport ag={rep.agent} rep={rep}/>;   // (the agent's own page: no "your quant now", no step internals)
+  if (rep.adjres && !rep.adjres.sensed) return <AdjReport rep={rep} run={runQuant}/>;     // (an Adjustment Research before 15 Dec round 3: its own page)
+  const ar = rep.adjres, arSrc = ar ? adjStatSrc(ar) : [];
   if (rep.corr_refs && st0.corr) return <FinderReport rep={rep} st0={st0} st={st} knobs={knobs} okTop={okTop} runAs={runAs} busy={busy} err={err}/>;
   const b = sm.robust || okTop[0], best = sm.best;
-  if (!best || !b) return <>{rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut}/>}<div className="card c-pad"><div className="err-box">{!sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
+  if (!best || !b) return <>{rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}{ar && <AdjSense a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}<div className="card c-pad"><div className="err-box">{ar && !au ? "This quant has no adjustment number to search (no adjustment of the families chosen, and no ready-made one fitted). Tick other families, or check the quant's legs." : !sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
     : sm.only_better ? "No setting beat your quant as it is now in every way (more profit, a Kelly as good, a drawdown as small, no recent fade) — your quant is already the best of what was tried. Edit and run again without \"Only better than now\" to see the best ones anyway."
     : `No setting had at least ${st.min_trades} trades in the first part of the period — lower "Fewest trades to count", or widen the dates.`}</div></div></>;
   const w = rep.walk, mc = rep.mc, te = rep.top_equity, cur = rep.current;
@@ -1128,8 +1427,9 @@ function Report({ job, q }) {
       {err && <div className="err-box" role="alert">{err}</div>}
     </div>
 
-    {rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}
-    {au && !rep.agent && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut}/>}
+    {rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}
+    {au && !rep.agent && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}
+    {ar && <AdjSense a={ar}/>}
     <div className="card c-pad" id="opt-compare">
       <div className="c-h"><h3 id="opt-compare-h">Old quant vs researched</h3>
         <Info label="About this comparison">Your quant exactly as it is, and one optimized setting, both over the same days. "Unseen days" = the last {100 - Math.round(100 * rep.in_days / (rep.in_days + rep.out_days))}% of the
@@ -1153,6 +1453,7 @@ function Report({ job, q }) {
       </div>
     </div>
 
+    {ar && <AdjLegs a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}
     <div className="card c-pad" id="opt-top">
       <div className="c-h"><h3>Ranking</h3><span className="chip">{sm.tested.toLocaleString("en-IN")} tested · {sm.valid.toLocaleString("en-IN")} with enough trades{sm.better != null ? ` · ${sm.better.toLocaleString("en-IN")} better than now` : ""}</span>
         {okTop[0] && okTop[0].recent && <Seg id="opt-better-f" value={better ? "b" : "a"} onChange={v => setBetter(v === "b")} options={[["b", "Better than now"], ["a", "All"]]}/>}
@@ -1161,6 +1462,7 @@ function Report({ job, q }) {
       {better && !okTop.some(r => r.beats) && <p className="muted small">None of the top settings is better than your quant now in every way. Choose All to see them.</p>}
       <Ranking rows={better ? okTop.filter(r => r.beats) : okTop} knobs={knobs} T={T} sel={keyOf(s.combo)} onSel={showSel} onRun={runAs} busy={busy} te={te} tl={rep.top_lines} mark={rep.split_day}/>
     </div>
+    {ar && <AdjAlts a={ar} run={runQuant}/>}
 
     <h3 className="sw-h">Can you trust it?</h3>
     {/* owner 2026-11-28: "remove this part, put it somewhere else" — the four answers moved here from above the profit chart */}
@@ -1254,14 +1556,17 @@ function prefillOf(job, q, knobs) {
     }
   });
   const o = rq || {};
-  return { id: job.id, on, rg, scope, miss, rebuilt, noFade: rq && rq.no_fade != null ? rq.no_fade : (st.no_fade != null ? !!st.no_fade : null), sbudget: ["smartauto", "genmut", "corrfind", "agent"].includes(st.method) ? st.budget : null, allow: st.allow || null, aim: (rq && rq.focus) || st.focus ? `f:${(rq && rq.focus) || st.focus}` : (rq && rq.aim) || st.aim || "better", goals: (o.goals || st.goals || []).length ? (o.goals || st.goals) : ["smooth", "drawdown", "profit"],
+  return { id: job.id, on, rg, scope, miss, rebuilt, noFade: rq && rq.no_fade != null ? rq.no_fade : (st.no_fade != null ? !!st.no_fade : null), sbudget: ["smartauto", "genmut", "corrfind", "agent", "adjres"].includes(st.method) ? st.budget : null, allow: st.allow || null, aim: (rq && rq.focus) || st.focus ? `f:${(rq && rq.focus) || st.focus}` : (rq && rq.aim) || st.aim || "better", goals: (o.goals || st.goals || []).length ? (o.goals || st.goals) : ["smooth", "drawdown", "profit"],
+    gt: o.goal_targets ? { trades: o.goal_targets.trades != null ? String(o.goal_targets.trades) : "", kelly: o.goal_targets.kelly != null ? String(o.goal_targets.kelly) : "" } : null,
     method: o.method || st.method || "auto", budget: o.budget || st.budget || 300, oos: o.oos_pct || st.oos_pct || 30, minT: o.min_trades || st.min_trades || 20,
     slip: String(o.slippage_pct != null ? o.slippage_pct : ((st.base.options || {}).slippage_pct || 0)), onlyBetter: (rq ? o.only_better : st.only_better) !== false,
+    adjFocus: o.adj_focus || st.adj_focus || null, adjShares: o.adj_shares || null, abudget: st.method === "adjres" ? st.budget : null,
+    adjMode: o.adj_mode || st.adj_mode || null, adjMath: o.adj_math != null ? o.adj_math : st.adj_math != null ? st.adj_math : null, adjWhen: o.adj_when || st.adj_when || null,
     recent: o.recent_pct || st.recent_pct || 20, corr: o.corr_refs && o.corr_refs.length ? { refs: o.corr_refs, target: o.corr_target != null ? o.corr_target : 0.3, from: o.period_from || null, to: o.period_to || null,
       math: !!(o.allow && o.allow.math) } : null };
 }
 
-export function Optimise({ id, job: jobId, from, corr }) {
+export function Optimise({ id, job: jobId, from, corr, adj }) {
   const [q, setQ] = useState(null), [list, setList] = useState([]), [job, setJob] = useState(null), [run, setRun] = useState(null), [err, setErr] = useState("");
   // the admin's limits decide the budget chips: nothing of the setup is drawn until they are known (owner 2026-12-05: "at first only 1 L, other
   // options after a few minutes" — it drew with a 2-lakh default and never asked again when the first answer failed)
@@ -1308,14 +1613,14 @@ export function Optimise({ id, job: jobId, from, corr }) {
         <tbody>{shown.map(x => { const b = x.summary && x.summary.best;
           return <tr key={x.id} data-opt={x.id} className={`click ${+jobId === x.id ? "picked" : ""}`} onClick={() => open(x.id)}>
             <td><button type="button" className={`star-b${x.starred ? " on" : ""}`} aria-label={x.starred ? `Unstar O${x.id}` : `Star O${x.id}`} title={x.starred ? "Starred — click to unstar" : "Star this optimization"} onClick={e => star(x, e)}>{x.starred ? "★" : "☆"}</button></td>
-            <td><b>O{x.id}</b></td><td>{fmtDT(x.created_at)}</td><td className="opt-knobs" title={(x.knobs || []).join(" · ")}>{x.corr ? <span><b>Non-correlated finder</b> · against {x.corr.join(", ")}</span> : x.method === "genmut" ? <span><b>Genetic mutation</b> · it built the quant</span> : x.method === "smartauto" ? <span><b>Genetic optimization</b> · it chose the numbers</span> : (x.knobs || []).join(" · ")}</td><td>{x.goals && x.goals.length ? goalsText(x.goals) : TNAME[x.target]}</td><td className="num">{x.summary ? (x.summary.tested_all || x.summary.tested).toLocaleString("en-IN") : "—"}</td>
+            <td><b>O{x.id}</b></td><td>{fmtDT(x.created_at)}</td><td className="opt-knobs" title={(x.knobs || []).join(" · ")}>{x.corr ? <span><b>Non-correlated finder</b> · against {x.corr.join(", ")}</span> : x.method === "adjres" ? <span><b>Adjustment research</b> · {x.adj_mode === "optimize" ? "+ optimization" : x.adj_mode === "mutate" ? "+ mutation" : "your adjustments and the ready-made ones"}</span> : x.method === "genmut" ? <span><b>Genetic mutation</b> · it built the quant</span> : x.method === "smartauto" ? <span><b>Genetic optimization</b> · it chose the numbers</span> : (x.knobs || []).join(" · ")}</td><td>{x.goals && x.goals.length ? goalsText(x.goals) : TNAME[x.target]}</td><td className="num">{x.summary ? (x.summary.tested_all || x.summary.tested).toLocaleString("en-IN") : "—"}</td>
             <td className="num">{x.ms ? clockS(x.ms / 1000) : "—"}</td>
             <td className="num">{b ? fmtT(x.target, b.is[x.target]) : "—"}</td><td>{b ? (b.holds ? <span className="up">✓ held up</span> : <span className="down">✗ did not</span>) : "—"}</td>
             <td><StatusChip status={x.status} progress={x.progress}/></td>
             <td><button type="button" className="ghost sm" data-edit={x.id} title="Open this optimization's setup filled in — change it and run it as a new optimization" onClick={e => edit(x.id, e)}>Edit</button></td></tr>; })}
           {!shown.length && <tr><td colSpan={11} className="muted">No starred optimization yet — click ☆ on a row.</td></tr>}</tbody></table></div>
     </div>}
-    {!jobId && (!from || pre) && (lim ? <Setup key={(from || "new") + (corr ? "c" : "")} q={q} info={info} lim={lim} list={list} pre={pre} corr={corr} onStarted={rid => { loadList(); open(rid); }}/>
+    {!jobId && (!from || pre) && (lim ? <Setup key={(from || "new") + (corr ? "c" : "")} q={q} info={info} lim={lim} list={list} pre={pre} corr={corr} adj={adj} onStarted={rid => { loadList(); open(rid); }}/>
       : <div className="card c-pad row" id="opt-lim-wait" style={{ gap: 10, alignItems: "center" }}><span className="muted">{limErr ? "Lens could not be reached for your search limits — trying again…" : "Getting your search limits…"}</span>
         {limErr && <button type="button" className="ghost sm" onClick={loadLim}>Try again</button>}</div>)}
     {!jobId && from && !pre && !err && <p className="muted">Loading O{from}'s setup…</p>}
@@ -1335,7 +1640,7 @@ export function Optimise({ id, job: jobId, from, corr }) {
         {!live && job.strategy.method !== "agent" && <button type="button" className="ghost sm" id="opt-edit" title="Its setup filled in: change the numbers, ranges or goals and run it as a new optimization (this one stays as it is)"
           onClick={() => edit(job.id)}>Edit and run again</button>}</div>
       {live && <Progress job={job} model={timeModel(list, info, job.strategy.method)}/>}
-      <small className="muted">{["smartauto", "genmut", "corrfind", "agent"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · ranked by {job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
+      <small className="muted">{["smartauto", "genmut", "corrfind", "agent", "adjres"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "adjres" ? `Adjustment research (${(job.strategy.adj_focus || []).map(f => ADJ_NAME[f]).join(", ")})${job.strategy.adj_mode === "optimize" ? " + Optimization" : job.strategy.adj_mode === "mutate" ? ` + Mutation${(job.strategy.allow && job.strategy.allow.math === false) || job.strategy.adj_math === false ? " (no Math)" : ""}` : ""}${job.strategy.adj_when === "after" && (job.strategy.adj_focus || []).includes("reverse") ? " · reverse trade only after your trade closes" : ""}` : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · ranked by {job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "adjres" ? (job.strategy.adj_mode && job.strategy.adj_mode !== "ready" ? "your adjustments and the ready-made ones, then the adjustments worked on — your entry, exit and legs unchanged" : "your adjustments and the ready-made ones — your entry, exit and legs unchanged") : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
         {job.message && !live ? ` · ${job.message}` : ""}</small>
       {job.status === "failed" && <div className="err-box">{job.message}</div>}
     </div>}

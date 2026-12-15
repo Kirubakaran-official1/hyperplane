@@ -657,6 +657,7 @@ class Smart:
         self.budget, self.used = int(job["budget"]), 0
         self.tm = {"quick": 0.0, "grid_load": 0.0, "grid_test": 0.0, "grid_report": 0.0, "grid_other": 0.0, "grids": 0}   # where the time goes
         self.goals = [g for g in (job.get("goals") or []) if g in O.GOALS] or ["smooth", "drawdown", "profit"]
+        self.tg = O.targets({**job, "goals": self.goals})                # owner 2026-12-15: "trades around N" / "Kelly at least K"
         self.allow = {"remove": True, "add": True, "target": True, **(job.get("allow") or {})}
         # owner 2026-12-05: what it may change — "entry" (the Entry's conditions and the indicators only it reads), "exit" (the Exit's
         # conditions, the stop loss, trailing, targets and the indicators only the Exit reads) or "both"
@@ -959,16 +960,27 @@ class Smart:
     def rel(self, r, ref, part=0):
         """per goal: how much better r is than ref on a part (0 ranked days · 1 unseen days), as a share, −1 … +1"""
         out = {}
+        tn = self.tg.get("trades")
         for g in self.goals:
             f, sign = O.GOALS[g]
             a, b = r[part * O.NF + O.FIELDS.index(f)], ref[part * O.NF + O.FIELDS.index(f)]
-            out[g] = max(-1.0, min(1.0, sign * (a - b) / max(abs(b), 1e-6)))
+            if g == "trades" and tn:                               # "trades around N": the step closer to N, as a share of N
+                out[g] = max(-1.0, min(1.0, (abs(b - tn) - abs(a - tn)) / tn))
+            else:
+                out[g] = max(-1.0, min(1.0, sign * (a - b) / max(abs(b), 1e-6)))
         return out
+
+    def under_k(self, r):
+        """below "Kelly at least K" on the ranked days: never chosen"""
+        k = self.tg.get("kelly")
+        return k is not None and not r[O.FIELDS.index("kelly")] >= k
 
     def J(self, r, ref):
         """one number: the goals (in their order) — and Kelly, which "better than now in every way" also asks for. Aiming to remove the fade:
         60 % the steadiness over the whole period (every piece earning, the recent part as the earlier), 20 % the whole period's profit, 20 %
         its worst fall"""
+        if self.under_k(r):
+            return -10.0
         if self.fade_aim:
             return 0.6 * (self.steady(r) - self.steady(ref)) + 0.2 * self.rel_all(r, ref, "profit") + 0.2 * self.rel_all(r, ref, "max_dd", -1)
         j = 0.0                                                    # added in order, as core/src/gm.rs — never sum(): Python 3.12's sum()
@@ -1397,8 +1409,9 @@ class Smart:
         its own notes, journey and memory; it may test `cap` settings in its grids."""
         saved = (self.steps, self.journey, self.tabu, self.exits_done)
         self.steps, self.journey, self.tabu, self.exits_done, self.exits_added = [], [], set(), set(), []
-        s, ref = copy.deepcopy(base0), self.cur
-        self.snap("Your quant now", s, ref)
+        # (the Adjustment Research starts a path from its ready-made pick, judged against your quant as it is: start_ref / start_label)
+        s, ref = copy.deepcopy(base0), (self.start_ref if getattr(self, "start_ref", None) is not None else self.cur)
+        self.snap(getattr(self, "start_label", None) or "Your quant now", s, ref)
         built = []
         start = self.used
         pool, removed_all, back_all, scale, rnd, imp = [], [], [], 1.0, 0, {}
@@ -1484,7 +1497,7 @@ class Smart:
         if not ends:
             raise Invalid("Too little budget or time for the genetic optimization — give it more settings")
         if O.STRICT and not self.fade_aim and len(ends) > 1:        # (owner 2026-12-05: the goals in strict order between the paths' ends)
-            for e_, sv in zip(ends, O.score(np.array([e_["ref"][:O.NF] for e_ in ends]), self.goals)):
+            for e_, sv in zip(ends, O.score(np.array([e_["ref"][:O.NF] for e_ in ends]), self.goals, self.tg)):
                 e_["_strict"] = float(sv)
         win = max(ends, key=self._better_end)
         s, ref, imp = win["s"], win["ref"], win["imp"]

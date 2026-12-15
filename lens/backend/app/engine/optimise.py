@@ -58,6 +58,31 @@ GOALS = {"smooth": ("smooth", 1), "drawdown": ("max_dd", -1), "profit": ("profit
          "trades": ("trades", -1), "win": ("win_pct", 1), "ratio": ("ratio", 1)}
 
 
+def targets(job):
+    """owner 2026-12-15 ("if i choose the less trades … the option to bring the trades count … same for the kelly"): the optional goal
+    targets — "trades around N" (with Fewer trades) and "Kelly at least K" (with Good Kelly); none given = exactly as before"""
+    t, g = job.get("goal_targets") or {}, set(job.get("goals") or [])
+    n, k = t.get("trades"), t.get("kelly")
+    return {**({"trades": float(n)} if n and "trades" in g else {}), **({"kelly": float(k)} if k is not None and "kelly" in g else {})}
+
+
+def gcol(block, g, tg=None):
+    """a goal's column, higher = better: "trades around N" = −|trades − N| ÷ N (the closer the better); "Kelly at least K": −∞ below K"""
+    f, sign = GOALS[g]
+    x = np.asarray(block[:, FIELDS.index(f)], np.float64)
+    x = -np.abs(x - tg["trades"]) / tg["trades"] if (tg and g == "trades" and "trades" in tg) else sign * x
+    if tg and "kelly" in tg:
+        x = np.where(np.asarray(block[:, FIELDS.index("kelly")], np.float64) >= tg["kelly"], x, -np.inf)
+    return x
+
+
+def _below(block, tg):
+    """the settings under "Kelly at least K" (not ranked: their ranking number is 0)"""
+    if not tg or "kelly" not in tg:
+        return None
+    return ~(np.asarray(block[:, FIELDS.index("kelly")], np.float64) >= tg["kelly"])
+
+
 FOCUS = ("trades", "drawdown", "profit", "kelly")                  # the one number to improve (job["focus"])
 FOCUS_TOL = 0.02                                                   # … while profit, Kelly and the worst fall each stay within 2 % of now
 
@@ -136,14 +161,13 @@ STRICT = os.environ.get("LENS_STRICT", "1") != "0"
 BAND = 0.05
 
 
-def strict_keys(block, goals):
+def strict_keys(block, goals, tg=None):
     """the sort keys of the strict order (lower = better): per goal but the last its band step (0 = within 5 % of the best of the settings
     alike on every goal before it), the last goal's value, then the Sharpe ratio"""
     n = len(block)
     xs = []
     for g in goals:
-        f, sign = GOALS[g]
-        x = sign * np.asarray(block[:, FIELDS.index(f)], np.float64)
+        x = gcol(block, g, tg)
         xs.append(np.where(np.isfinite(x), x, -np.inf))
     sh = np.asarray(block[:, FIELDS.index("sharpe")], np.float64)
     keys, grp = [], np.zeros(n, np.int64)
@@ -167,7 +191,7 @@ def strict_keys(block, goals):
     return keys
 
 
-def score_strict(block, goals, rust=None):
+def score_strict(block, goals, rust=None, tg=None):
     """the strict order as the ranking number: 100 = first … 0 = last; settings equal on every key share their place. On the Rust core
     (rep.rs lc_strict, the same float steps — rep_unit / strict_cmp check it equals this numpy reference); rust=False: numpy"""
     n = len(block)
@@ -178,12 +202,11 @@ def score_strict(block, goals, rust=None):
     if (_rep() if rust is None else rust) and hasattr(core.LIB, "lc_strict"):
         xs = []
         for g in goals:
-            f, sign = GOALS[g]
-            x = sign * np.asarray(block[:, FIELDS.index(f)], np.float64)
+            x = gcol(block, g, tg)
             xs.append(np.where(np.isfinite(x), x, -np.inf))
         r = core.strict_place(xs, np.asarray(block[:, FIELDS.index("sharpe")], np.float64), BAND)
         return np.round(100 * (1 - r / (n - 1)), 1)
-    keys = strict_keys(block, goals)
+    keys = strict_keys(block, goals, tg)
     order = np.lexsort(keys[::-1])                                 # (np.lexsort: its last key is the first)
     new = np.zeros(n, bool)
     new[0] = True
@@ -198,18 +221,22 @@ def score_strict(block, goals, rust=None):
     return np.round(100 * (1 - r / (n - 1)), 1)
 
 
-def score(block, goals):
+def score(block, goals, tg=None):
     """the ranking number (0 – 100) of rows of numbers (each row: FIELDS): the goals in strict order (above); LENS_STRICT=0: the goals'
-    standings in their order — 75 %, and 25 % the standing of the Sharpe ratio (a steady daily edge)"""
+    standings in their order — 75 %, and 25 % the standing of the Sharpe ratio (a steady daily edge). tg: the goal targets (targets())"""
     if STRICT and goals:
-        return score_strict(block, goals)
-    out = np.zeros(len(block))
-    for w, g in zip(weights(goals), goals):
-        f, sign = GOALS[g]
-        out += w * pct(sign * block[:, FIELDS.index(f)])
-    if STEADY:
-        out = 0.75 * out + 0.25 * pct(block[:, FIELDS.index("sharpe")])
-    return np.round(100 * out, 1)
+        out = score_strict(block, goals, tg=tg)
+    else:
+        out = np.zeros(len(block))
+        for w, g in zip(weights(goals), goals):
+            out += w * pct(gcol(block, g, tg))
+        if STEADY:
+            out = 0.75 * out + 0.25 * pct(block[:, FIELDS.index("sharpe")])
+        out = np.round(100 * out, 1)
+    lo = _below(block, tg)
+    if lo is not None and len(out):
+        out = np.where(lo, 0.0, out)
+    return out
 MC_SAMPLES = 2000
 BLOCKS = 8                                # the ranked part in this many blocks: consistency and the PBO (C(8, 4) = 70 splits)
 EULER = 0.5772156649015329
@@ -319,7 +346,10 @@ def knob_path(path):
             or (n == 5 and P(0, "cases") and I(1) and P(2, "targets") and P(3, "sl", "tp") and P(4, "value"))
             or (n == 3 and P(0, "options") and ((P(1, "daily") and P(2, "sl", "tp")) or (P(1, "positional") and P(2, "days_before"))))
             or (n == 9 and P(0, "cases") and I(1) and P(2, "adjustments") and I(3) and P(4, "when") and P(5, "terms") and I(6)
-                and P(7, "left", "right") and P(8, "num", "time", "out")))
+                and P(7, "left", "right") and P(8, "num", "time", "out"))
+            # the stop loss / take profit / trailing of a leg an adjustment opens (2026-12-15, the Adjustment Research: engine/adjres.py)
+            or (n == 9 and P(0, "cases") and I(1) and P(2, "adjustments") and I(3) and P(4, "actions") and I(5) and P(6, "leg")
+                and ((P(7, "sl", "tp") and P(8, "value")) or (P(7, "trail") and P(8, "x", "y")))))
 
 
 # a CPR level read by a condition as a knob (owner 2026-11-28: "bring the CPR levels for the optimization"): its values are level names —
@@ -540,6 +570,7 @@ class Search:
     def __init__(self, job, market, lot, progress=None, seconds=1800, seed=7, resume=None, save=None, spent=0.0):
         self.job, self.base, self.knobs = job, job["base"], job["knobs"]
         self.goals = [g for g in (job.get("goals") or []) if g in GOALS]
+        self.tg = targets(job)
         self.T, self.min_trades = ("score" if self.goals else job["target"]), job["min_trades"]
         self.mk, self.lot, self.progress = market, lot, progress
         self.days = [d.isoformat() for d in market.days[market.first:]]
@@ -843,7 +874,7 @@ class Search:
     def rescore(self):
         """the goals' score of every setting tested so far (on the first part), for the smart search's choices"""
         ok = [(c, r) for c, r in self.done.items() if r is not None and r[FIELDS.index("trades")] >= self.min_trades]
-        self._scores = dict(zip([c for c, _ in ok], score(np.array([r[:NF] for _, r in ok]).reshape(len(ok), NF), self.goals))) if ok else {}
+        self._scores = dict(zip([c for c, _ in ok], score(np.array([r[:NF] for _, r in ok]).reshape(len(ok), NF), self.goals, self.tg))) if ok else {}
 
     def test_many(self, combos):
         """several settings — split over the search's cores when it has more than one (each core a forked copy of this search, sharing
@@ -1212,10 +1243,10 @@ class Search:
             is_t, oos_t = np.full(len(items), -1.0), np.full(len(items), -1.0)
             if ok.any():
                 if isinstance(M, np.ndarray):
-                    is_t[ok], oos_t[ok] = score(M[ok, :NF], self.goals), score(M[ok, NF:2 * NF], self.goals)
+                    is_t[ok], oos_t[ok] = score(M[ok, :NF], self.goals, self.tg), score(M[ok, NF:2 * NF], self.goals, self.tg)
                 else:                                                # the store: only the goals' columns are read
                     from .sweep import Part
-                    is_t[ok], oos_t[ok] = score(Part(M, ok, 0), self.goals), score(Part(M, ok, NF), self.goals)
+                    is_t[ok], oos_t[ok] = score(Part(M, ok, 0), self.goals, self.tg), score(Part(M, ok, NF), self.goals, self.tg)
         else:
             ti = FIELDS.index(T)
             is_t, oos_t = M[:, ti] if len(items) else np.zeros(0), M[:, NF + ti] if len(items) else np.zeros(0)
@@ -1435,10 +1466,10 @@ class Search:
                 continue
             if self.goals:
                 if isinstance(M, np.ndarray):
-                    train = score(M[cand, base:base + NF], self.goals)
+                    train = score(M[cand, base:base + NF], self.goals, self.tg)
                 else:
                     from .sweep import Part
-                    train = score(Part(M, cand, base), self.goals)
+                    train = score(Part(M, cand, base), self.goals, self.tg)
             else:
                 train = M[cand, base + FIELDS.index(self.T)]
             b = int(cand[np.argmax(train)])

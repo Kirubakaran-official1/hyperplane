@@ -42,7 +42,7 @@ function route() {
   if (p === "/quants/new") return { page: "build", from: +new URLSearchParams(window.location.search).get("from") || null, market: new URLSearchParams(window.location.search).get("market") === "mcx" ? "mcx" : "nse" };
   if ((m = p.match(/^\/quants\/(\d+)\/edit$/))) return { page: "result", quant: +m[1] };          // an old address: a quant no longer changes
   if ((m = p.match(/^\/quants\/(\d+)$/))) return { page: "result", quant: +m[1] };
-  if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null, corr: corrAsk() };
+  if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null, corr: corrAsk(), adj: new URLSearchParams(window.location.search).get("adj") || null };
   if ((m = p.match(/^\/runs\/(\d+)$/))) return { page: "result", run: +m[1] };
   if (p === "/pm") return { page: "pm" };
   if (p === "/brokers") return { page: "brokers" };
@@ -95,6 +95,52 @@ function AccountModal({ me, onClose, onSaved }) {
           {ok && <div className="ok">{ok}</div>}
         </div>
       </div>
+    </div>);
+}
+
+// the live prices light (owner 2026-12-15: "the streaming green signal in the lens top right corner … the data vendor is connected or not"):
+// /api/live/health every 15 s (people with Live on) — green: every feed that should stream is streaming · amber: one is down · red: none ·
+// grey: the market is closed (the feeds rest). A click lists each vendor with why it is off
+const VNAME = { fyers: "Fyers", dhan: "Dhan" };
+const fState = f => f.status === "connected" ? "ok" : f.status === "off" && !/not signed in|not set up|paused/i.test(f.error || "") ? "idle" : "down";
+function FeedLight() {
+  const [h, setH] = useState(null), [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const load = () => {                                          // (one try a time, not api()'s three: the light turns red at once)
+      if (document.hidden) return;
+      fetch("/api/live/health", { credentials: "same-origin" }).then(r => r.json().catch(() => ({})).then(j => { if (!r.ok) throw new Error(j.detail || "Lens Live is not running"); return j; }))
+        .then(x => live && setH(x)).catch(e => live && setH({ err: e.message || "Lens Live is not running" }));
+    };
+    load();
+    const t = setInterval(load, 15000), vis = () => !document.hidden && load();
+    document.addEventListener("visibilitychange", vis);
+    return () => { live = false; clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const close = e => { if (!e.target.closest(".feed")) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+  if (!h) return null;
+  const fs = Object.entries(h.feeds || {}), st = fs.map(([, f]) => fState(f));
+  const ok = st.filter(x => x === "ok").length, down = st.filter(x => x === "down").length;
+  const [cls, txt] = h.err ? ["fd-bad", "Live stopped"] : ok && !down ? ["fd-ok", "Live prices"] : ok ? ["fd-warn", `Live prices · ${down} down`]
+    : down ? ["fd-bad", "No live prices"] : ["fd-idle", "Market closed"];   // (own class names: the app has global .ok / .bad)
+  const says = f => f.status === "connected" ? `Streaming${f.since ? ` since ${String(f.since).slice(11, 16)}` : ""}${f.delay_p50 != null ? ` · ${Math.round(f.delay_p50)} ms` : ""}`
+    : f.status === "off" ? (f.error || "Off") : `${f.status[0].toUpperCase()}${f.status.slice(1)}${f.error ? ` — ${f.error}` : ""}`;
+  return (
+    <div className="feed">
+      <button type="button" className={`feed-btn ${cls}`} id="feed-light" onClick={() => setOpen(v => !v)} aria-expanded={open}
+        title={fs.map(([v, f]) => `${VNAME[v] || v}: ${says(f)}`).join("\n") || txt}><i className="feed-dot"/><span className="feed-t">{txt}</span></button>
+      {open && <div className="acct-menu feed-menu" id="feed-menu">
+        <div className="acct-who"><b>Live prices</b><span>{h.err ? h.err : "The market data feeds Lens Live trades on"}</span></div>
+        {fs.map(([v, f], i) => <div key={v} className="feed-row" data-vendor={v}><i className={`feed-dot ${st[i] === "ok" ? "fd-ok" : st[i] === "idle" ? "fd-idle" : "fd-bad"}`}/>
+          <span><b>{VNAME[v] || v}</b><small>{says(f)}</small></span></div>)}
+        {fs.some(([v, f]) => v === "fyers" && /not signed in/i.test(f.error || "")) && <small className="feed-hint" id="feed-fyers-hint">Fyers no longer allows
+          the automatic morning sign-in (since 12 Dec 2026). Connect Fyers once each morning: Hyperplane ⚙ Admin → Lens admin → Fyers &amp; limits → Connection.</small>}
+      </div>}
     </div>);
 }
 
@@ -176,6 +222,7 @@ export function App({ me, onOut, reload }) {
         <header className="top">
           <button type="button" className="sn-burger" onClick={() => setNav(true)} aria-label="Open menu">☰</button>
           <h2 id="page-title">{title}</h2>
+          {me.live_on && <FeedLight/>}
           <AccountMenu me={me} onOut={onOut} onAccount={() => setAcct(true)} dark={dark} setDark={setDark}/>
         </header>
         <main className="page" id="page">
@@ -187,7 +234,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
           {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} key={`${r.id}-${r.tab}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
-          {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} key={r.quant}/>}
+          {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} adj={r.adj} key={r.quant}/>}
         </main>
       </div>
       {upd && <div className="upd-bar" id="upd-bar" role="status"><span>Lens has been updated.</span>

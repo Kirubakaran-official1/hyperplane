@@ -42,6 +42,8 @@ def _sigs():
     L.lc_gm_setup.argtypes, L.lc_gm_setup.restype = [p, p, z, p, z, z], i
     L.lc_gm_new.argtypes, L.lc_gm_new.restype = [p, p, z, i, p, z, i64, d, d, z, p, z, z, d], p
     L.lc_gm_free.argtypes, L.lc_gm_free.restype = [p], None
+    if hasattr(L, "lc_gm_targets"):
+        L.lc_gm_targets.argtypes, L.lc_gm_targets.restype = [p, d, d], i
     L.lc_gm_eval.argtypes, L.lc_gm_eval.restype = [p, p, p, z, z, p, p, p], i
     L.lc_gm_opt.argtypes, L.lc_gm_opt.restype = [p, i, i64], None
     L.lc_gm_stats.argtypes, L.lc_gm_stats.restype = [p, p], None
@@ -247,6 +249,11 @@ class GmPlan:
         self.keep.append(refs)
         self.h = L.lc_gm_new(P.h, _a(goals), len(gm.goals), flags, _a(cur), len(cur), int(gm.n0), float(gm.S.min_trades), float(gm.thr), self.nslot,
                              _a(refs), refs.shape[0] if getattr(gm, "corr_on", False) else 0, refs.shape[1], float(getattr(gm, "corr_t", 0.3)))
+        tg = getattr(gm, "tg", None) or {}
+        if tg:                                                      # the goal targets (owner 2026-12-15): on the core, or the search stays on Python
+            if not hasattr(L, "lc_gm_targets"):
+                raise Unsupported("the goal targets need the newer core")
+            L.lc_gm_targets(self.h, float(tg.get("trades") or 0.0), float(tg["kelly"]) if "kelly" in tg else float("nan"))
         self.width = P.width + (3 if getattr(gm, "corr_on", False) else 2)
         self._finfo = {}
         self._bank_setup()
@@ -755,7 +762,9 @@ class GmPlan:
                 if not (st[k] == 1 and not np.isfinite(fit[k]) and rows[k][trades] < gm.S.min_trades):
                     return False, f"sample {k}: too few trades in Python, not in Rust"
                 continue
-            if not (st[k] == 1 and np.array_equal(rows[k], np.asarray(r, float), equal_nan=True) and fit[k] == gm.fit(q, r)):
+            fp = gm.fit(q, r)                                      # (None: below "Kelly at least K" — Rust NaN)
+            if not (st[k] == 1 and np.array_equal(rows[k], np.asarray(r, float), equal_nan=True)
+                    and (fit[k] == fp if fp is not None else not np.isfinite(fit[k]))):
                 return False, f"sample {k}: its numbers differ"
         return True, ""
 

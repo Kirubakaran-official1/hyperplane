@@ -516,7 +516,7 @@ class GenMut(A.Smart):
 
     # ── how good a quant is: one number on the ranked days only ──
     def fit(self, s, r):
-        if r is None:
+        if r is None or self.under_k(r):                           # (below "Kelly at least K": not ranked, as too few trades)
             return None
         f = self.J(r, self.cur)
         c = self.cur
@@ -890,7 +890,7 @@ class GenMut(A.Smart):
         top = sorted(self.hall.values(), key=lambda v: -v[0])[:200]
         # owner 2026-12-05 (goals in strict order): after the gates, the goals' order on the ranked days decides (optimise.score) — the
         # search's own number only breaks ties; the fade aim keeps its own number
-        st = O.score(np.array([r[:O.NF] for _, _, r, _ in top]), self.goals) if (O.STRICT and top and not self.fade_aim) else [0.0] * len(top)
+        st = O.score(np.array([r[:O.NF] for _, _, r, _ in top]), self.goals, self.tg) if (O.STRICT and top and not self.fade_aim) else [0.0] * len(top)
         out = []
         for (f, s, r, where), sv in zip(top, st):
             ok_oos = self.oos_ok(r, self.cur, A.TOL_OOS)

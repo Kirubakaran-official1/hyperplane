@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -12,26 +12,45 @@ _Last updated: 2026-12-14_
   Deploy: owner pushes from his PC → on the server `cd ~/hyperplane && git pull && bash lens/deploy/deploy.sh`.
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
-## NEXT (owner 2026-12-14, not started — tokens ran out)
-- **Adjustment research (owner 2026-12-15)** — plan, nothing built. Every search (manual Optimizer, genetic optimization / mutation,
-  templates, LENS Deep Research agent) gets one switch **"Work on: Entry & exit only (default) | Adjustments"**. Adjustments → pick the focus
-  (one or several): (1) **Reverse trade** — after the entry, if the trade turns (e.g. within N minutes / price back through entry / SL
-  near), open a small opposite leg with a tight SL / target (the owner's two BN PE quants already have such a leg); (2) **Quick exit** — close
-  legs N minutes after entry when not working; (3) **Scaling** — add lots to a winning long leg after N minutes / X % in profit; a writer adds
-  a trend-side buy (PE sell + CE buy); (4) **Straddle / strangle repair** — when one side hits its SL, roll / re-centre / add the hedge.
-  More, as used by hedge funds: delta-neutral re-hedge of a short straddle, rolling the threatened strike (up-and-out), converting to an
-  iron fly / condor wing when a side is tested, time-based profit lock (book half at X %, trail the rest), volatility-gated adjustments
-  (only when ATR / IV expands), pyramiding with a pause after each add. Each focus = a small set of TEMPLATE adjustment legs + their
-  numbers (minutes, %, SL, target, lots) searched within the owner's **budget**; the main entry / exit stay frozen. Report: the original
-  quant vs + the adjustment (profit, drawdown removed, trades, money made by the adjustment legs alone — the leg chooser exists). A
-  "Find a reverse trade" button on the result page like "Find a non-correlated quant". Engine: adjustments already run in the Rust kernel
-  (`manage`, opening-leg callbacks); the new template legs / knobs go through the sweep (`knob_path` for adjustment numbers exists).
-- **Fewer trades / Kelly goals with a target (owner 2026-12-15)**: in the Optimizer, genetic optimization and mutation, when "Fewer trades"
-  or "Good Kelly" is picked, an OPTIONAL box: "trades around N" / "Kelly at least K"; empty = today's behaviour.
+## NEXT (owner 2026-12-15 — plan approved: `C:\Users\Kirubakaran S\.claude\plans\jazzy-chasing-wave.md`, 8 phases; phases 1 + 3–5 (first version) done)
+- **Adjustment research — next steps** (plan phases 3–5 first version DONE on the laptop, see Done): the playbook items (profit lock / partial
+  booking, delta-neutral re-centre on an index move, volatility gate, time stop, hedge on gap — plan §3), the hedge-fund / prop-firm metrics
+  (phase 2), the "Work on: Adjustments" switch inside the other searches (phase 7), the new metrics as goals (phase 8). Engine pieces not
+  built yet (not needed so far): strike "same as / opposite of leg n", an adjustment running K times, a leg's max hold, a partial-close action.
 - **Q550 (laptop) with the corrected Aroon**: the owner likes Q550's result, found with the old (wrong) Aroon. Wanted: a new quant on the
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-15 **Adjustment research, round 3**: it reads your own adjustments (Q193: Adjustment 1 = your exit, left alone; 2 + 3 = your
+  reverse trade) and works on them — tunes them, tries each ready-made one INSTEAD of yours, never a second on top; "a reverse trade only after
+  your trade closes — the same money" (default) or also while open; Optimization = the real genetic optimization on the adjustments (all its
+  options), Mutation = any number of indicator / Math conditions on when an adjustment opens and new exits for its legs; one budget; the
+  result is the optimizer's own page + what the adjustment legs did. Tests: struct 45, unit 97, Qubit 138 / 0 STOP / 0 manual, browser 43.
+- 2026-12-15 **Live: a refused entry no longer stops the day** (laptop, not deployed — lens-live + lens-web): the broker refusing a trade's
+  entry (e.g. margin) drops that signal minute — no phantom "leg entered", P&L or Square off — and the quant looks for its next entry from the
+  next minute — the trade stays in Transactions as **Not placed** with the broker's words (never open, no P&L, no Square off); the day stops only for a stuck leg, an adjustment leg, a halted account, an order in doubt, or 5 refused entries a day (reason
+  in words). Entry refusals are not retried and no longer stop the account (no Resume). × on the run page's alerts / day-stop note. Tests:
+  entryfail_unit, regression 1,500 / 1,500 (E74 / E75 new), chaos 5,000 / 5,000, live units, dismiss_ui.
+- 2026-12-15 **Adjustment research, round 2** (laptop only, not deployed): budget up to **1 crore** (more values of each number, closer
+  together); **After the ready-made search: Optimization** (removes adjustment conditions that do not help + unused indicators, tunes every
+  adjustment number) or **Mutation** (adds up to 3 indicator conditions, with or without Math, by a genetic search); report cards **What the
+  optimization / mutation did**, **What each adjustment did** (trades acted on, legs won / lost, biggest loss … for the final and each family),
+  **Other good choices** (your quant + 10, Kelly, Win %, unseen, Run ↗), numbers tried. Engine = the Optimizer's Rust sweep. Qubit: every
+  output plans (332 checked, 0 stops; Mutation leaves out the 6 genes Qubit cannot take). Tests: fit, unit py + core, recover, Qubit, browser 30.
+- 2026-12-15 **Adjustment research** (laptop only, not deployed): Optimizer → How to optimize → **Adjustment research**; result page buttons
+  **Find a reverse trade** / **Find an adjustment**. The quant stays as it is; ready-made adjustments are added and only their numbers searched
+  on the Rust sweep (each family's share of the budget; then the winners all together). Families: reverse trade (keep + hedge ATM / OTM 1,
+  flip, after the stop loss, after the leg closes when the trend turns — the owner's own idea), quick exit, scaling (add / pyramid; a
+  writer's trend-side buy), straddle / strangle repair (re-centre, roll, close the other side, wing). Report: verdict, both curves, profit
+  added, drawdown removed, rescued trades, money by the adjustment legs, helped / hurt, worst days, every template tried. Checks: Rust =
+  Python on all 19 templates trade for trade, a minute-by-minute hand replay of the reverse trade, the sweep's own check, recovery test on
+  Q193 without its reverse leg (found ₹2,85,410 vs the owner's ₹2,64,447; deeper drawdown on the unseen days), browser 21/21 (+ expected
+  laptop 503 of the live light).
+- 2026-12-15 **Live prices light** top right (green / amber / red / grey, click = each vendor) — laptop only, not deployed. **Fyers
+  auto sign-in**: Fyers disabled the refresh-token API on 12 Dec (SEBI) → Connect Fyers each morning until they turn it back on.
+- 2026-12-15 **Goal targets** (plan phase 1, laptop only, not deployed): with Fewer trades → optional "Trades around N" (closest to N ranks
+  first); with Good Kelly → optional "Kelly at least K" (0 – 5; below it not ranked). Optimizer, genetic optimization, genetic mutation
+  (Rust `lc_gm_targets`). Empty = as before. Checks: scoring (Rust = numpy), genmut Rust check with targets 5 sets ✓, browser 7/7.
 - 2026-12-14 **Live list**: the tiles are filters (Today's P&L = all · Running = default · Open positions); slicer order Market, Broker,
   Client, Instrument, Mode, Quant name, Status; smaller slicers on that page (`#lv-slicers`).
 - 2026-12-14 **Brokers → Validate shows NSE and Commodity (MCX) funds** (`noren.funds(seg="COM")`, `broker_validate`; fbbd312, lens-api only).
@@ -165,6 +184,10 @@ _Last updated: 2026-12-14_
 - **Laptop:** O1195 (Q639) re-run on Rust (~1.2 lakh settings a minute; it had fallen back to Python at ~800 a minute). lens-live stopped.
 
 ## Pending
+- **Owner, today (15 Dec):** Shoonya was stopped by the 3 refused CRUDEOILM entries at 10:05 — press Brokers → Shoonya → **Resume orders**
+  once (after the fix a refused entry never stops the account). Deploy lens-live + lens-web for the "refused entry" fix only with the account
+  flat and no deployment running (`lens/deploy/deploy.sh --live`); the Adjustment research (lens-api, lens-engine, lens-web) waits for the
+  owner's go too.
 0. **Owner, to test the crude oil quant (server):** Brokers → add Flattrade again and sign in → Brokers → Flattrade → **Close everything…**
    (it only reads first: check 0 positions / 0 orders) → Lens → LIVE CHECK → Q593 → Deploy, Paper first if wanted, then **Live on
    Flattrade, 1×** (MCX is open to 23:55; the NSE F&O kill switch at Flattrade does not block MCX). The first real MCX order through Lens.

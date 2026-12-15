@@ -3496,3 +3496,220 @@ not for the exit or adj exit — those at the 00 … for the time-of-day entries
   deployed, lens-live restarted flat). Regression **E73** — written 1,460 / 1,460, units, chaos seed 40003 5,000 / 5,000. Lens never
   re-places a stop the owner cancelled. Without a broker stop nothing exits while Lens is down, and on hold the exit waits.
 - Entry timing (i) is a table (`#dp-entryat-info`); `ui.Info` `wide` and every (i) now stays inside the screen (above when below is short).
+
+## 2026-12-15: goal targets — "trades around N", "Kelly at least K" (adjustment-research plan, phase 1)
+Owner: "if i choose the less trades … the option to bring the trades count … non mandatory … same for the kelly". Optional boxes under the
+goals (`optimise.jsx GoalTargets`, `#opt-gt-trades` / `#opt-gt-kelly`): shown only when Fewer trades / Good Kelly is a goal (or the aim is
+Fewer trades / Higher Kelly). Sent as `goal_targets {trades, kelly}` (main.py `GoalTargets`, in the job and its request: Edit and run again
+keeps them); empty = nothing sent = exactly as before.
+- **Engine**: `optimise.targets(job)` (a target counts only with its goal) · `gcol` (trades → −|trades − N| ÷ N; Kelly below K → −∞) ·
+  `score / score_strict / strict_keys(…, tg)` — below K the ranking number is 0. Rust `lc_strict` gets the transformed columns (same result).
+- **Genetic optimization / mutation**: `auto.Smart.tg`, `rel` (trades: the step closer to N as a share of N, ±1), `under_k` → `J = −10`,
+  `genmut.fit` → None (not ranked, like too few trades). Rust `gm.rs`: `Fit.t_trades / k_min`, `lc_gm_targets` (called by gmplan after
+  `lc_gm_new`; an older core → the Python search). `gmplan.check` accepts None ↔ NaN for the Kelly gate.
+- **Checks**: scoring (scratch, in the engine: Rust strict = numpy, no targets = identical); `gt_check.py` (Q550, 18 months: genmut Rust
+  check 40 samples ✓ for {60, 0.8}, {300}, {K 1.5}, {K 5 — every sample gated}, {1}); `goaltarget_ui.py` 7/7 (boxes, POST body, phone).
+
+## 2026-12-15: the live prices light in the header; why Fyers did not sign in by itself
+Owner: "the streaming green signal in the lens top right corner … the data vendor is connected or not … why fyers is not connected".
+- **Why**: Fyers switched off its refresh-token sign-in on 12 Dec 2026 ("Refresh token API is currently disabled to comply with SEBI
+  regulations", already handled by `fy.auto_refresh` — asked once a day at 06:30, note `OFF_NOTE`). Server 15 Dec: refused at 06:30:03; the last
+  token came from the owner's Connect on 14 Dec 09:32. Until Fyers turns it back on: Connect Fyers each morning (Lens admin → Fyers & limits →
+  Connection). Dhan renews itself; with Fyers off, Dhan's prices carry on (backup per instrument after 3 s; or set Prices from → Dhan).
+- **Light** (`app.jsx FeedLight`, `#feed-light`, `#feed-menu`, people with Live on): `/api/live/health` every 15 s, one try each (not api()'s
+  three retries — red at once), paused while the tab is hidden. Per vendor: connected = ok · off for the market's hours = resting · off "not
+  signed in / not set up / paused", reconnecting, error = down. Pill: green "Live prices" (all that should stream do, pulsing dot) · amber
+  "Live prices · N down" · red "No live prices" / "Live stopped" (lens-live not answering) · grey "Market closed". The menu lists each vendor
+  (streaming since hh:mm · delay) or why it is off, plus the Fyers morning hint when Fyers is not signed in. Phone: the dot only. Own class
+  names (`fd-ok` …: the app has global `.ok` / `.bad`). `/api/live/health` now also gives each feed's `error` (≤ 160 characters).
+- Test: scratchpad `feedlight_ui.py` 9/9 (laptop has no lens-live → red; the other states faked in the page).
+
+## 2026-12-15: the Adjustment Research (plan phases 3–5, first version) — `engine/adjres.py`
+Owner: "the searches only consider the entry and exit … we can make n number money only from the adjustment legs … all the research in my
+control rather than the random loops". The quant's entry, exit and legs stay FROZEN; each chosen family is a few READY-MADE adjustment
+templates (`Tpl`: fixed shape, `K("X")` places for the searched numbers, plain words, optional indicators it reads); nothing new in the day
+loop — they are the engine's own `adjustments` (Rust kernel = Python, checked).
+- **Families** (`templates(s0, fam)`, the main leg = case 1's first option leg; a family that does not apply is skipped with its reason):
+  - reverse: `hedge` (main still open, down ≥ Y % within W min → buy the opposite ATM, SL / TP / closed after M min), `hedge1` (OTM 1),
+    `flip` (also closes the main), `after_sl` (its stop hit within W min), `turn` (the owner's own reversal in "BN 3N - 1 live": after the main
+    closes with under P % profit, once price is on the other side of Super Trend 10 3 and RSI 14 (3 min) ≥ R (≤ for PE) → buy the opposite
+    ATM; closed when the price goes back through the Super Trend or after M min — that close reads "(back OR time) AND entered", left to
+    right, so it cannot fire and be used up before the leg opens). The opposite = flip(cp) for a buyer, the same cp for a writer. Y = 30 / 50 /
+    70 % of the main's % stop.
+  - quick: still open, since entry ≥ N, profit % ≤ X → close every base leg.
+  - scale: buyer — up ≥ P % after N min → buy 1 more ATM (pyramid: a second add at P2); writer — the trend-side buy (PE sell → CE buy).
+    Never adds to a loser.
+  - repair (needs a sold CE + PE): re-centre the side whose stop hit, roll the other side in, close the other side if the stop came within W
+    min, or a wing (OTM 2, SL 50) when a side is down Y (shares of its stop). Both sides' numbers tied with `also`.
+  - Stops are ≥ 10 % (owner's rule); never strike / premium searched.
+- **Driver** `run(job, …)`: the quant's own row once (`cur_of` for every family search) → per template `variant()` (template added after the
+  quant's own adjustments, its indicators appended, leg numbers after the quant's own) → `optimise.run` grid when it fits its share, else the
+  sampled search — always on the Rust sweep so far (`summary.engine`). Per template the pick (robust else best) re-run lean; the family
+  winner = `O.score` of the picks better than now (when "Only better than now"); then "all at once" = the winners stacked
+  (`variant(q, normalize(q), …)` so each keeps its indicators); final = the best of the winners and the stack, on the ranked days only
+  (honest — the unseen days shown as they are). Full Python runs of the quant and the pick → `compare()`: money by the adjustment legs, trades
+  changed / helped / hurt, rescued (loss → profit), loss saved, cost, new / gone trades; `cvar` (worst 5 % days), drawdown removed, curves.
+  Report = the lead family's optimise report + `rep["adjres"]` {focus, skipped, families, templates, current, final{quant, words, labels,
+  numbers…}, curves}. Not resumable (pause = stop). `warm_need` covers the templates' indicators.
+- **knob_path**: a leg an adjustment opens — its sl / tp value and trail x / y (n == 9 paths).
+- **API**: `OptIn.method` adds `adjres`, `adj_focus`, `adj_shares`; `_adjres_start` (budget 1,000 – admin limit, focus ⊆ families, shares
+  0 – 100, refuses when none of the chosen families fits the quant). Runner: `ar` in the smart branch (no kb_opt).
+- **Page** (`optimise.jsx`): How to optimize → "Adjustment research" (`#opt-adj`: family cards `.adj-fam[data-fam]`, repair off unless a sold
+  pair, share boxes `[data-share]`, budget `#opt-ab` 5 K – 1 L, plan line `#opt-adj-plan`); `?adj=reverse|all` from the result page
+  (`#r-adj-rev`, `#r-adj`); report `AdjReport` (`#adj-verdict`, `#adj-checks`, `#adj-words`, VsChart, `#adj-tiles`, `#adj-side`,
+  `#adj-table`); Edit and run again refills it.
+- **Tests** (scratchpad): `adjres_unit.py` (MODE=py with LENS_CORE=0 then MODE=core: every template normalizes and its knobs pass; full run =
+  lean run; Rust = Python trade and leg for all 19 templates on Q550 + a straddle copy; the hand replay of the reverse trade from the raw
+  minutes — 16 triggers → 16 PE legs, all one minute later, none without a trigger; the family grid on the sweep; the driver end to end),
+  `adjres_recover.py` (Q193 without its reverse leg: research 9 s, found the `turn` reversal: whole ₹2,85,410 vs the owner's ₹2,64,447;
+  ranked +₹10,718 and −₹352 drawdown vs the owner's; unseen drawdown ₹5,796 deeper), `adjres_ui.py` (21 checks; the laptop's live-light 503
+  is expected). On Q550 (18 months) no adjustment beat the quant — the page says so.
+
+## 2026-12-15 (later): Adjustment Research — 1-crore budget, Optimization / Mutation, per-adjustment stats, other good choices, Qubit
+Owner: "the same 1 crore budget for the adjustment research … what engine — mutation or optimization?" (answer: the Optimizer's own engine,
+`optimise.run` on the Rust sweep — every combination of a template's numbers, exact, CHECK against Python; not genmut, not auto) · "in the
+scaling more stats: how many trades scaled, how many made the profit, how many hit the loss, the max loss — the same for all 4 types" · "the
+better alternatives with the original, Kelly and everything, as the normal optimization" · "under the adjustment the option for the mutation
+or the optimization … do the proper testing … it all must support Qubit".
+- **Budget up to 1 crore** (`Tpl` finer levels, `Tpl.levels(k)` coarse → fine, `Tpl.fit(vb)` balanced ratio fit within a template's share,
+  `plan_budget` = each template `left // remaining`, leftovers flow on to later templates / families). Each template's knobs get round values
+  (`_rng`, `_sl_fine` = 20 – 90 % of the main leg's % stop). `info.method` grid / smart, `budget`, `ranges [{label, lo, hi, n}]`.
+  1 crore on Q193 plans 9,968,006 settings; the straddle saturates at 2.96 M (its templates have no more distinct values).
+- **Modes** `job["adj_mode"]` ready | optimize | mutate (`MODES`, OptIn `adj_mode`, `adj_math`; `MODE_SHARE` 40 % of the budget, the rest to
+  the templates). Both start from the ready-made final (else the best family pick, else the quant's own adjustments) through `auto.Smart`
+  (`only_better False`, `no_fade False` inside; the final pick still needs "better than now" via `best_of`):
+  - `mode_optimize`: backward removal of adjustment terms (never a yes / no leg flag — `FLAGS` —, never an adjustment's last term; guards
+    `_ok` + `worst_rel ≥ −TOL`; ≤ 50 % of its budget) → `genmut.tidy` (`dropped_indicators`) → `_tune`.
+  - `mode_mutate`: genes `genmut.gene_pool(math=adj_math)` that Qubit can take (`qubit_ok`, below), 48 random, levels from the ranked days,
+    genome ≤ 3 terms AND-ed onto the leg-opening adjustments, GA (32 + generations of 24, tournament 2, ops add / remove / replace / flip /
+    retarget / move level), fitness `J − 0.002 × terms` when `_ok`; stops at 60 % of the budget / 12 stale generations → `_tune`.
+  - `_tune`: each adjustment number alone (`_feel`), the ≤ 6 that matter on the Rust sweep (`_grid(final=True)`, `_accept`). Settings of
+    indicators read by a LEG-READING adjustment condition (`_leg_read_ids`; the sweep's CHECK finds a difference for those — "a sample setting
+    differs from the Python engine" → it fell back to Python) are taken at their best single value on the Rust kernel and kept only when the
+    whole is better. With that every mode grid runs on the sweep (Q193: 14,406 settings in 9.4 s, engine "sweep").
+  - `res["mode_res"]` {mode, name, tested, start, removed, dropped_indicators, added, changes, tried, generations, ranked, unseen, beats, fade,
+    picked, why}; the final's words / labels carry "Removed: …" / "Added: …" / "label: from → to".
+- **Per-adjustment stats** `adj_stats(base_trades, new_trades, s, names)`: by adjustment name (legs `adj`, closes `reason`) — trades acted on,
+  closed, legs, legs won / lost, their money, biggest leg loss / profit, average win / loss, the trades won / lost and their biggest loss,
+  helped / hurt and ₹ against the same trades of the quant now. On the final (`final.per_adj`) and on each family's best template (`stats`).
+- **Other good choices** `res["alternatives"]`: every template's top 5 (`near`: ok rows, else enough trades), scored together by `O.score`,
+  deduped, top `ALTS` 10 — whole-period numbers, unseen, robust, beats / fade, `quant` ready to run. A template with nothing better than now
+  still shows its best numbers (✗) instead of an empty row.
+- **Qubit** (`qubit_ok`, `QUBIT_TYPES` = quantman.jsx Q_IND + Q_SEEN_NAME + math / prev / signal, `QUBIT_PV` 5): Mutation genes outside
+  Qubit's list or reading > 5 candles back are left out (6 of 310: ema20/50_slope10, rsi14_chg10, adx_chg10, mom10/20_atr). Template flag
+  terms use `is_true` / `is_false` (`_f`) — Qubit's "equalTo True / False".
+- **Page** (`optimise.jsx`): budget chips 5 K · 20 K · 1 L · 5 L · 10 L · 20 L · 50 L · 1 Cr (≤ the admin's limit; the server's 20,000 shows
+  5 K / 20 K); "After the ready-made search" seg `#opt-adj-mode` (`data-amode` ready / optimize / mutate) + `#opt-adj-math` (Mutation only);
+  `prefillOf` keeps `adjMode` / `adjMath`; the run line says "+ Optimization" / "+ Mutation". Report: `AdjMode` (`#adj-mode`, `#adj-mode-list`
+  removed / left out / added / changed, `#adj-mode-picked`), `AdjStats` (`#adj-stats`, chooser `#adj-stats-pick` final + each family,
+  `#adj-stats-t` metrics × adjustments), `AdjAlts` (`#adj-alts-t`: your quant first, then #1 … with Profit, Max drawdown, Kelly, Win %, Trades,
+  Unseen profit, Robust, ✓ / ✗, Run ↗ `[data-alt-run]`), "Numbers tried" column `[data-ranges]` in `#adj-table`.
+- **Tests** (scratchpad): `adjres_fit.py` (plans at 1 K … 1 Cr within budget, values sorted / whole, S ≥ 10, Y below the main SL, variants
+  pass check_knobs: FAILS 0) · `adjres_unit.py` MODE=py and MODE=core (A – F incl. alternatives = plain backtests, stats = by-hand counts,
+  both modes: FAILS none) · `adjres_recover.py` (Q193, KEEP=1, ADJ_MODE=optimize: removed 3 terms incl. the owner's "time = 15:14", 9
+  indicators left out, tuned; plain backtest = reported; mutate: added 3 gene terms) · `qubit_adj_dump.py` + `qubit_adj_check.mjs` (esbuild
+  bundle of quantman.jsx via `qm_build.cjs`: 332 quants — 27 templates on a CE buy / the owner's PE pair / a straddle, 304 genes, the
+  Optimization shape — every plan builds, every adjustment action in it, 655 / 655 flag terms → equalTo True / False, 0 STOP; 40 genes need
+  Qubit's guided step for an indicator whose fields the fill has not learned yet: Stochastic, Donchian, PSAR, Half Trend, Last N, ROC) ·
+  `adjres_ui.py` (30 checks: chips to 1 Cr, the mode seg + Math tick, the request, a real Optimization run on Q643 in 24 s, mode card, stats
+  chooser, alternatives with Run ↗, numbers tried, phone width, Edit keeps the mode; the laptop's live-light 503 is expected).
+- **Gates**: `bench_opt.py` (in the older scratchpad `…\claude\d--Trading\59e85ce5…\scratchpad`, goldens read from `/t`) — goldens recorded
+  on the last commit's code (`git archive HEAD lens/backend/app`) vs the working tree: A 1,296 · B 320 · C 648 rows identical, plain backtests
+  equal; the stored 4-Dec goldens of A / C differ by commits made before 15 Dec (B identical). `rep_cmp.py`: ALL PASSED (A / B / C, four ways).
+
+## 2026-12-15: a live entry the broker refuses no longer stops the quant for the day (the CRUDEOILM case at Shoonya)
+Owner (live CRUDEOILM at Shoonya, 10:05): three BUY LIMIT orders refused "Margin Shortfall", nothing entered — yet the run page showed "1 leg
+entered", today's P&L, "Square off all" and "No new trades today (the day's max loss was reached, or a live entry failed)", and the account
+needed Brokers → Resume orders. Asked: "if the live entry failed, don't stop for the day — wait for any entry condition from the next minutes
+and restart from the next minute; a day SL hit is different"; "a cross button to remove the warning"; "remove the Resume … if any issue".
+- **Why it showed a leg entered:** the replay still held the trade the broker refused (the old rule set `day_stop`, which keeps trades
+  entered by then), so the page drew its leg, P&L and the Square off prompt.
+- **Now (`execute.Exec._wait_next` / `_void`, `paper.Deployment.apply_voids`):** when the broker refuses a trade's own entry and nothing of
+  it is held or in doubt, its signal minute is dropped from today's replay — a pin `{"e": {case: [False, False]}}` at that minute (as the
+  :59 decisions), applied at the start of the next `_run` (`void_q`; the step runs in a thread) — so the trade disappears from the page and
+  the quant looks for its next entry from the next minute. The trade number is free again (the next trade takes it: `failed` / `real`
+  cleared; ticks of that number up to the void minute dropped). Logged as `live_failed` with `void`, `t` (the signal minute), `case`,
+  `upto`, `why`; a restart / rebuild applies them again (`exec.voids` counts them) and only the others stop the day.
+- **Still stops the day** (the old rule, now with the reason in words — `day_stop_why`, shown as "No new trades today: trade N was not taken
+  (…)"): a filled leg that could not be squared off (stuck), an adjustment's / re-entry's leg, the setting "square off on a failed entry"
+  off, the account halted, a lost / uncancelled order in doubt, another trade open beside it (a dropped minute would renumber it), a
+  contract that could not be sent, or `MAX_FAILED_ENTRIES` = 5 such entries a day. The day's max loss keeps its own words.
+- **Orders (`orders.Desk`):** a refused entry is not sent again (`_enter` stops after an attempt whose order the broker refused in the book;
+  an at-once refusal already stopped), and entry refusals (tag part `in…`) no longer count toward `MAX_REFUSED_IN_ROW` — so no Resume after
+  margin refusals. Stops, targets, exits and fixes still count (the 14 Dec runaway exit rules unchanged).
+- **The trade not taken stays on the page** (owner, same day: "keep the leg … not placed; my problem is why Square off for a leg never
+  placed — keep the errored transaction"): `paper._finish` (Live) shows a leg of a failed trade with no fill as `failed` ("not placed at the
+  broker"; one filled and squared off because the trade was not taken: `real[..]["unwound"]` + closed) — never open, no P&L, no Square off
+  (`legsOpen` skips `failed`); a leg really held (stuck) stays open. State `not_placed` (count) → the "Trades today" tile "· n not placed (see
+  Transactions)". Transactions tab (`main._dep_history`): `live_failed` events are read; a trade not taken is kept — legs `failed`, the
+  broker's own words (`why`: the refused order's reason), status "Not placed", no P&L, no Chart; a voided one is kept apart from the next
+  trade that took its number (key `day:no:x0`; an order up to the void's time is its own; no transaction number).
+- **Page (`deploy.jsx`):** × on the day-stop note (`#dp-daystop-x`) and the alerts (`#dp-alerts-x`), hidden per deployment until the text
+  changes (localStorage `lens.dp.hide.<id>`); a new alert shows again. The "square off on a failed entry" (i) says the quant then looks for
+  its next entry.
+- **Tests:** `backend/tests/live/entryfail_unit.py` (37: Exec decisions on fakes, apply_voids, the page state, the Transactions history, and on a stored NIFTY day: a voided crossing entry
+  comes back later with the same number, a clock entry exactly one minute later) · regression E74 / E75 (refused for margin after being
+  taken: one order, the broker's words, account not stopped; three refused signals then the next fills) — written regression 1,500 / 1,500 ·
+  chaos seed 40004 5,000 / 5,000 · control 27, deploy_start 8, exec_ticks 9, entry59 9, entry59_replay 21, livetest 28 pass · scratchpad `dismiss_ui.py` (the × buttons,
+  refresh, reload, a new alert, phone width) · `notplaced_ui.py` (the Transactions tab: Not placed row, the broker's words, no Chart / number, the next trade's own row).
+- **Today's server state:** the account halted at 10:05 stays halted until the owner presses Resume once; today's old `live_failed` row has
+  no `void`, so a lens-live restart today still keeps "no new trades today" for that deployment.
+
+## 2026-12-15 (round 3): Adjustment Research senses your own adjustments; the real Optimization / Mutation on the adjustments; the optimizer's page
+Owner: "the mutation and optimization won't bring the proper reversal trades, and the system does not notice my existing reversal — it creates a
+new one; it must sense the existing one … if I choose optimization under the adjustment I want all the options the real optimization has (remove
+conditions, fade, Kelly …) — the budget is already at the top … the mutation must add any number of indicators or Math to the adjustment, not
+the entry and exit … a reversal only after the main trade closes, to re-use the same funds … the output page is useless — I need the exact
+research page like the optimization or the mutation, along with the additional stats of the adjustment legs". Then: "once everything is tested
+100 %, move it to production".
+- **Sense (`adjres.units`)**: an adjustment that opens a leg + the adjustments that only close that leg = one unit; its family from the leg it
+  opens against your main leg (the first option leg): reverse (buy main → the other option; sell main → the same option bought), scale (the
+  same option for a buyer; the trend-side buy for a writer), repair (a sold CE + PE pair: a sold leg, or an OTM ≥ 2 wing), other. A close-only
+  adjustment of your own legs: quick (reads their since-entry / profit / loss), repair (a pair, reads a side's stop loss), else **exit** (your
+  own exit — Q193's Adjustment 1 — never changed). `after` = it opens only once your leg has closed (it closes it itself, or "leg m exited / in
+  loss / in profit is true" read left to right: that term and every join from just before it on is AND). Words in plain text per unit.
+  `GET /api/quants/{id}/adjustments` (the saved quant, so names stay) feeds the setup's list.
+- **Ready-made step (`family_ways`)**: your own units of a family first — `OwnTpl` (their numbers as they are, ≤ 8: condition levels, the
+  opened legs' SL / TP / trailing, settings of indicators only they read; not the ones read by a leg-reading condition — not on the sweep);
+  with "only after your trade closes" and a unit that opens while your leg is open, also `own_after` (+ "leg m exited", AND); then each
+  ready-made template `Swap`ped in INSTEAD of yours (`without_units`: the units out, later opened legs renumbered in conditions and close
+  actions, indicators only they read left out; None when anything else still reads their legs). No own unit → the templates added as before.
+  `combine`: own numbers in place first, then all replaced units out at once, then the templates appended. **When** (`adj_when`, default
+  after): after = the reverse templates flip · after your leg closes in a loss (was "after your stop loss": exited_loss is any loss exit) ·
+  after it closes when the trend turns (`AFTER_KEYS`); any = + keep-and-hedge ATM / OTM 1.
+- **Modes**: ready 80 % of the budget, final 20 %; Optimization / Mutation: ready 30 %, the mode 50 %, final 20 %. One budget (the top chips).
+  `AdjSmart(auto.Smart)` = the genetic optimization on the work set (`work_of`: the units of the families chosen, recomputed on every quant):
+  `knobs` = `adj_knobs(s, work)` (+ candle intervals of indicators only they read), `_prune` / `_readd` over their non-flag terms (never
+  leaving an adjustment with only in / exited checks), `_alone` (leg-read indicator settings: best single value), `_tune_round` / `_final`
+  without those on the sweep, `_add_exit` (a new "Exit of leg n" adjustment: RSI 14 crossing 60/50/40, price vs Super Trend 10·2 / 10·3,
+  MACD histogram vs 0 — against the leg's own direction, AND "leg n entered"), `_add_filter` (AND on when it opens: price vs Super Trend 10·3
+  3-min, RSI 14 3-min ≥ 55 / 60 (≤ 45 / 40), ADX 14 5-min > 20 / 25 — no VWAP: Qubit cannot fill it by itself), `_add_target` (10 … 100 % on
+  opened legs without one); its aims (better / one thing / fade), allow (remove / add / target), two paths, the journey and the check — all
+  the real one's. `auto.Smart._path` starts from `start_ref` / `start_label` when set (the ready-made pick, judged against your quant as it
+  is); the genetic optimization itself is unchanged (smart_unit 5 / 5). `AdjMut(AdjSmart)` = the mutation: genes = `genmut.gene_pool`
+  (+ Math when ticked, `qubit_ok`), up to `MUT_GENES` 160 within the memory, worked out once in the parent (`_bank`, pinned, cores forked
+  again); targets per unit: "o" = AND on when it opens (≤ 6), "c" = a new "Exit of leg n (mutation)" adjustment (≤ 4, OR, then AND entered);
+  Math only where chosen (`allow.math_side`: entry = when it opens, exit = when its leg closes); genome = adds · removals of its own non-flag
+  terms · number moves (values_of 7); fitness = genmut's (J vs your quant, penalties when worse in profit / fall / Kelly, 8 stretches, fade,
+  −0.004 a condition); explore (tournament of 3, crossover, newcomers, stronger mutation while stuck, a fresh start after 25 stuck
+  generations so the budget is used) 75 %, refine (best 3 different ones, neighbours) the rest; the final ranking gets what is left.
+- **Report**: always the optimizer's own (`rep.auto`, the final grid's ranking, comparison, PBO / walk-forward / Monte Carlo) + `rep.adjres`
+  (`sensed`, `when`, `start`, `templates` = every way with `own` / `swap`, `alternatives`, `final` = the recommended quant's `per_adj` and
+  compare(), `mutation`) + `rep.genmut` for the Mutation (hall with `adj` words). Page (`optimise.jsx`): `AdjSense` (your adjustments,
+  every way tried, where the next step started), `AdjLegs` (legs' money, rescued, helped / hurt, worst days), `AdjStats`, `AdjAlts`;
+  `SmartSteps ar` ("What the adjustment research did", adjustment conditions), `GenMutCard` with `g.ar`, `smartRows` + `au.adj_rows`.
+  Results from before round 3 (no `adjres.sensed`) keep their own page (`AdjReport`). Setup: the sensed list, "yours: …" chips, When a
+  reverse trade may open (`#opt-adj-when`), Then (`#opt-adj-mode`) with the real ones' options (`#opt-adj-aim`, `#opt-adj-allow`,
+  `#opt-adj-mallow`, `#opt-adj-mside`); the time from this quant's last research (`summary.adj_secs` × budget ratio). Edit keeps it all.
+- **Measured (laptop, Q193 "BN 3N - 1 live", 20 K – 40 K)**: ready-made (it tunes your own reversal, no second one): ₹2,64,447 / worst fall
+  ₹5,014 → ₹2,83,754 / ₹4,026 in 33 s; Optimization → removed 4 of the reversal's conditions, tuned SL / TP, ₹2,82,966 / ₹4,108 in 63 s;
+  Mutation → 4 conditions on when it opens + a new exit for its leg, ₹2,80,635 / ₹2,988 in 89 s; Q193 without its reversal (₹2,34,456):
+  the "after it closes, when the trend turns" reversal added then mutated (15,156 versions) → ₹3,36,918 / ₹3,766, unseen ₹37,026 → ₹52,654.
+  Every pick re-run as an ordinary backtest = the reported numbers.
+- **Tests (scratchpad)**: `adj3_struct.py` (45: units, renumbering, ways, swap, own-after, combine, every template sensed as its family) ·
+  `adj3_run.py` (QID / MODE / KEEP / WHEN / BUDGET) · `adj3_unit.py` (97: templates vs a by-hand replay, the report = plain backtests, verified,
+  alternatives, every adjustment's stats by hand, full = lean, entry and legs unchanged, Optimization and Mutation end to end, the mutation's
+  best = plain backtests) · `qubit_adj3_dump.py` + `qubit_adj_check.mjs` (138 quants: recommended, alternatives, the mutation's best, every
+  way, every exit / filter the Optimization may add — 138 plans, 0 STOP, 0 manual steps, every action, 406 / 406 flag checks) · `adj3_ui.py`
+  (43: the setup, a real Optimization (35 s) and Mutation (56 s) through the app, the optimizer's page + the adjustment cards, Edit, phone,
+  console) · `smart_unit.py` (the genetic optimization unchanged).

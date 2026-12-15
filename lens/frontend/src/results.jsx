@@ -209,6 +209,10 @@ export function Result({ quant, run, me }) {
           {r && r.status === "done" && <button type="button" className="ghost sm" id="r-opt" onClick={() => go(`/quants/${qid}/optimise`)}>Optimizer{q.optimizations ? ` · ${q.optimizations} run${q.optimizations === 1 ? "" : "s"}${q.optimizations_starred ? ` · ★${q.optimizations_starred}` : ""}` : ""}</button>}
           {r && r.status === "done" && <button type="button" className="ghost sm" id="r-corr" title="Find a good, steady quant of the same instrument and type whose days do not move with this one — so the two together fall less"
             onClick={() => setAsk(true)}>Find a non-correlated quant</button>}
+          {r && r.status === "done" && <button type="button" className="ghost sm" id="r-adj-rev" title="Keep this quant's entry and exit as they are, and search a small opposite trade for the trades that turn against you"
+            onClick={() => go(`/quants/${qid}/optimise?adj=reverse`)}>Find a reverse trade</button>}
+          {r && r.status === "done" && <button type="button" className="ghost sm" id="r-adj" title="Keep this quant's entry and exit as they are, and search ready-made adjustments: a reverse trade, a quick exit, scaling, a straddle repair"
+            onClick={() => go(`/quants/${qid}/optimise?adj=all`)}>Find an adjustment</button>}
           <button type="button" className="ghost sm" id="r-details" onClick={() => setDet(true)}>View details</button>
           <button type="button" className="ghost sm" id="r-qm" title="The quant as numbered steps to build it in Quantman — Math split one sign at a time, every step with Copy"
             onClick={() => setQmg(true)}>Build in Quantman</button>

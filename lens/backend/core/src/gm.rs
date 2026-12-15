@@ -114,6 +114,9 @@ pub struct Fit {
     refs: Vec<f64>,
     nref: usize,
     rlen: usize,
+    // the goal targets (owner 2026-12-15, auto.Smart.tg): "trades around N" (0 = off) · "Kelly at least K" (NaN = off) — lc_gm_targets
+    t_trades: f64,
+    k_min: f64,
 }
 
 impl Fit {
@@ -384,7 +387,16 @@ fn npclip01(x: f64) -> f64 {
 impl Fit {
     fn rel(&self, r: &[f64], c: &[f64], f: usize, sign: f64) -> f64 {
         let (a, b) = (r[f], c[f]);
+        if f == F_TRADES && self.t_trades > 0.0 {
+            let n = self.t_trades;
+            return clip1(((b - n).abs() - (a - n).abs()) / n);
+        }
         clip1(sign * (a - b) / py_max(b.abs(), 1e-6))
+    }
+
+    /// auto.Smart.under_k: below "Kelly at least K"
+    fn under_k(&self, r: &[f64]) -> bool {
+        !self.k_min.is_nan() && !(r[F_KELLY] >= self.k_min)
     }
 
     /// the 8 stretches' profits of the ranked days (the row's Σ per block)
@@ -452,6 +464,9 @@ impl Fit {
     /// auto.Smart.J
     fn j(&self, l: &Lay, r: &[f64]) -> f64 {
         let c = &self.cur;
+        if self.under_k(r) {
+            return -10.0;
+        }
         if self.fade_aim {
             return 0.6 * (self.steady(l, r) - self.steady(l, c)) + 0.2 * self.rel(r, c, 2 * NF + F_PROFIT, 1.0)
                 + 0.2 * self.rel(r, c, 2 * NF + F_MAXDD, -1.0);
@@ -480,7 +495,7 @@ impl Fit {
 
     /// genmut.GenMut.fit — None (NaN) when too few trades on the ranked days
     fn fit(&self, l: &Lay, r: &[f64], n_terms: i64, nodes: i64) -> f64 {
-        if r[F_TRADES] < self.min_trades {
+        if r[F_TRADES] < self.min_trades || self.under_k(r) {
             return f64::NAN;
         }
         let c = &self.cur;
@@ -618,6 +633,8 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             refs: if corr_on { slice::from_raw_parts(refs, nref * rlen).to_vec() } else { Vec::new() },
             nref: if corr_on { nref } else { 0 },
             rlen,
+            t_trades: 0.0,
+            k_min: f64::NAN,
         },
         nk: (*sw).vals.len(),
         nslot,
@@ -672,6 +689,17 @@ pub unsafe extern "C" fn lc_gm_journal(h: *const Gm, buf: *mut u8, cap: usize) -
         std::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len());
     }
     v.len() as i64
+}
+
+/// the goal targets (owner 2026-12-15): trades > 0 = "trades around N"; kmin not NaN = "Kelly at least K" (auto.Smart.tg)
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_targets(h: *mut Gm, trades: f64, kmin: f64) -> i32 {
+    if h.is_null() {
+        return -1;
+    }
+    (*h).fit.t_trades = if trades > 0.0 { trades } else { 0.0 };
+    (*h).fit.k_min = kmin;
+    0
 }
 
 #[no_mangle]
