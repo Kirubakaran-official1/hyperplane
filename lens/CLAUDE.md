@@ -4127,13 +4127,14 @@ or vice versa … no condition count: a slider 0 to 40 % to use the index in the
 ## 2026-12-16: the official Lens logo (owner: "keep this as the official logo for the Lens alone — change the Lens logo everywhere … bring the exact image I have shared, don't alter anything — logo, tab logo, mobile logo")
 - **The file**: `frontend/public/brand/lens-logo.png` — the owner's own picture (1254 × 1254, saved by him), never edited. A first try that redrew it
   as vectors was rejected and removed (no SVG logo any more).
-- **Every icon = that picture, slightly zoomed and resized** (owner: "slightly zoom the logo" — scratchpad `logo/apply_logo.py <image>`, `ZOOM` 1.3:
-  the middle 965 px of 1254 — the whole drawing stays inside —, Pillow LANCZOS, no corners): `icons/icon-192`,
+- **Every icon = that picture, only resized** (scratchpad `logo/apply_logo.py <image>`, Pillow LANCZOS, no corners). After "slightly zoom
+  the logo" the icons were cut 1.3× from the first picture; the owner then saved a second picture (black background, a dotted circle, the
+  art filling the frame — `lens-logo.png` since 16 Dec 00:08), used as it is (`ZOOM=1`).: `icons/icon-192`,
   `icon-512`, `maskable-512` (the picture already keeps its art inside the safe circle), `apple-180`, `brand/favicon-48` (the tab: index.html
   links favicon-48 + icon-192). `ui.jsx Logo` = `<img>` of icon-192 (≤ 96 px: the side menu, the sign-in) or the file itself; the offline page
   and the Mobile app pop-up read icon-192; Hyperplane's `frontend/src/lens.jsx LensMark` (the Lens admin tab) = the picture at 64 px as a data URI.
 - **The one exception Android forces**: the status-bar notification icon (`icons/badge-96.png`, `deploy/android/notify-icon`) is drawn by Android
   as one white shape — it stays a white outline of the logo (a colour picture there would be a white square).
-- **The Android app** (APK 1.0.1, versionCode 2, `APP_LATEST` 2 in phone.jsx so the 1.0.0 app is asked to update): its launcher icon and
+- **The Android app** (APK 1.0.1, versionCode 2 — rebuilt 16 Dec with the owner's second picture, black background, saved 00:08, `APP_LATEST` 2 in phone.jsx so the 1.0.0 app is asked to update): its launcher icon and
   splash come from icon-512 / maskable-512 (`ICON_HOST=http://host.docker.internal:8081 bash lens/deploy/android/build-apk.sh` takes the
   laptop's icons before they are deployed).
