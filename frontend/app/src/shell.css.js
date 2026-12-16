@@ -1371,9 +1371,10 @@ footer{border-top:1px solid var(--b1);padding-top:14px;margin-top:18px}
    2026-12-16 (owner: "in the Lens app the notification area is used for the application — use the camera top section for Hyperplane as
    well"): index.html no longer asks for viewport-fit=cover — the same as the Lens app — so --sat is 0 and no blank band is kept; these rules
    stay inert. */
-:root{--sat:env(safe-area-inset-top,0px)}
-html{padding:var(--sat) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
-body::before{content:"";position:fixed;left:0;right:0;top:0;height:var(--sat);background:var(--bg);z-index:2147483000;pointer-events:none}
+/* 2026-12-16 (owner, with screenshots of both apps: "Hyperplane still leaves the top band empty — Lens uses that area perfectly"): Chrome
+   on his phone reports the top safe area even without viewport-fit=cover, so the padding and the band below kept an empty strip. Now
+   --sat is 0 everywhere and nothing is padded or painted: the page starts at the very top, exactly like the Lens app. */
+:root{--sat:0px}
 html .sn,html .ap,html .dt-overlay,html .pl-edp{top:var(--sat)}
 html .overlay{padding-top:calc(16px + var(--sat))}
 html .bd-tabs,html .fbar,html .tk-tabs,html .pq-top{top:var(--sat)}

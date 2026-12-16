@@ -3153,3 +3153,6 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
 - 2026-12-16 (later): the greeting sits at the top-left of AI Mode (`.sv-hi` absolute; phones: padding-top 56 px), no AI icon before it.
   The customer Inbox (`frontend/app/src/inbox.jsx`): on a phone, previous / next and a swipe left / right on the open item (`useSwipe`,
   `#ib-detail` touch-action pan-y) — the same as Lens.
+- 2026-12-16 (later, owner's screenshots of both apps): Hyperplane still kept an empty strip at the top — his phone's Chrome reports the top
+  safe area even without viewport-fit=cover. shell.css.js now sets `--sat:0px` and no longer pads `html` or paints the `body::before` band:
+  the page starts at the very top like the Lens app (checked with Chrome's safe-area override at 40 px: padding 0, no band, content at 0).
