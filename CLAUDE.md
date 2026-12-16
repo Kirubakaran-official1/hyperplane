@@ -3150,3 +3150,6 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
   application — use the camera top section for Hyperplane as well"): the same as the Lens app, so no blank status-bar band is kept
   (`--sat` is 0; the round-27f rules in shell.css.js stay inert).
 
+- 2026-12-16 (later): the greeting sits at the top-left of AI Mode (`.sv-hi` absolute; phones: padding-top 56 px), no AI icon before it.
+  The customer Inbox (`frontend/app/src/inbox.jsx`): on a phone, previous / next and a swipe left / right on the open item (`useSwipe`,
+  `#ib-detail` touch-action pan-y) — the same as Lens.

@@ -13,7 +13,7 @@ import { PortfolioManager } from "./pm.jsx";
 import { Brokers } from "./brokers.jsx";
 import { LivePage } from "./deploy.jsx";
 import { Optimise } from "./optimise.jsx";
-import { InboxPage, InboxBell } from "./inbox.jsx";
+import { InboxPage, InboxBell, ControlCentre } from "./inbox.jsx";
 import { PhonePush, MobileAppPop, INSTALLED, appInfo, appPushSync } from "./phone.jsx";
 
 const Ic = ({ d }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>;
@@ -51,6 +51,7 @@ function route() {
   if (p === "/pm") return { page: "pm" };
   if (p === "/brokers") return { page: "brokers" };
   if (p === "/inbox") return { page: "inbox", n: +new URLSearchParams(window.location.search).get("n") || null };
+  if (p === "/notifications") return { page: "notif" };
   if (p === "/live") return { page: "live" };
   if (p === "/live/data") return { page: "live", tab: "data" };
   if ((m = p.match(/^\/live\/(\d+)$/))) return { page: "live", id: +m[1] };
@@ -176,6 +177,7 @@ function AccountMenu({ me, onOut, onAccount, dark, setDark }) {
       {open && <div className="acct-menu" role="menu">
         <div className="acct-who"><b>{me.name}</b><span>{me.email}</span></div>
         <button type="button" role="menuitem" className="acct-it" id="acct-account" onClick={() => { setOpen(false); onAccount(); }}>Account</button>
+        <button type="button" role="menuitem" className="acct-it" id="acct-notif" onClick={() => { setOpen(false); go("/notifications"); }}>Notification control centre</button>
         {!INSTALLED() && <button type="button" role="menuitem" className="acct-it" id="acct-mobile" onClick={() => { setOpen(false); setMob(true); }}>Mobile app<small className="muted"> · Android · iPhone</small></button>}
         <button type="button" role="menuitem" className="acct-it" onClick={() => setDark(!dark)}>{dark ? "Light mode" : "Dark mode"}</button>
         <button type="button" role="menuitem" className="acct-it" id="acct-out" onClick={onOut}>Sign out</button>
@@ -229,7 +231,7 @@ export function App({ me, onOut, reload }) {
     return () => { window.removeEventListener("popstate", f); window.removeEventListener("lens-route", f); };
   }, [upd]);
   const title = { dash: "Dashboard", quants: "Quants", build: r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox" }[r.page];
-  const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
+  const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
   return (
     <div className={`shell ${mini ? "mini" : ""}`}>
       <aside className={`sn ${nav ? "open" : ""}`} aria-label="Main">
@@ -258,6 +260,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
           {r.page === "inbox" && <InboxPage open={r.n} go={go} key={r.n || "inbox"}/>}
+          {r.page === "notif" && <ControlCentre go={go}/>}
           {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} key={`${r.id}-${r.tab}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
           {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} adj={r.adj} key={r.quant}/>}
         </main>

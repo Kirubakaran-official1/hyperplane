@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS lens_inbox_prefs (
   updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS lens_meta (key text PRIMARY KEY, val text NOT NULL);
 ALTER TABLE lens_inbox ADD COLUMN IF NOT EXISTS remind_at timestamptz;
+ALTER TABLE lens_inbox ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
+ALTER TABLE lens_inbox_prefs ADD COLUMN IF NOT EXISTS inbox jsonb NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS lens_inbox_remind ON lens_inbox (remind_at) WHERE remind_at IS NOT NULL;
 """
 CATS = {"live": "Live trades", "paper": "Paper trades", "safety": "Orders & safety", "broker": "Broker login", "data": "Data login",
@@ -58,25 +60,79 @@ SLOT_FROM, SLOT_TO, SLOT_EVERY = 8 * 60, 9 * 60 + 30, 15             # the morni
 IST = fy.IST
 
 
+# every failure Lens tells about, each with its own switches in the control centre (owner 2026-12-16: "the kinds are the normal situation —
+# bring another section in detail: the list of the notifications for a live failure, an optimization failure, a data failure"). A failure
+# follows ITS row (on by default), never its category's: Research off for finished runs still lets "Optimization failed" through.
+# key → (group, label, what it is, rings like a call, admins only)
+FAILS = {
+    "safety:not_placed": ("live", "An order was not placed", "The broker refused an entry or exit, or it could not be sent — with the broker's own words.", True, False),
+    "safety:step": ("live", "A trade could not take its step", "A live deployment failed while taking an entry, exit or adjustment.", True, False),
+    "safety:exit_stopped": ("live", "An exit is waiting — a leg is out of control", "An exit order is on hold, so a leg is still open at the broker.", True, False),
+    "safety:alert": ("live", "A position needs a look", "Your broker's positions do not match Lens, or a stop loss was cancelled at the broker.", True, False),
+    "safety:halted": ("live", "Orders stopped for an account", "Lens stopped sending orders for a broker account for safety.", True, False),
+    "broker:login": ("live", "A broker is not signed in", "Reminders every 15 minutes, 08:00 – 09:30, until the account is signed in.", True, False),
+    "broker:login_stop": ("live", "The automatic sign-in gave up", "Lens could not sign a broker in by itself — you need to sign in.", True, False),
+    "research:optimise:failed": ("research", "An optimization failed", "An optimization, genetic search, adjustment research or finder stopped with an error.", False, False),
+    "research:agent:failed": ("research", "The LENS Agent failed", "A deep-research run stopped with an error.", False, False),
+    "research:tpl:failed": ("research", "A template search failed", "Making quants from the templates stopped with an error.", False, False),
+    "research:backtest:failed": ("research", "A backtest failed", "A backtest could not run (for example missing data or a wrong setting).", False, False),
+    "research:portfolio:failed": ("research", "A portfolio analysis failed", "A portfolio analysis stopped with an error.", False, False),
+    "data:login": ("data", "Market data not signed in", "Fyers or Dhan is not signed in for today — live prices wait for it (08:00 – 09:30).", False, True),
+    "data:fyers_15d": ("data", "Fyers' sign-in is ending", "Fyers' 15-day sign-in ends soon — reconnect it.", False, True),
+    "system:feeds": ("data", "Live prices are down", "No prices from a feed since the open, or from either feed.", False, True),
+    "system:disk": ("data", "Disk space is low", "The server's disk is filling up; day-file builds stop below 6 GB.", False, True),
+}
+FAIL_GROUPS = {"live": "Live trading failures", "research": "Research failures", "data": "Data & system failures (admins)"}
+
+
+def rule_of(cat, kind, sev="info"):
+    """the failure row a notice belongs to (None: an everyday notice — its category decides). A research or data-login notice is a failure
+    only when it is not plain information (finished ✓ / signed in ✓ are everyday)"""
+    if cat == "research":
+        return f"research:{kind}:failed" if sev != "info" and f"research:{kind}:failed" in FAILS else None
+    if cat == "data" and kind == "login" and sev == "info":
+        return None
+    k = f"{cat}:{kind}"
+    return k if k in FAILS else None
+
+
+def wanted(prefs, cat, kind, sev="info"):
+    """the switch that decides for this notice in a prefs dict (inbox or phone): its failure row, else its category"""
+    k = rule_of(cat, kind, sev) or cat
+    return (prefs or {}).get(k) is not False
+
+
+def inbox_on(c, uid, cat, kind=None, sev="info"):
+    """the person's control centre: does this notice come to the Inbox at all? (lens_inbox_prefs.inbox; everything on by default)"""
+    r = c.execute("SELECT inbox FROM lens_inbox_prefs WHERE user_id = %s", (int(uid),)).fetchone()
+    return wanted((r or {}).get("inbox") or {}, cat, kind, sev)
+
+
 def post(c, uid, cat, kind, title, body=None, ref=None, key=None, sev="info"):
-    """a notice for one person; with a key the same notice is updated and marked unread again (sent to the phone again) → its id"""
+    """a notice for one person; with a key the same notice is updated and marked unread again (sent to the phone again) → its id.
+    A category the person switched off in the control centre (owner 2026-12-16: "I turned off Research and still got it in the Inbox") is
+    not posted at all — so it reaches neither the Inbox nor the phone (None). The tests (kind test / test_ring) always come"""
+    if kind not in ("test", "test_ring") and not inbox_on(c, uid, cat, kind, sev):
+        return None
     args = (int(uid), cat, kind, sev, title[:240], json.dumps(body or {}, default=str), json.dumps(ref or {}, default=str))
     if key:
         r = c.execute("INSERT INTO lens_inbox (user_id, cat, kind, sev, title, body, ref, key) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) "
                       "ON CONFLICT (user_id, key) WHERE key IS NOT NULL DO UPDATE SET cat = EXCLUDED.cat, kind = EXCLUDED.kind, sev = EXCLUDED.sev, "
                       "title = EXCLUDED.title, body = EXCLUDED.body, ref = EXCLUDED.ref, updated_at = now(), read_at = NULL, done_at = NULL, "
-                      "pushed_at = NULL RETURNING id", (*args, key[:200])).fetchone()
+                      "resolved_at = NULL, pushed_at = NULL RETURNING id", (*args, key[:200])).fetchone()
     else:
         r = c.execute("INSERT INTO lens_inbox (user_id, cat, kind, sev, title, body, ref) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb) "
                       "RETURNING id", args).fetchone()
     return r["id"] if r else None
 
 
-def done(c, uid, key, title=None, note=None):
-    """a keyed notice settled (e.g. "Signed in at 08:16 ✓"): kept, marked done; a new title tells what happened"""
-    return c.execute("UPDATE lens_inbox SET done_at = now(), updated_at = now(), sev = 'info', title = coalesce(%s, title), "
-                     "body = body || %s::jsonb WHERE user_id = %s AND key = %s AND done_at IS NULL",
-                     (title, json.dumps({"done": note} if note else {}), int(uid), key)).rowcount
+def resolve(c, uid, key, title=None, note=None):
+    """a keyed notice that settled by itself (e.g. "Signed in at 08:16 ✓"): marked RESOLVED, a new title tells what happened — it stays
+    where it is until the person reviews it (owner 2026-12-16: "don't move any notification to Done without me — once I review it, then it
+    moves to Reviewed")"""
+    return c.execute("UPDATE lens_inbox SET resolved_at = now(), updated_at = now(), sev = 'info', title = coalesce(%s, title), "
+                     "body = body || %s::jsonb WHERE user_id = %s AND key = %s AND resolved_at IS NULL AND done_at IS NULL",
+                     (title, json.dumps({"resolved": note} if note else {}), int(uid), key)).rowcount
 
 
 def admins(c):
@@ -87,8 +143,8 @@ def post_admins(c, cat, kind, title, body=None, ref=None, key=None, sev="info"):
     return [post(c, a, cat, kind, title, body, ref, key, sev) for a in admins(c)]
 
 
-def done_admins(c, key, title=None, note=None):
-    return sum(done(c, a, key, title, note) for a in admins(c))
+def resolve_admins(c, key, title=None, note=None):
+    return sum(resolve(c, a, key, title, note) for a in admins(c))
 
 
 def is_admin(c, uid):
@@ -382,7 +438,7 @@ def broker_reminders(c, now=None):
                 at = datetime.fromisoformat(str(at)).astimezone(IST).strftime("%H:%M")
             except (TypeError, ValueError):
                 at = None
-            done(c, a["user_id"], key, f"{name}: signed in{f' at {at}' if at else ''} ✓", f"signed in{f' at {at}' if at else ''}")
+            resolve(c, a["user_id"], key, f"{name}: signed in{f' at {at}' if at else ''} ✓", f"signed in{f' at {at}' if at else ''}")
             continue
         auto = "password" in (a.get("sealed") or {}) and "totp_secret" in (a.get("sealed") or {})
         if slot is None or not (a["deps"] or auto):
@@ -433,12 +489,12 @@ def data_reminders(c, now=None):
             title_ok = f"{nm} data: signed in for today{f' at {at}' if at else ''} ✓"
             if _meta(c, f"data_ok:{k}") == day:
                 continue
-            if c.execute("SELECT 1 FROM lens_inbox WHERE key = %s AND done_at IS NULL LIMIT 1", (key,)).fetchone():
-                done_admins(c, key, title_ok, "signed in")          # (the morning's reminder, closed)
+            if c.execute("SELECT 1 FROM lens_inbox WHERE key = %s AND resolved_at IS NULL AND done_at IS NULL LIMIT 1", (key,)).fetchone():
+                resolve_admins(c, key, title_ok, "signed in")       # (the morning's reminder, resolved — the person reviews it)
                 _set_meta(c, f"data_ok:{k}", day)
             elif slot is not None:
                 post_admins(c, "data", "login", title_ok, {"text": f"{nm}'s live prices and data are ready for today."}, key=key)
-                done_admins(c, key)
+                resolve_admins(c, key)
                 _set_meta(c, f"data_ok:{k}", day)
             continue
         if slot is None:

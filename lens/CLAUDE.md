@@ -4138,3 +4138,28 @@ or vice versa … no condition count: a slider 0 to 40 % to use the index in the
 - **The Android app** (APK 1.0.1, versionCode 2 — rebuilt 16 Dec with the owner's second picture, black background, saved 00:08, `APP_LATEST` 2 in phone.jsx so the 1.0.0 app is asked to update): its launcher icon and
   splash come from icon-512 / maskable-512 (`ICON_HOST=http://host.docker.internal:8081 bash lens/deploy/android/build-apk.sh` takes the
   laptop's icons before they are deployed).
+
+## 2026-12-16: the notification control centre; nothing moves to Reviewed by itself; tabs by kind; swipe on a phone
+Owner: "I turned off Research and still got it in the Inbox — the control centre is not working … the clear meaning of each check box … it
+must work properly … don't move any notification to Done without me (change it to Reviewed) … keep data login, system issues and issues
+under Action; Updates only for the research … the control centre under My profile … the list of notifications for a live failure, an
+optimization failure, a data failure … in the mobile inbox swipe right and left to see the previous and next notification".
+- **Control centre** (`inbox.jsx ControlCentre`, `/notifications`; account menu "Notification control centre" `#acct-notif`; the Inbox gear):
+  the key (`.ns-key`), **Everyday notices** (`#ns-cats`: Live trades · Paper trades · Orders & safety (by hand) · Data login ✓ (admins) ·
+  Research finished — In the Inbox / On my phone) and **Failures — each one on its own** (`#ns-fail-t`, grouped Live trading · Research ·
+  Data & system (admins); In the Inbox / On my phone / Rings like a call for the live ones), this phone (PhonePush, its category boxes moved
+  here), each deployment's trades (NotifyToggle). Inbox off locks the phone + ring switches; saved at once.
+- **The rule** (`inbox.FAILS` catalogue, `rule_of(cat, kind, sev)`, `wanted(prefs, …)`): a failure follows ITS row (on by default), an
+  everyday notice its category — research / data-login notices are failures only when not plain info. `inbox.post` does not post a notice
+  switched off (`lens_inbox_prefs.inbox`, new column) — so nothing in the Inbox and nothing on the phone; `push.from_inbox` sends only what
+  the phone prefs allow and rings per the failure's `ring:<rule>` (older `ring:<cat>` as the fallback). `/api/inbox/prefs` returns `cats`
+  (everyday), `fails` and the older `phone` / `ring` lists; POST takes `inbox` / `phone` with category or failure keys and `ring:<key>`.
+- **Resolved, not Done** (`lens_inbox.resolved_at`): `inbox.resolve` / `resolve_admins` (were done / done_admins — a broker or data
+  sign-in that succeeds, prices back) mark it resolved with a new title; it stays in its tab until the person clicks **Mark reviewed**
+  (done_at). A re-posted key clears resolved_at.
+- **Tabs by kind**: Action (safety · broker · data · system) · Trades (live · paper) · Updates (research only) · Reviewed; "Resolved" shown on
+  the row and the notice; the status flow ends "Reviewed by you".
+- **Phone**: previous / next (`#ib-prev`, `#ib-next`, "n of m") and a swipe left / right on the open notice (`useSwipe`; `#ib-detail`
+  `touch-action: pan-y; overscroll-behavior-x: contain` — without it the browser took the right swipe). The same in Hyperplane's Inbox.
+- Tests (scratchpad): `inbox_cc.py` 30 (the switches really stop posting / pushing, a failure on its own row, resolved vs reviewed, tabs,
+  next / swipe on 400 px), `inbox_ui2.py` / `dash_ui.py` updated to the new rules, `inbox_unit`, `push_unit`, `ring_unit`.

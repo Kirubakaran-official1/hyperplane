@@ -91,9 +91,10 @@ function SimpleView({ data, mode, setMode, sym, setSym, name }) {
         <b>Hyperplane AI is reading <span>{picking}</span></b>
         <ol aria-hidden="true"><li>Trend strength</li><li>Sector &amp; industry</li><li>Reliability</li></ol>
       </div>}
+      {/* the greeting at the top of the page (owner 2026-12-16: "move the good morning to the top, not in the middle") */}
+      <div className="sv-hi" id="sv-hi">{greet()}{first ? <>, <b>{first}</b></> : ""}</div>
       <div className={`sv-hero ${picking ? "picking" : ""}`} id="sv-hero">
         <div className="px-eyebrow sv-eb"><AiSpark/> Hyperplane AI · AI Mode <span>by QuantFriday</span></div>
-        <div className="sv-hi" id="sv-hi"><AiSpark/>{greet()}{first ? <>, <b>{first}</b></> : ""}</div>
         <h1>Understand any stock <span>in seconds</span></h1>
         <p>Type a company name or ticker. Hyperplane AI explains its trend, sector, industry and reliability in plain words.</p>
         <StockSearch stocks={stocks} onPick={pick} autoFocus/>

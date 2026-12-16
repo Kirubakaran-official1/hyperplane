@@ -1035,7 +1035,7 @@ def deployment_notify(did: int, body: NotifyIn, u=Depends(current)):
 
 
 # ── the Inbox (owner 2026-12-15; lens/backend/app/inbox.py): own notices only (udb + row-level security) ──
-INBOX_COLS = "id, cat, kind, sev, title, body, ref, created_at, updated_at, read_at, done_at, remind_at"
+INBOX_COLS = "id, cat, kind, sev, title, body, ref, created_at, updated_at, read_at, done_at, remind_at, resolved_at"
 
 
 @app.get("/api/inbox")
@@ -1165,27 +1165,52 @@ def push_test(body: PushTestIn | None = None, u=Depends(current)):
 
 class PrefsIn(Model):
     phone: dict[str, bool] = Field(default_factory=dict)
+    inbox: dict[str, bool] = Field(default_factory=dict)              # the control centre: a category comes to the Inbox at all (2026-12-16)
+
+
+# the notification control centre (owner 2026-12-16: "the proper notification control centre … the clear meaning of each check box … and it
+# must work properly"): per category, does it come to the Inbox at all, does it go to the phone, does it ring like a call
+CAT_MEANING = {                                                      # (the everyday notices of each kind — its failures have their own rows)
+    "live": "Every trade of your Live and Shadow deployments: entries, exits with their profit or loss, the day's summary, started / stopped.",
+    "paper": "The same for your Paper deployments (practice — no real orders).",
+    "safety": "A position you closed at the broker by hand, and other notes about your orders.",
+    "data": "Fyers / Dhan market data signed in for today ✓, live prices back after a break (admins).",
+    "research": "Your research finished: an optimization, template search, LENS Agent run or portfolio analysis.",
+}
+EVERYDAY = ("live", "paper", "safety", "data", "research")             # (broker and system notices are all failures: their rows are below)
 
 
 @app.get("/api/inbox/prefs")
 def inbox_prefs(u=Depends(current)):
     from . import inbox as _ib
     with udb(u) as c:
-        r = c.execute("SELECT phone FROM lens_inbox_prefs WHERE user_id = %s", (u["id"],)).fetchone()
-    cats = {k: v for k, v in _ib.CATS.items() if k not in _ib.ADMIN_CATS or u["role"] == "admin"}
-    have = (r or {}).get("phone") or {}
-    rings = [("safety", "A live trade fails or a leg is out of control"), ("broker", "A broker is not signed in or stops orders")]
-    return {"phone": [{"key": k, "label": v, "on": have.get(k, True)} for k, v in cats.items()],
-            "ring": [{"key": f"ring:{k}", "label": l, "on": have.get(f"ring:{k}", True)} for k, l in rings]}
+        r = c.execute("SELECT phone, inbox FROM lens_inbox_prefs WHERE user_id = %s", (u["id"],)).fetchone()
+    adm = u["role"] == "admin"
+    have, box = (r or {}).get("phone") or {}, (r or {}).get("inbox") or {}
+    cats = [k for k in EVERYDAY if k not in _ib.ADMIN_CATS or adm]
+    fails = []
+    for k, (grp, label, mean, ring, admin_only) in _ib.FAILS.items():
+        if admin_only and not adm:
+            continue
+        fails.append({"key": k, "group": grp, "group_label": _ib.FAIL_GROUPS[grp], "label": label, "meaning": mean, "inbox": box.get(k) is not False,
+                      "phone": have.get(k) is not False, **({"ring": have.get(f"ring:{k}", have.get(f"ring:{k.split(':')[0]}")) is not False} if ring else {})})
+    return {"cats": [{"key": k, "label": _ib.CATS[k], "meaning": CAT_MEANING[k], "inbox": box.get(k) is not False, "phone": have.get(k) is not False} for k in cats],
+            "fails": fails,
+            "phone": [{"key": k, "label": v, "on": have.get(k, True)} for k, v in _ib.CATS.items() if k not in _ib.ADMIN_CATS or adm],
+            "ring": [{"key": f"ring:{k}", "label": l, "on": have.get(f"ring:{k}", True)} for k, l in
+                     (("safety", "A live trade fails or a leg is out of control"), ("broker", "A broker is not signed in or stops orders"))]}
 
 
 @app.post("/api/inbox/prefs")
 def inbox_prefs_set(body: PrefsIn, u=Depends(current)):
     from . import inbox as _ib
-    phone = {k: bool(v) for k, v in body.phone.items() if k in _ib.CATS or k in ("ring:safety", "ring:broker")}
+    ok_keys = set(_ib.CATS) | set(_ib.FAILS)
+    phone = {k: bool(v) for k, v in body.phone.items() if k in ok_keys or (k.startswith("ring:") and (k[5:] in _ib.FAILS or k[5:] in ("safety", "broker")))}
+    box = {k: bool(v) for k, v in body.inbox.items() if k in ok_keys}
     with udb(u) as c:
-        c.execute("INSERT INTO lens_inbox_prefs (user_id, phone) VALUES (%s, %s::jsonb) ON CONFLICT (user_id) DO UPDATE SET "
-                  "phone = lens_inbox_prefs.phone || EXCLUDED.phone, updated_at = now()", (u["id"], json.dumps(phone)))
+        c.execute("INSERT INTO lens_inbox_prefs (user_id, phone, inbox) VALUES (%s, %s::jsonb, %s::jsonb) ON CONFLICT (user_id) DO UPDATE SET "
+                  "phone = lens_inbox_prefs.phone || EXCLUDED.phone, inbox = lens_inbox_prefs.inbox || EXCLUDED.inbox, updated_at = now()",
+                  (u["id"], json.dumps(phone), json.dumps(box)))
     return {"ok": True}
 
 

@@ -1269,7 +1269,7 @@ async def run(hub, stop, pool):
                         from ..db import pool as _p
                         try:
                             with _p.connection() as cq:
-                                _ib.done_admins(cq, f"feeds-down-{m}-{nowm.date()}", f"Live {m} prices are back ✓", "back")
+                                _ib.resolve_admins(cq, f"feeds-down-{m}-{nowm.date()}", f"Live {m} prices are back ✓", "back")
                         except Exception:                        # noqa: BLE001
                             pass
             for dk, desk in list(desks.items()):

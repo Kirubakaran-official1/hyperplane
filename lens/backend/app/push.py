@@ -308,7 +308,8 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
     keys = c.execute("SELECT private_pem, public_b64 FROM lens_push_keys WHERE id = 1").fetchone()
     sent = reached = 0
     for r in rows:
-        if r["kind"] not in ("test", "test_ring") and (r["phone"] or {}).get(r["cat"]) is False:
+        from . import inbox as _ib
+        if r["kind"] not in ("test", "test_ring") and not _ib.wanted(r["phone"] or {}, r["cat"], r["kind"], r["sev"]):
             c.execute("UPDATE lens_inbox SET pushed_at = now() WHERE id = %s", (r["id"],))
             continue
         head, text = phone_text(r)
@@ -317,7 +318,10 @@ def from_inbox(c, limit=200, sender=send_one, app_sender=fcm_send):
         url = (f"/live/{int(dep)}?n={r['id']}" if dep and r["cat"] in ("live", "paper", "safety") else
                f"/brokers?n={r['id']}" if r["cat"] == "broker" else f"/inbox?n={r['id']}")
         payload = {"title": head, "body": text, "url": url, "tag": f"n{r['id']}", "cat": channel_of(r["cat"])}
-        if urgent(r) and (r["kind"] == "test_ring" or (r["phone"] or {}).get(f"ring:{r['cat']}") is not False):
+        rk = _ib.rule_of(r["cat"], r["kind"], r["sev"])               # (the ring switch of its failure row; older prefs: the category's)
+        rings = (r["phone"] or {}).get(f"ring:{rk}") if rk else None
+        ring_ok = rings if rings is not None else (r["phone"] or {}).get(f"ring:{r['cat']}")
+        if urgent(r) and (r["kind"] == "test_ring" or ring_ok is not False):
             payload.update(urgent=True, cat="urgent")                 # (the person may switch the ring off per kind: still a notification)
         subs = c.execute("SELECT id, endpoint, p256dh, auth FROM lens_push_web WHERE user_id = %s", (r["user_id"],)).fetchall() if keys else []
         apps = c.execute("SELECT id, token, key FROM lens_push_app WHERE user_id = %s", (r["user_id"],)).fetchall()

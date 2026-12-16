@@ -9,7 +9,7 @@
 //   right   the status flow (Raised → Seen → Settled → Done) and help; for a helpdesk query, its conversation
 // Data: /app/api/inbox (portal.py — notifications + the customer's helpdesk tickets). Items settle by themselves on the server (inbox.py):
 // a swap here or anywhere else settles its stock; a recovered trend settles too.
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiSpark, Icon, ZerodhaButton, addCss, api, loadChunk } from "./core.jsx";
 // Buy on Zerodha (round 20): the application whose "<app>:zerodha" permission a saved portfolio uses (as saved.jsx ZR_APP)
 const ZR_APP = { sip: "sip", msip: "msip", builder: "builder", analyser: "portfolio" };
@@ -123,7 +123,8 @@ addCss("inbox", `
 .ib-help{margin:4px 16px 16px;padding:12px;border-radius:10px;background:var(--s2);font-size:12.5px;color:var(--t2);display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .ib-hd{flex:1;min-height:0;display:flex}.ib-hd .hd-thread{flex:1;min-height:0;border:0;border-radius:0}.ib-hd .hd-back{display:none}
 .ib-empty{flex:1;display:grid;place-items:center;padding:40px 20px;text-align:center;color:var(--t3);font-size:13px}.ib-empty b{display:block;font:600 15px var(--sans);color:var(--t1);margin-bottom:4px}
-.ib-back{display:none}
+#ib-detail{touch-action:pan-y;overscroll-behavior-x:contain}.ib-back{display:none}.ib-nav{display:flex;align-items:center;justify-content:space-between;gap:8px}.ib-pn{display:none;align-items:center;gap:6px;font:600 12px var(--sans);color:var(--t3)}
+.ib-pb{width:30px;height:30px;border:1px solid var(--b2);border-radius:999px;background:var(--s1);color:var(--t2);font:600 16px var(--sans);cursor:pointer}.ib-pb:disabled{opacity:.35;cursor:default}
 .ib-ov{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.55)}
 .ib-mod{width:min(1120px,100%);max-height:88vh;overflow-y:auto;background:var(--bg);border:1px solid var(--b2);border-radius:14px;padding:18px 20px 20px;display:flex;flex-direction:column;gap:12px;box-shadow:0 30px 80px rgba(0,0,0,.35)}
 .ib-mod .hdx{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.ib-mod h3{margin:4px 0 0;font:700 18px var(--sans);color:var(--t1)}
@@ -132,6 +133,7 @@ addCss("inbox", `
 @container (max-width:760px){
   .ib{grid-template-columns:minmax(0,1fr)}.ib-l{border-right:0}.ib-r{grid-column:1}
   .ib.sel .ib-l{display:none}.ib:not(.sel) .ib-m,.ib:not(.sel) .ib-r{display:none}
+  .ib-pn{display:inline-flex}
   .ib-back{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;height:30px;padding:0 10px;margin-bottom:4px;border:1px solid var(--b2);border-radius:999px;background:var(--s1);color:var(--t2);font:600 12px var(--sans);cursor:pointer}
   .ib-facts{display:grid;grid-template-columns:1fr 1fr}.ib-facts div{border-right:0;border-bottom:1px solid var(--b1);padding:8px 16px}
   .ib-hm{display:none}.ib-mh,.ib-body{padding-left:16px;padding-right:16px}.ib-dt{padding:0 12px}
@@ -207,7 +209,21 @@ function SwapModal({ x, sym, onClose, onDone }) {
     </div></div>);
 }
 
-function Detail({ x, apps, onOpen, onHelpdesk, onCommunity, onChange, onBack }) {
+// on a phone, a swipe left / right on the open item goes to the next / previous one in the list (owner 2026-12-16, the same in Lens)
+function useSwipe(onPrev, onNext) {
+  const st = useRef(null);
+  return {
+    onTouchStart: e => { const t = e.touches[0]; st.current = [t.clientX, t.clientY, Date.now()]; },
+    onTouchEnd: e => {
+      const s = st.current; st.current = null; if (!s) return;
+      const t = e.changedTouches[0], dx = t.clientX - s[0], dy = t.clientY - s[1];
+      if (Math.abs(dx) > 70 && Math.abs(dx) > 1.6 * Math.abs(dy) && Date.now() - s[2] < 700) (dx < 0 ? onNext : onPrev)();
+    },
+  };
+}
+
+function Detail({ x, apps, onOpen, onHelpdesk, onCommunity, onChange, onBack, onPrev, onNext, pos }) {
+  const sw = useSwipe(() => onPrev && onPrev(), () => onNext && onNext());
   const [tab, setTab] = useState("overview"); const [note, setNote] = useState(""); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [swap, setSwap] = useState(null), [peek, setPeek] = useState(null);       // peek = the stock whose insight is open in this pane
   const [zst, setZst] = useState(null);                                             // round 21: this instalment on Zerodha (the customer's check-ins)
@@ -231,9 +247,12 @@ function Detail({ x, apps, onOpen, onHelpdesk, onCommunity, onChange, onBack }) 
     : [["Application", m.name], ["Process", (x.plan && x.plan.process) || "—"], ["Portfolio", (x.plan && x.plan.name) || pfName(x)],
        ["To change", `${its.filter(i => !(x.items_done || {})[i.s]).length} of ${its.length}`], ["Raised on", day(x.created || x.at)], ["Last checked", day(x.at)]];
   return (<>
-    <div className="ib-m" id="ib-detail" data-item={x.id}>
+    <div className="ib-m" id="ib-detail" data-item={x.id} {...sw}>
       <div className="ib-mh">
-        <button type="button" className="ib-back" onClick={onBack}><span aria-hidden="true">‹</span> All items</button>
+        <div className="ib-nav"><button type="button" className="ib-back" onClick={onBack}><span aria-hidden="true">‹</span> All items</button>
+          {pos && <span className="ib-pn"><button type="button" className="ib-pb" id="ib-prev" disabled={!onPrev} onClick={onPrev} aria-label="Previous item">‹</button>
+            <small id="ib-pos">{pos[0]} of {pos[1]}</small>
+            <button type="button" className="ib-pb" id="ib-next" disabled={!onNext} onClick={onNext} aria-label="Next item">›</button></span>}</div>
         <div className="l1"><span className="ib-chip" style={{ background: `color-mix(in srgb,${m.c} 14%,transparent)`, color: m.c }}>{kindOf(x)}</span><span>{refOf(x)}</span></div>
         <h2>{x.title}</h2>
         <div className="l3"><span>{m.name}</span><span>·</span><span>{x.src === "helpdesk" ? `Raised ${day(x.created)}` : `Raised ${day(x.at)}`}</span><span className="sp"/>
@@ -336,6 +355,7 @@ export default function Inbox({ apps = [], openReq, onOpen, onHelpdesk, onCommun
       .sort((a, b) => a.o - b.o || a.label.localeCompare(b.label));
   }, [shown, group]);
   const cur = (items || []).find(x => x.id === sel);
+  const flat = groups.flatMap(g => g.list || []), ci = cur ? flat.findIndex(x => x.id === cur.id) : -1;   // (the list's order: previous / next)
   const changed = r => { if (r) setItems(o => o.map(i => i.id === `n${r.nid}` ? r : i)); load(); onChanged(); };
   const appsIn = ORDER.filter(a => (items || []).some(x => x.app === a));
   return (
@@ -372,7 +392,8 @@ export default function Inbox({ apps = [], openReq, onOpen, onHelpdesk, onCommun
               </div>); })}
         </div>
       </div>
-      {cur ? <Detail x={cur} apps={apps} onOpen={onOpen} onHelpdesk={onHelpdesk} onCommunity={onCommunity} onChange={changed} onBack={() => setSel(null)}/>
+      {cur ? <Detail x={cur} apps={apps} onOpen={onOpen} onHelpdesk={onHelpdesk} onCommunity={onCommunity} onChange={changed} onBack={() => setSel(null)}
+          pos={ci >= 0 ? [ci + 1, flat.length] : null} onPrev={ci > 0 ? () => pick(flat[ci - 1]) : null} onNext={ci >= 0 && ci < flat.length - 1 ? () => pick(flat[ci + 1]) : null}/>
         : <><div className="ib-m"><div className="ib-empty"><div><b>Select an item</b>Pick anything on the left to see the details, what to change and its history.</div></div></div>
           <aside className="ib-r"><div className="ib-rh">Status flow</div><div className="ib-empty">The steps of the item you pick show here.</div></aside></>}
     </div></div>);
