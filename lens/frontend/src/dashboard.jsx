@@ -13,7 +13,7 @@ const GRADE = {
   fragile: ["Fragile", "var(--mixed)", "Profitable, but on fewer than 30 trades or it fell further than it made — not proven yet."],
   losing: ["Losing", "var(--short)", "Lost money over its test period."],
 };
-const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+const greet = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };   // (= Hyperplane's AI Mode)
 const day = d => d ? new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const ago = t => { const m = Math.max(0, (Date.now() - new Date(t).getTime()) / 60000); return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
 const short = n => n >= 1e7 ? `${(n / 1e7).toFixed(1)} Cr` : n >= 1e5 ? `${(n / 1e5).toFixed(1)} L` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} K` : `${n || 0}`;

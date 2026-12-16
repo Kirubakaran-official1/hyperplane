@@ -36,7 +36,9 @@ export const CSS = `
 @keyframes svShine{from{background-position:0% 50%}to{background-position:100% 50%}}
 .sv-hero .px-search,.sv-hero .ss{filter:drop-shadow(0 12px 28px color-mix(in srgb,var(--acc) 18%,transparent))}
 
-.sv-eb{justify-content:center;margin-bottom:10px}.sv-hero h1>span{color:var(--acc)}
+.sv-eb{justify-content:center;margin-bottom:10px}
+.sv-hi{display:flex;align-items:center;justify-content:center;gap:10px;margin:2px 0 6px;font:500 clamp(22px,3.2vw,32px)/1.2 var(--sans);color:var(--t2);letter-spacing:-.01em}
+.sv-hi b{font-weight:600;color:var(--t1)}.sv-hi svg{width:26px;height:26px;color:var(--ret)}.sv-hero h1>span{color:var(--acc)}
 .sv-hero{width:min(760px,100%);text-align:center;padding:24px 16px}
 .sv-hero h1{font:600 32px/40px var(--sans);letter-spacing:-.02em;margin:0 0 12px;color:var(--t1)}
 .sv-brand{display:inline-flex;align-items:center;gap:6px;height:32px;margin-bottom:16px;padding:0 12px;border-radius:999px;border:1px solid transparent;background:var(--retd);color:var(--ret);font:600 13px/16px var(--sans)}

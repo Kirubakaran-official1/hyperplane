@@ -768,7 +768,7 @@ function Home({ me, onOut, reloadMe }) {
     if (k === "portfolios") return <APP_MODULES.portfolios key={dayKey} onOut={onOut}/>;
     if (k === "planner") return <APP_MODULES.planner onOut={onOut}/>;                // never remounted on a new day: an open note keeps its words
     if (!data) return <Waiting text={err || "Loading…"}/>;
-    if (k === "simple") return <APP_MODULES.simple data={data} mode={mode} setMode={setMode} sym={simpleSym} setSym={setSimpleSym}/>;
+    if (k === "simple") return <APP_MODULES.simple data={data} mode={mode} setMode={setMode} sym={simpleSym} setSym={setSimpleSym} name={me.name}/>;
     if (k === "portfolio") return pf != null ? <APP_MODULES.portfolio data={data} symbols={pf} setSymbols={setPf} status={pfStatus} me={me} sent={pfSent} onOut={onOut}/> : <Waiting/>;
     return null;
   };

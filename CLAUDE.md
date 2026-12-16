@@ -3142,3 +3142,11 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
     with `LENS_ADMIN_KEY`. Lens down / not set up → 503 with a plain message; nothing else depends on Lens.
 - **Deploy:** `deploy/deploy.sh` makes `qf-edge` (`|| true`). After Hyperplane is up, and only when `lens/.env` exists, it runs
   `cd lens && docker compose up -d --build`. A failure only warns. First time: `bash lens/deploy/setup.sh`.
+
+### 2026-12-16 — AI Mode greeting; the Android app's top strip like Lens's
+- AI Mode (`apps/simple.jsx`): above the headline, Claude-style "Good morning / afternoon / evening, <first name>" (`#sv-hi`, the
+  customer's own clock; before 5 am "Good night"; `shell.jsx` passes `name={me.name}`). Lens's dashboard uses the same rule.
+- The customer app's `index.html` no longer asks for `viewport-fit=cover` (owner: "in the Lens app the notification area is used for the
+  application — use the camera top section for Hyperplane as well"): the same as the Lens app, so no blank status-bar band is kept
+  (`--sat` is 0; the round-27f rules in shell.css.js stay inert).
+

@@ -1367,7 +1367,10 @@ footer{border-top:1px solid var(--b1);padding-top:14px;margin-top:18px}
 @media (max-width:640px){.hp-band{padding:8px 12px}.hp-actbar{padding:0}}
 .sp.sp>*,.ef.ef>*{margin-top:0;margin-bottom:0}
 /* round 27f (owner: "the top bar is empty and black … match the app's background"): the Android app draws into the camera-cutout strip;
-   the page keeps that strip clear and paints it in its own background. --sat is 0 everywhere else (normal browsers, desktop). */
+   the page keeps that strip clear and paints it in its own background. --sat is 0 everywhere else (normal browsers, desktop).
+   2026-12-16 (owner: "in the Lens app the notification area is used for the application — use the camera top section for Hyperplane as
+   well"): index.html no longer asks for viewport-fit=cover — the same as the Lens app — so --sat is 0 and no blank band is kept; these rules
+   stay inert. */
 :root{--sat:env(safe-area-inset-top,0px)}
 html{padding:var(--sat) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
 body::before{content:"";position:fixed;left:0;right:0;top:0;height:var(--sat);background:var(--bg);z-index:2147483000;pointer-events:none}

@@ -63,7 +63,12 @@ const PERIOD_ROWS = [["Days", "short term"], ["Weeks", ""], ["Months", ""], ["Qu
 // cell under the mouse lights up and leaves a fading trail; the mouse lights the cell under it and leaves a fading trail. A canvas, drawn
 // only while something moves; reduced motion draws nothing but the still grid.
 
-function SimpleView({ data, mode, setMode, sym, setSym }) {
+// owner 2026-12-16: "in the AI Mode bring the customer's name — welcome XXX, good evening or good morning or night, like the Claude one"
+// (the person's own clock; the first name only)
+const greet = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+
+function SimpleView({ data, mode, setMode, sym, setSym, name }) {
+  const first = String(name || "").trim().split(/\s+/)[0];
   const stocks = data.stocks;
   useEffect(() => { if (sym) trackAction("simple", "search"); }, [sym]);           // adoption: a stock looked up
   // choosing a stock on the landing page (owner round 7: "a small animation after choosing the stock name, on Enter"): the
@@ -88,6 +93,7 @@ function SimpleView({ data, mode, setMode, sym, setSym }) {
       </div>}
       <div className={`sv-hero ${picking ? "picking" : ""}`} id="sv-hero">
         <div className="px-eyebrow sv-eb"><AiSpark/> Hyperplane AI · AI Mode <span>by QuantFriday</span></div>
+        <div className="sv-hi" id="sv-hi"><AiSpark/>{greet()}{first ? <>, <b>{first}</b></> : ""}</div>
         <h1>Understand any stock <span>in seconds</span></h1>
         <p>Type a company name or ticker. Hyperplane AI explains its trend, sector, industry and reliability in plain words.</p>
         <StockSearch stocks={stocks} onPick={pick} autoFocus/>
