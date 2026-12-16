@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, Info, TfRule } from "./ui.jsx";
 import { go } from "./app.jsx";
+import { SecondPick } from "./second.jsx";
 
 const inr = v => `₹${Math.round(v).toLocaleString("en-IN")}`;
 const sign = v => (v >= 0 ? "+" : "−") + inr(Math.abs(v)).slice(1);
@@ -97,6 +98,8 @@ export function AgentCard({ index, data, kinds, styles, seg, onRunning }) {
   const [kind, setKind] = useState("ce_buy"), [style, setStyle] = useState("intraday"), [prio, setPrio] = useState("better");
   const [from, setFrom] = useState(""), [to, setTo] = useState(""), [maxT, setMaxT] = useState(""), [budget, setBudget] = useState(1000000), [math, setMath] = useState(false);
   const [lim, setLim] = useState(null), [job, setJob] = useState(null), [rid, setRid] = useState(() => +localStorage.getItem(AGENT_KEY) || 0), [err, setErr] = useState("");
+  const [sec, setSec] = useState(null), [secBad, setSecBad] = useState("");      // a second script (owner 2026-12-16)
+  useEffect(() => { setSec(null); }, [index]);
   const stop = useRef(false);
   useEffect(() => { api("/api/agent/limits").then(setLim).catch(() => setLim(null)); }, []);
   useEffect(() => { if (last) { setTo(last); const f = shiftYears(last, -3); setFrom(first && f < first ? first : f); } }, [index, first, last]);
@@ -129,7 +132,7 @@ export function AgentCard({ index, data, kinds, styles, seg, onRunning }) {
     setErr("");
     try {
       const r = await api("/api/agent", { method: "POST", json: { index, kind, style, period_from: from, period_to: to, priority: prio,
-        max_trades: maxT ? +maxT : null, budget: +budget, math } });
+        max_trades: maxT ? +maxT : null, budget: +budget, math, ...(sec ? { second: sec } : {}) } });
       localStorage.setItem(AGENT_KEY, String(r.id)); sessionStorage.setItem(TAB_KEY, String(r.id));
       await claimAgentTab(r.id); setJob(null); setRid(r.id);
     } catch (e) { setErr(e.message); }
@@ -164,8 +167,10 @@ export function AgentCard({ index, data, kinds, styles, seg, onRunning }) {
     <div className="tpl-row"><span className="muted small">Math</span>
       <label className="row" style={{ gap: 6 }}><input type="checkbox" id="agent-math" checked={math} onChange={e => setMath(e.target.checked)} disabled={running}/>
         <span className="small">Let it build Math formulas from the indicators' values</span></label></div>
+    {!running && from && to && <SecondPick id="agent-sec" index={index} from={from} to={to} value={sec} onChange={setSec} onBad={setSecBad}
+      note="Over all the agent's steps together, the conditions it adds on the second script stay within this share."/>}
     <div className="row">
-      {!running && <button type="button" className="primary sm" id="agent-go" disabled={!from || !to || !lim} onClick={start}>Start the LENS Agent</button>}
+      {!running && <button type="button" className="primary sm" id="agent-go" disabled={!from || !to || !lim || (!!sec && !!secBad)} onClick={start}>Start the LENS Agent</button>}
       {running && <button type="button" className="sm" id="agent-stop" onClick={cancel}>Stop</button>}
       {lim && <small className="muted" id="agent-lim">{host}: {lakh(lim.min)} – {lakh(lim.max)} in all · each step ≤ {lakh(lim.step)}{lim.disk_gb != null ? ` · ${lim.disk_gb} GB free on the work disk` : ""}</small>}
     </div>

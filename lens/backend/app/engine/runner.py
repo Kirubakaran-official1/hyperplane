@@ -492,6 +492,8 @@ def optimise_job(c, r, t0):
                 save(SM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
             raise
         resume = None
+        if job.get("second"):                                      # (2026-12-16) the second script: what the final quant reads of it
+            res["second"] = auto.second_report(job["second"], (res.get("auto") or {}).get("base"), job.get("base"))
     else:
         res = optimise.run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, resume=resume, save=save, spent=spent,
                            sweep_resume=sweep_resume)
@@ -587,6 +589,8 @@ def agent_job(c, r, t0):
     ag["templates"] = [{"name": x["name"], "unseen": x["unseen"], "all": x["all"]} for x in starts]
     ag["profile"] = {k: made["profile"].get(k) for k in ("split", "expiry", "premium", "seconds")}
     ag["slippage_pct"] = agent.slip_of(kind)
+    if job.get("second"):                                          # (2026-12-16) the second script: what the agent's quant reads of it
+        res["second"] = auto.second_report(job["second"], ag.get("strategy") or (res.get("auto") or {}).get("base"))
     res["summary"]["cores"] = cores
     # the best quant found → the person's quants (folder "LENS Agent"), backtested
     qid = None

@@ -176,12 +176,24 @@ const warmOf = (s, cat) => {
 };
 // the dates a quant may use (owner 2026-11-24: "never outside the data I have, and always keep a buffer for the indicators"): the stored
 // days of what it trades, starting only once the indicators' warm-up days are behind — the server checks the same (main.date_window)
+let ALL = {};                                     // every script's data (bt/info) — an indicator on another script narrows the dates too
 const span = (d, s, cat) => {
   if (!d) return null;
   let lo = d.first, hi = d.last;
   for (const k of usedKinds(s)) { const r = d.kinds && d.kinds[k]; if (r && r.first) { if (r.first > lo) lo = r.first; if (r.last < hi) hi = r.last; } }
   const days = d.dates || [], data0 = lo;
   if (days.length && cat) { const i = days.findIndex(x => x >= lo), w = warmOf(s, cat)[0]; lo = days[Math.min((i < 0 ? days.length : i) + w, days.length - 1)]; }
+  // 2026-12-16 (a second script): its data, from where it is complete (an index's futures: fut_first), with the same warm-up on its own days
+  // — main.date_window checks the same
+  const other = new Set((s.indicators || []).filter(x => x.script && x.script !== s.index && (x.source === "spot" || x.source === "fut")).map(x => `${x.script}|${x.source}`));
+  for (const k of other) {
+    const [sc, src] = k.split("|"), d2 = ALL[sc];
+    if (!d2) continue;
+    const f2 = src === "fut" ? (d2.fut_first || d2.first) : d2.first, l2 = src === "fut" ? (d2.fut_last || d2.last) : d2.last, ds = d2.dates || [];
+    const j = ds.indexOf(f2), w = cat ? warmOf(s, cat)[0] : 0, st2 = j >= 0 ? ds[Math.min(j + w, ds.length - 1)] : f2;
+    if (st2 > lo) lo = st2;
+    if (l2 < hi) hi = l2;
+  }
   return [lo, hi, data0];
 };
 const fit = (s, d, cat) => { const r = span(d, s, cat); if (!r) return s; const c = v => v < r[0] ? r[0] : v > r[1] ? r[1] : v; return { ...s, from: c(s.from), to: c(s.to) }; };
@@ -605,7 +617,7 @@ export function Builder({ from, market }) {
   const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null), [imp, setImp] = useState(null);
   useEffect(() => {
     Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null]).then(([i, f, q]) => {
-      setInfo(i); setFs(f);
+      setInfo(i); setFs(f); ALL = i.data || {};
       if (q) { setS(fit(q.strategy, i.data[q.strategy.index], i.catalogue)); setName(`${q.name} (copy)`.slice(0, 80)); setFolder(q.folder_id ? String(q.folder_id) : ""); }
       else {
         // a new quant of the tab it was started from: an index / stock quant, or a commodity quant (the Quant – Commodity tab)

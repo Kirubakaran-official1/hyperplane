@@ -18,6 +18,7 @@ One job, in steps, every decision made on the ranked days only (the first part) 
 The strike / premium, expiry, lots, re-entries, adjustments and the day's settings never change.
 """
 import copy
+import re
 import gc
 import math
 import multiprocessing as mp
@@ -480,6 +481,166 @@ def _setups(s, kind):
     return out
 
 
+# ── a second script (owner 2026-12-16: "use NIFTY as another script to strengthen the existing quant — only a few conditions, not entirely") ──
+def sec_terms(s, ids):
+    """how many Entry / Exit conditions read any of these indicator ids (directly or through a Math / Previous value / Signal item)"""
+    if not ids:
+        return 0
+    by = {x["id"]: x for x in s.get("indicators") or []}
+
+    def reads(o, seen):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k in ("ind", "of") and isinstance(v, str) and v not in seen:
+                    if v in ids:
+                        return True
+                    seen.add(v)
+                    if v in by and reads(by[v], seen):
+                        return True
+                elif isinstance(v, (dict, list)) and reads(v, seen):
+                    return True
+        elif isinstance(o, list):
+            return any(reads(v, seen) for v in o)
+        return False
+    return sum(1 for c in s["cases"] for side in ("entry", "exit") for t in (c.get(side) or {}).get("terms") or [] if reads(t, set()))
+
+
+def _all_terms(s):
+    for c in s["cases"]:
+        for side in ("entry", "exit"):
+            yield from ((c.get(side) or {}).get("terms") or [])
+        for a in c.get("adjustments") or []:
+            yield from ((a.get("when") or {}).get("terms") or [])
+
+
+def n_conds(s):
+    """every condition of s: Entry, Exit and the adjustments' when-conditions"""
+    return sum(1 for _ in _all_terms(s))
+
+
+def sec_count(s, script):
+    """how many conditions of s (Entry, Exit, adjustments) read the script — its own ones or ones a search added"""
+    ids = {x["id"] for x in s.get("indicators") or [] if x.get("script") == script}
+    if not ids:
+        return 0
+    inds = s.get("indicators") or []
+    return sum(1 for t in _all_terms(s) if sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": inds}, ids))
+
+
+def sec_ok(s, sec):
+    """the share rule (owner 2026-12-16: "a slider 0 to 40 % to use the index in the entry, exit and adjustments"): the conditions a search
+    ADDED on the second script — all that read it, less the person's own (`own`, counted when the research was asked for) — are at most pct %
+    of all the quant's conditions. Whole numbers on both sides (exact in Python and Rust). Steps in a row (the LENS Agent, the finder) are
+    judged on the whole quant, so they never add up past it"""
+    return (sec_count(s, sec["script"]) - int(sec.get("own") or 0)) * 100 <= int(sec.get("pct", 20)) * n_conds(s)
+
+
+def second_report(sec, s, orig=None):
+    """what the result page shows about the second script: the job's choice + every condition of the final quant that reads it (Entry,
+    Exit, the adjustments), in words, each marked own (the person's quant had it — `orig`) or added by the research"""
+    out = {k: sec.get(k) for k in ("script", "name", "kind", "sources", "pct", "own", "from", "to", "was", "cut", "why", "span", "days")}
+    if not s:
+        return {**out, "conds": [], "n": 0, "added": 0, "n_all": 0}
+    ids = {x["id"] for x in s.get("indicators") or [] if x.get("script") == sec["script"]}
+    # own = it reads only the quant's own indicators on the script (a tuned level or a flipped side is still yours); added = it reads one the
+    # research brought (the same rule the limit counts: the genes' / the checks' own new indicators)
+    new = ids - {x["id"] for x in (orig or {}).get("indicators") or []} if orig else ids
+    conds = []
+    for ci, c in enumerate(s["cases"]):
+        for side in ("entry", "exit"):
+            for t in (c.get(side) or {}).get("terms") or []:
+                if sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": s.get("indicators") or []}, ids):
+                    conds.append({"where": "Entry" if side == "entry" else "Exit", "text": term_text(s, t),
+                                  "own": not sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": s.get("indicators") or []}, new)})
+        for a in c.get("adjustments") or []:
+            for t in ((a.get("when") or {}).get("terms") or []):
+                if sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": s.get("indicators") or []}, ids):
+                    conds.append({"where": f"Adjustment · {a.get('name') or ''}".rstrip(" ·"), "text": term_text(s, t),
+                                  "own": not sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": s.get("indicators") or []}, new)})
+    for x in conds:                                                # (a yes / no output read at 0.5, in words)
+        x["text"] = re.sub(r" (wide|narrow) is above 0\.5$", "", x["text"])
+        x["text"] = re.sub(r" (wide|narrow) is below 0\.5$", " — no", x["text"])
+    n_all = n_conds(s)
+    added = sum(1 for x in conds if not x["own"])
+    return {**out, "conds": conds, "n": sum(1 for x in conds if x["where"] in ("Entry", "Exit")), "added": added, "n_all": n_all,
+            "share": round(100 * added / n_all, 1) if n_all else 0.0}
+
+
+def second_setups(s, sec, ses_open="09:15"):
+    """[(family, name, side, indicators to add, terms)] — well-known checks on the second script, on every ticked price line (spot /
+    futures), in the quant's own direction: is the parent with the trade (its trend, its day, its momentum)? An Entry check is added with AND,
+    an Exit with OR. A two-sided quant (straddle, strangle) gets the parent's quiet / trend-day checks. Each is tried and kept only when it helps."""
+    ids = {x["id"] for x in s.get("indicators") or []}
+    out = []
+    for src in sec.get("sources") or ["spot"]:
+        out += [(f"{src}:{f}", n, side, i, t) for f, n, side, i, t in _setups_on(s, sec["script"], src, ses_open, ids)]
+    return out
+
+
+def _setups_on(s, sc, src, ses_open, ids):
+    lab = sc if src == "spot" else f"{sc} futures"
+    pos = f"{lab}'" if lab.endswith("s") else f"{lab}'s"
+
+    def iid(b):
+        n, k = b, 2
+        while n in ids:
+            n, k = f"{b}{k}", k + 1
+        ids.add(n)
+        return n
+
+    def ind(b, name, typ, tf, params):
+        return {"id": iid(f"s2{'f' if src == 'fut' else ''}_{b}"), "name": f"{lab} · {name}", "type": typ, "tf": tf, "source": src, "script": sc, "params": params}
+    o = lambda x, out: {"ind": x["id"], "out": out}                       # noqa: E731
+    T = lambda l_, op, r_: {"left": l_, "op": op, "right": r_}            # noqa: E731
+    num = lambda v: {"num": v}                                            # noqa: E731
+    P1, P3, P5 = ind("px1", "Price (1 min)", "candle", 1, {"shift": 0}), ind("px3", "Price (3 min)", "candle", 3, {"shift": 0}), ind("px5", "Price (5 min)", "candle", 5, {"shift": 0})
+    c1, c3, c5 = o(P1, "close"), o(P3, "close"), o(P5, "close")
+    ST5 = ind("st5", "Super Trend 10 3 (5 min)", "supertrend", 5, {"period": 10, "multiplier": 3})
+    ST3 = ind("st3", "Super Trend 10 2 (3 min)", "supertrend", 3, {"period": 10, "multiplier": 2})
+    E9, E21 = ind("e9", "EMA 9 (5 min)", "ema", 5, {"period": 9}), ind("e21", "EMA 21 (5 min)", "ema", 5, {"period": 21})
+    E50 = ind("e50", "EMA 50 (5 min)", "ema", 5, {"period": 50})
+    RSI = ind("rsi", "RSI 14 (5 min)", "rsi", 5, {"period": 14})
+    ADX = ind("adx", "ADX 14 (5 min)", "adx", 5, {"di_length": 14, "adx_smoothing": 14})
+    YD = ind("yday", "Yesterday's candle", "yesterday", 1, {"days": 1})
+    h, m = (int(x) for x in ses_open.split(":"))
+    OP = ind("open", "Today's first candle", "candle_at", 1, {"start": ses_open, "end": f"{h + (m + 1) // 60:02d}:{(m + 1) % 60:02d}"})
+    CPR = ind("cpr", "CPR (day)", "cpr", 1, {"basis": "day", "category": "classic", "narrow": 0.2, "wide": 0.5})
+    VW = ind("vwap", "VWAP", "vwap", 1, {"price": "typical"})
+    d, kind = direction(s), kind_of(s)
+    out = []
+    if d == 0:
+        if kind in ("straddle_sell", "strangle_sell", "iron_condor"):
+            for lv in (20, 25):
+                out.append(("adx", f"{lab} is quiet: its ADX 14 (5 min) below {lv}", "entry", [ADX], [T(o(ADX, "adx"), "below", num(lv))]))
+            out.append(("cpr", f"{pos} CPR is wide today — a range day", "entry", [CPR], [T(o(CPR, "wide"), "is_true", None)]))
+            out.append(("yday", f"{lab} inside yesterday's range", "entry", [P1, YD], [T(c1, "below", o(YD, "high")), T(c1, "above", o(YD, "low"))]))
+            out.append(("x_adx", f"Exit when {lab} starts a trend: its ADX 14 (5 min) above 30", "exit", [ADX], [T(o(ADX, "adx"), "above", num(30))]))
+        else:
+            for lv in (20, 25):
+                out.append(("adx", f"{lab} is trending: its ADX 14 (5 min) above {lv}", "entry", [ADX], [T(o(ADX, "adx"), "above", num(lv))]))
+            out.append(("cpr", f"{pos} CPR is narrow today — a trend day", "entry", [CPR], [T(o(CPR, "narrow"), "is_true", None)]))
+    else:
+        up, w = ("above", "above") if d > 0 else ("below", "below")
+        dn = "below" if d > 0 else "above"
+        out += [("trend", f"{lab} {w} its Super Trend (10, 3) on 5-minute candles", "entry", [P5, ST5], [T(c5, up, o(ST5, "value"))]),
+                ("trend", f"{lab} {w} its Super Trend (10, 2) on 3-minute candles", "entry", [P3, ST3], [T(c3, up, o(ST3, "value"))]),
+                ("ema", f"{pos} EMA 9 {w} its EMA 21 (5 min) — its short trend agrees", "entry", [E9, E21], [T(o(E9, "value"), up, o(E21, "value"))]),
+                ("ema", f"{lab} {w} its EMA 50 (5 min) — its bigger trend agrees", "entry", [P5, E50], [T(c5, up, o(E50, "value"))]),
+                ("day", f"{lab} {w} yesterday's close — it is {'up' if d > 0 else 'down'} on the day", "entry", [P1, YD], [T(c1, up, o(YD, "close"))]),
+                ("open", f"{lab} {w} today's open", "entry", [P1, OP], [T(c1, up, o(OP, "open"))]),
+                ("cpr", f"{lab} {w} its CPR", "entry", [P1, CPR], [T(c1, up, o(CPR, "tc" if d > 0 else "bc"))])]
+        for lv in ((50, 55) if d > 0 else (50, 45)):
+            out.append(("rsi", f"{pos} momentum: its RSI 14 (5 min) {up} {lv}", "entry", [RSI], [T(o(RSI, "value"), up, num(lv))]))
+        if kind in ("ce_buy", "pe_buy", "fut_long", "fut_short"):
+            out.append(("adx", f"{lab} is trending: its ADX 14 (5 min) above 20", "entry", [ADX], [T(o(ADX, "adx"), "above", num(20))]))
+        if src == "fut":                                              # (the futures have volume; an index's spot has none)
+            out.append(("vwap", f"{lab} {w} its VWAP", "entry", [P1, VW], [T(c1, up, o(VW, "value"))]))
+        out += [("x_trend", f"Exit when {lab} closes {dn} its Super Trend (10, 3, 5 min)", "exit", [P5, ST5], [T(c5, dn, o(ST5, "value"))]),
+                ("x_rsi", f"Exit when {pos} RSI 14 (5 min) goes {dn} {40 if d > 0 else 60}", "exit", [RSI], [T(o(RSI, "value"), dn, num(40 if d > 0 else 60))]),
+                ("x_day", f"Exit when {lab} goes {dn} yesterday's close", "exit", [P1, YD], [T(c1, dn, o(YD, "close"))])]
+    return [(f, n, side, i, [{k: v for k, v in t.items() if v is not None} for t in ts]) for f, n, side, i, ts in out]
+
+
 def with_exit(s, inds, terms):
     """the exit added to every case's Exit when with OR (exit when any is true)"""
     s2 = copy.deepcopy(s)
@@ -693,6 +854,8 @@ class Smart:
         from . import tfrule
         self.tf_rule = tfrule.rule(job["base"], job.get("tf_same"))
         self.thin = None                                            # (kind, indicators read) when the quant is thin
+        # a second script (owner 2026-12-16): up to job["second"]["pct"] % of the conditions on it, each kept only when it helps (_add_second)
+        self.second = job.get("second") or None
         self.S.cache.pin()
         self.pool, self.pool_n, self.shrink, self.ok_n = None, 0, 0, 0
         self._fork()
@@ -1333,6 +1496,46 @@ class Smart:
             cands = _setups(s, kind)                                # (new ids: the indicators it added are in the quant now)
         return s, ref, added
 
+    SECOND_STEP = True                                             # (the Adjustment Research's own paths never touch the entry / exit)
+
+    def _add_second(self, s, ref, tag):
+        """the second script (owner 2026-12-16: "only a few conditions, not entirely … a slider 0 to 40 %"): forward, step by step —
+        every check of second_setups not tried yet is added on its own, the best is kept when it lifts the goals GAIN_ADD on the ranked days,
+        keeps the unseen days' profit, adds no fade and leaves Kelly and the worst fall no worse than the quant now; one per family, as long
+        as the quant keeps the share rule (sec_ok) — then the next rounds tune their numbers like the quant's own"""
+        from ..session import of as session_of
+        sec, added, fams = self.second, [], set()
+        sc, pct = sec["script"], int(sec.get("pct", 20))
+        opn = session_of(s["index"])["open"]
+        while self.left() > 150:
+            todo, qs = [], []
+            for c in second_setups(s, sec, opn):
+                if c[0] in fams or not (self.focus == "both" or self.focus == c[2]):
+                    continue
+                f, name, side, inds, terms = c
+                q = with_filter(s, inds, terms) if side == "entry" else with_exit(s, inds, terms)
+                if sec_ok(q, sec):                                  # (the share rule on the quant it would make)
+                    todo.append(c)
+                    qs.append(q)
+            if not todo:
+                break
+            self.say(f"{tag} · trying {len(todo)} conditions on {sc} (the second script — up to {pct}% of the conditions)")
+            best = None
+            for (f, name, side, inds, terms), s2, r in zip(todo, qs, self.rows(qs)):
+                if r is None or not self.oos_ok(r, ref, TOL_OOS) or not self.keeps_better(r, self.cur) or self.new_fade(r, ref):
+                    continue
+                j = self.J(r, ref)
+                if j >= GAIN_ADD and (best is None or j > best[0]):
+                    best = (j, s2, r, f, name, side, terms)
+            if best is None:
+                break
+            _, s, ref, f, name, side, terms = best
+            fams.add(f)
+            added.append(name)
+            for t in terms:                                         # (not removed again straight away)
+                self.tabu.add(self.tkey(s, 0, side, t))
+        return s, ref, added
+
     # ── only if needed: a filter, a target ──
     def _add_filter(self, s, ref):
         """one filter from the short list, each at its levels — kept only when it lifts the goals GAIN_ADD on the ranked days and does not
@@ -1422,7 +1625,7 @@ class Smart:
         # (the Adjustment Research starts a path from its ready-made pick, judged against your quant as it is: start_ref / start_label)
         s, ref = copy.deepcopy(base0), (self.start_ref if getattr(self, "start_ref", None) is not None else self.cur)
         self.snap(getattr(self, "start_label", None) or "Your quant now", s, ref)
-        built = []
+        built, p_sec = [], [[]]
         start = self.used
         pool, removed_all, back_all, scale, rnd, imp = [], [], [], 1.0, 0, {}
         while rnd < self.MAX_ROUNDS and self.left() > 180:
@@ -1468,6 +1671,18 @@ class Smart:
                     self.snap(f"Round 1 · built up ({len(built)} added)", s, ref)
                 else:
                     self.note("build", f"{head} — tried the proven setups for it; none helped on both the ranked and the unseen days")
+            if rnd == 1 and self.second and self.SECOND_STEP and self.left() > 200:   # the second script (2026-12-16): a few conditions on it
+                s, ref, sec_added = self._add_second(s, ref, tag)
+                sc = self.second["script"]
+                if sec_added:
+                    changed = True
+                    self.note("second", f"Round 1: added {len(sec_added)} condition{'s' if len(sec_added) > 1 else ''} on {sc} (the second script) — each kept "
+                              "because it helped on both the ranked and the unseen days", items=sec_added)
+                    self.snap(f"Round 1 · {sc} ({len(sec_added)} added)", s, ref)
+                else:
+                    self.note("second", f"Round 1: tried {sc} (the second script) — none of its checks helped on both the ranked and the unseen days, "
+                              "so the quant does not read it")
+                p_sec[0] = sec_added
             if self.allow["add"] and self.focus != "entry" and self.left() > 150:   # exits matter as much as entries (owner 2026-11-27)
                 s, ref, ex = self._add_exit(s, ref, tag)
                 if ex:
@@ -1481,7 +1696,8 @@ class Smart:
                 scale /= 2
                 self.note("zoom", f"Round {rnd}: nothing better at this range — zooming in (values closer together)")
         out = {"name": name, "s": s, "ref": ref, "steps": self.steps, "journey": self.journey, "tabu": self.tabu, "exits_done": self.exits_done,
-               "exits_added": self.exits_added, "removed_all": removed_all, "back_all": back_all, "imp": imp, "rounds": rnd, "built": built}
+               "exits_added": self.exits_added, "removed_all": removed_all, "back_all": back_all, "imp": imp, "rounds": rnd, "built": built,
+               "second_added": p_sec[0]}
         self.steps, self.journey, self.tabu, self.exits_done = saved
         return out
 
@@ -1565,6 +1781,7 @@ class Smart:
                                              "oos_profit": f(1, "profit"), "conds": self.journey[-1]["conds"] if self.journey else None}
         rep["auto"]["direction"] = direction(base0)
         rep["auto"]["kind"], rep["auto"]["kind_text"], rep["auto"]["built"] = kind, KIND_TXT.get(kind, kind), built
+        rep["auto"]["second_added"] = win.get("second_added") or []
         rep["auto"]["aim"] = "fade" if self.fade_aim else "better"
         rep["auto"]["focus"] = self.job.get("focus")
         rep["auto"]["tf_rule"] = self.tf_rule

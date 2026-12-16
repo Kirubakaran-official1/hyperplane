@@ -37,24 +37,12 @@ export async function api(path, { method = "GET", json } = {}) {
   return data;
 }
 
-// the Lens mark (owner 2026-11-25: "something related to deep learning or quant — change it everywhere"): a small neural network whose
-// path rises over a bar chart, in the Hyperplane cyan-to-indigo on the dark tile — the same drawing as the tab icon (public/favicon.svg)
-// and Hyperplane's Lens admin (frontend/src/lens.jsx LensMark)
+// (Hyperplane's Lens admin shows the same logo: frontend/src/lens.jsx LensMark)
 export function Logo({ size = 32 }) {
-  const id = "lnl" + size;
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="Hyperplane LENS logo" style={{ flexShrink: 0, display: "block" }}>
-      <defs><linearGradient id={`${id}b`} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#132447"/><stop offset="1" stopColor="#070d1a"/></linearGradient>
-        <linearGradient id={`${id}l`} x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#7c7ff0"/><stop offset="1" stopColor="#22d3ee"/></linearGradient></defs>
-      <rect x="1" y="1" width="62" height="62" rx="15" fill={`url(#${id}b)`}/>
-      <g fill="#34507f"><rect x="15" y="40" width="7" height="14" rx="2"/><rect x="28.5" y="31" width="7" height="23" rx="2"/><rect x="42" y="22" width="7" height="32" rx="2"/></g>
-      <path d="M13 30L32 26M32 26L51 13M13 30L32 44" stroke="#5c7bd6" strokeWidth="2.6" strokeLinecap="round" opacity=".75"/>
-      <path d="M13 46L32 38L51 13" fill="none" stroke={`url(#${id}l)`} strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round"/>
-      <g stroke="#070d1a" strokeWidth="2"><circle cx="13" cy="30" r="5" fill="#7c7ff0"/><circle cx="13" cy="46" r="5.4" fill="#7c7ff0"/>
-        <circle cx="32" cy="26" r="5" fill="#3fa9e8"/><circle cx="32" cy="38" r="5.4" fill="#3fa9e8"/><circle cx="51" cy="13" r="6.4" fill="#22d3ee"/></g>
-      <circle cx="51" cy="13" r="2.4" fill="#e6f6ff"/>
-    </svg>
-  );
+  // the official Lens logo (owner 2026-12-16: "bring the exact image I have shared, don't alter anything"): his picture as it is —
+  // public/brand/lens-logo.png, and its plain resize icons/icon-192.png where it is shown small (the side menu, the sign-in)
+  return <img src={size <= 96 ? "/icons/icon-192.png" : "/brand/lens-logo.png"} width={size} height={size} alt="Hyperplane LENS logo"
+    style={{ flexShrink: 0, display: "block" }} draggable="false"/>;
 }
 
 // a small "i" that opens a short explanation (owner 2026-11-21: "Kelly and other explanations behind an i button, not inside the card")

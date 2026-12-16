@@ -1006,6 +1006,8 @@ class AdjSmart(A.Smart):
     a target, then the final grid (the ranking you see) and the check as an ordinary backtest. It works on the adjustments of the families
     chosen, your own ones included (sensed: units); your entry, exit, legs and your own exit adjustment never change."""
 
+    SECOND_STEP = False                                            # (the entry / exit stay yours: the second script is the Mutation's — 2026-12-16)
+
     def __init__(self, job, market, lot, progress, seconds, cores, keep, say, fams):
         super().__init__(job, market, lot, progress, seconds, cores, keep, say)
         self.fams, self.thin, self._no_lr = tuple(fams), None, False
@@ -1313,7 +1315,10 @@ class AdjMut(AdjSmart):
         self.mside = al.get("math_side") if al.get("math_side") in ("entry", "exit") else "both"
         self.rng = np.random.default_rng(seed)
         b = job["base"]
-        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math) if qubit_ok(g.items)]
+        self.second = job.get("second") or None                    # a second script (2026-12-16): its genes, within its share of the conditions
+        if self.second and int(self.second.get("pct", 20)) <= 0:
+            self.second = None                                     # (0 %: nothing on it)
+        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math, second=self.second) if qubit_ok(g.items)]
         if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
             self.genes = GM.same_tf(self.genes, self.tf_rule["main"])
         self.hall, self.seen, self.gens, self.bank, self.T, self.R, self.NK = {}, set(), 0, [], [], [], []
@@ -1333,7 +1338,11 @@ class AdjMut(AdjSmart):
         per = len(self.mk.days) * getattr(self.mk, "N", 375) * 8
         want = int(min(4e9, max(3e8, 0.25 * (self.GM._mem_limit() - A.KEEP_MB))))
         chosen, used = [], 0
-        for i in (int(x) for x in self.rng.permutation(len(self.genes))):
+        perm = [int(x) for x in self.rng.permutation(len(self.genes))]
+        if self.second:                                            # (the second script's genes first: up to a fifth of the bank — 2026-12-16)
+            sec = [i for i in perm if self.genes[i].sec][:MUT_GENES // 5]
+            perm = sec + [i for i in perm if i not in set(sec)]
+        for i in perm:
             g = self.genes[i]
             est = (sum(len(CATALOGUE[x["type"]][1]) for x in g.items if x.get("type") in CATALOGUE) + (1 if g.items[-1].get("type") == "math" else 0)) * per
             if used + est > want and len(chosen) >= 12:
@@ -1450,7 +1459,8 @@ class AdjMut(AdjSmart):
         return None
 
     def _canon(self, gn):
-        """one form for a genome: one number per knob (the last), no number for a condition it removes"""
+        """one form for a genome: one number per knob (the last), no number for a condition it removes; and the second script's share rule
+        (auto.sec_ok on the quant it builds — the last of its conditions on the second script dropped until it holds, 2026-12-16)"""
         last_n, out = {}, []
         for x in gn:
             if x[0] == "n":
@@ -1460,6 +1470,12 @@ class AdjMut(AdjSmart):
         gone = {self.R[x[1]] for x in out if x[0] == "r"}
         keep_n = [x for x in last_n.values() if not (self.NK[x[1]][0]["path"][4:5] == ["when"]
                                                      and (self.NK[x[1]][0]["path"][3], self.NK[x[1]][0]["path"][6]) in gone)]
+        if self.second and getattr(self, "q0", None) is not None:
+            while True:
+                secs = [i for i, x in enumerate(out) if x[0] == "a" and self.genes[x[2]].sec]
+                if not secs or A.sec_ok(self.build(tuple(out) + tuple(keep_n)), self.second):
+                    break
+                out.pop(secs[-1])
         return tuple(sorted(set(out) | set(keep_n), key=str))
 
     def mutate(self, gn, strength=1):

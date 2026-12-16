@@ -1914,6 +1914,7 @@ from .engine import indicators as _ind, market as _market, optimise as _opt, sim
 from .engine import runner as _runner                                          # noqa: E402 (which machine: LENS_HOST)
 from .engine import formulas as _fx                                            # noqa: E402 (the ready-made formulas, 2026-11-29)
 from . import session as _session                                              # noqa: E402 (each market's hours: NSE · MCX, round 58)
+from . import second as _second                                                # noqa: E402 (a second script for the research, 2026-12-16)
 
 RUN_COLS = "id, name, status, message, progress, created_at, started_at, ended_at, ms, quant_id"
 PER_USER_OPEN, ALL_OPEN = 3, 20
@@ -1938,6 +1939,10 @@ def _blocks_view(c=None):
                   "weekly": v.get("weekly", 0), "monthly": v.get("monthly", 0), "kinds": v.get("kinds"), "width": v.get("width", 25),
                   "opt_first": v.get("opt_first"), "opt_last": v.get("opt_last"), "dates": _blocks.trading_days(k), "built_at": v.get("built_at"),
                   "behind": bool(newer and built and newer > built), "refreshing": busy}
+        if _second.kind_of(k) == "index":                         # (2026-12-16: where its futures are complete — an indicator on its futures)
+            fs = _second.span(k, "fut")
+            if fs:
+                out[k]["fut_first"], out[k]["fut_last"] = fs[0], fs[1]
     return out
 
 
@@ -2002,6 +2007,14 @@ def _tpl_start(c, u, job, name):
                      (name, json.dumps(job), u["id"])).fetchone()["id"]
 
 
+class SecondIn(Model):
+    """a second script for the research (owner 2026-12-16): its symbol, its price lines (an index: spot, futures or both; a stock or a
+    commodity: spot only) and the share of the quant's conditions (Entry, Exit, adjustments) that may read it, 0 – 40 %"""
+    script: str = Field(pattern=r"^[A-Z0-9&\-_]{1,30}$")
+    sources: list[str] = Field(["spot"], min_length=1, max_length=2)
+    pct: int = Field(20, ge=0, le=40)
+
+
 class AgentIn(Model):                                                # the LENS Agent (deep research, owner 2026-12-13)
     index: str = Field(pattern=r"^[A-Z0-9&\-_]{1,30}$")
     kind: str = Field(pattern="^(ce_buy|pe_buy|range_sell)$")
@@ -2012,6 +2025,7 @@ class AgentIn(Model):                                                # the LENS 
     max_trades: int | None = Field(None, ge=10, le=1_000_000)          # AROUND this many trades over the whole period (±10 %, at most ±20 %; blank = any)
     budget: int = Field(10_00_000, ge=1, le=50_00_00_000)
     math: bool = False                                                   # the genetic mutation may build Math formulas (default off)
+    second: SecondIn | None = None                                       # a second script (owner 2026-12-16): a few conditions may read it
 
 
 def _agent_limits(c):
@@ -2043,6 +2057,13 @@ def agent_start(body: AgentIn, u=Depends(current)):
         raise HTTPException(422, f"Choose dates from {days[0]} to {days[-1]} (the stored data of {body.index})")
     if sum(1 for d in days if body.period_from <= d <= body.period_to) < 120:
         raise HTTPException(422, "Choose a longer period — the LENS Agent needs at least about 6 months of stored data")
+    second, p_from, p_to = None, body.period_from, body.period_to
+    if body.second:                                                 # the period cut to where the second script's data is complete
+        try:
+            second = _second.check(body.index, body.second.model_dump(), body.period_from, body.period_to)
+        except _second.Bad as e:
+            raise HTTPException(422, str(e))
+        p_from, p_to = second["from"], second["to"]
     with udb(u) as c:
         L = _agent_limits(c)
         if not L["min"] <= body.budget <= L["max"]:
@@ -2055,7 +2076,7 @@ def agent_start(body: AgentIn, u=Depends(current)):
             raise HTTPException(429, f"You already have {PER_USER_OPEN} jobs waiting or running — let one finish first")
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
             raise HTTPException(429, "Lens is busy right now — please try again in a minute")
-        job = {"method": "agent", "index": body.index, "kind": body.kind, "style": body.style, "from": body.period_from, "to": body.period_to,
+        job = {"method": "agent", "index": body.index, "kind": body.kind, "style": body.style, "from": p_from, "to": p_to, **({"second": second} if second else {}),
                "priority": body.priority, "max_trades": body.max_trades, "budget": body.budget, "step_max": L["step"],
                "allow": {"remove": True, "add": True, "target": True, "ind": True, "math": body.math, "math_side": "both", "focus": "both"},
                "goals": ["smooth", "drawdown", "profit"], "target": "score", "knobs": [], "oos_pct": 30, "min_trades": 20, "only_better": True,
@@ -3128,6 +3149,18 @@ def date_window(s):
     days, warm = _blocks.trading_days(s["index"]), s["warmup"]["days"]
     i = next((j for j, x in enumerate(days) if x >= lo), len(days))
     start = days[min(i + warm, len(days) - 1)] if days else lo
+    # 2026-12-16 (a second script in the research): an indicator on another script needs that script's data — from where it is complete
+    # (second.span: an index's futures can start later than its spot), with the same warm-up on its own days
+    for sc, src in sorted({(x["script"], x.get("source") or "spot") for x in s["indicators"]
+                           if x.get("script") and x["script"] != s["index"] and x.get("source") in ("spot", "fut")}):
+        sp = _second.span(sc, src)
+        if not sp:
+            raise HTTPException(422, f"There is no backtest data for {sc}{' futures' if src == 'fut' else ''} — the quant reads it")
+        d2 = [str(d) for d in _blocks.trading_days(sc)]
+        st2 = d2[min(d2.index(sp[0]) + warm, len(d2) - 1)]
+        if st2 > start:
+            start, why = st2, [sp[4]]
+        hi = min(hi, sp[1])
     if warm:
         why.append(f"{warm} trading days for the indicators' warm-up ({s['warmup']['by']})")
     return start, hi, " + ".join(why)
@@ -3414,6 +3447,7 @@ class GoalTargets(Model):
 
 
 class OptIn(Model):
+    second: SecondIn | None = None                                      # a second script (genetic optimization, mutation, adjustment research)
     knobs: list[KnobIn] = Field([], max_length=8)
     method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut|adjres)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers · adjres: the Adjustment Research (2026-12-15)
     allow: SmartAllow = SmartAllow()
@@ -3452,6 +3486,9 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
             return _smart_start(c, q, body, u)
         if body.method == "adjres":
             return _adjres_start(c, q, body, u)
+        if body.second:
+            raise HTTPException(422, "A second script is used by the genetic optimization, the genetic mutation, the adjustment research's Mutation "
+                                     "and the LENS Agent — the manual optimizer only tries the numbers you choose")
         if not body.knobs:
             raise HTTPException(422, "Tick at least one number to optimize")
         try:
@@ -3509,6 +3546,7 @@ def _smart_start(c, q, body, u):
         if f_ >= t_:
             raise HTTPException(422, "The period's start must be before its end")
         base = {**base, "from": f_, "to": t_}
+    base, second = _with_second(base, body.second)
     gm = body.method == "genmut"                                    # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
     if gm and not body.allow.ind:
         raise HTTPException(422, "Tick “Add indicators” — the genetic mutation builds the quant by adding indicators. To tune only your own "
@@ -3519,7 +3557,7 @@ def _smart_start(c, q, body, u):
            "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
            "no_fade": body.no_fade, "budget": body.budget, "allow": body.allow.model_dump(), "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
            **({"tf_same": body.tf_same} if body.tf_same else {}),
-           "aim": body.aim, **({"focus": body.focus} if body.focus else {}),
+           "aim": body.aim, **({"focus": body.focus} if body.focus else {}), **({"second": second} if second else {}),
            **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
     if body.corr_refs:                                              # owner 2026-12-13: "a non-correlated strategy against the quant … same segment and type"
         if not gm:
@@ -3537,6 +3575,62 @@ def _smart_start(c, q, body, u):
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
                     (f"{'Non-correlated' if body.corr_refs else 'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
     return {"ok": True, "id": rid}
+
+
+def _with_second(base, sec):
+    """a second script asked for → (the quant with its research period cut to where the second script's data is complete, the job's
+    "second") — or (base, None). The quant's own dates are checked first, as before"""
+    if not sec:
+        return base, None
+    try:
+        n = _strat.normalize(base)
+        out = _second.check(n["index"], sec.model_dump(), base["from"], base["to"], n["warmup"]["days"])
+        from .engine import auto as _auto
+        out["own"] = _auto.sec_count(base, out["script"])            # (conditions the quant already has on it: its own — never counted against the share)
+    except _strat.Invalid as e:
+        raise HTTPException(422, str(e))
+    except _second.Bad as e:
+        raise HTTPException(422, str(e))
+    return {**base, "from": out["from"], "to": out["to"]}, out
+
+
+@app.get("/api/second/options")
+def second_options(index: str = Query(pattern=r"^[A-Z0-9&\-_]{1,30}$"), u=Depends(current)):
+    """the scripts a quant on `index` may take as its second one in the research (its market's, the parent first), each with its price
+    lines and where their data is complete"""
+    if index not in fy.INDICES:
+        raise HTTPException(404, "No such script")
+    return {"index": index, "kind": _second.kind_of(index), "warm": _second.WARM, "min_days": _second.MIN_DAYS, "pct_max": _second.PCT_MAX, "pct": _second.PCT_DEFAULT,
+            "scripts": _second.options(index)}
+
+
+class SecondAsk(Model):
+    """the picker asks before the research starts: the exact research period with this second script"""
+    second: SecondIn
+    quant_id: int | None = None                                         # a quant's research (its index, dates and warm-up) …
+    index: str | None = Field(None, pattern=r"^[A-Z0-9&\-_]{1,30}$")   # … or the LENS Agent's script and period
+    period_from: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    period_to: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+@app.post("/api/second/check")
+def second_check(body: SecondAsk, u=Depends(current)):
+    """the research period with this second script (cut to where its data is complete) and why — the same rule the start uses"""
+    _rate("second", str(u["id"]), 600, 3600)
+    if body.quant_id is not None:
+        with udb(u) as c:
+            q = _quant(c, body.quant_id, u["id"])
+        base = q["strategy"]
+        if body.period_from or body.period_to:                      # (the finder's own period)
+            base = {**base, "from": body.period_from or base["from"], "to": body.period_to or base["to"]}
+        b2, out = _with_second(base, body.second)
+        return out
+    if not body.index or body.index not in fy.INDICES or not body.period_from or not body.period_to:
+        raise HTTPException(422, "Choose the script and the period first")
+    try:
+        return _second.check(body.index, body.second.model_dump(), body.period_from, body.period_to)
+    except _second.Bad as e:
+        raise HTTPException(422, str(e))
 
 
 def _adjres_start(c, q, body, u):
@@ -3559,6 +3653,10 @@ def _adjres_start(c, q, body, u):
         raise HTTPException(422, "Each share is 0 – 100 % and belongs to a chosen adjustment")
     strat = q["strategy"]
     base = strat if body.slippage_pct is None else {**strat, "options": {**(strat.get("options") or {}), "slippage_pct": body.slippage_pct}}
+    if body.second and body.adj_mode != "mutate":
+        raise HTTPException(422, "In the adjustment research the second script is used by the Mutation (it adds conditions to the adjustments) "
+                                 "— choose Mutation after the ready-made search")
+    base, second = _with_second(base, body.second)
     s0 = _strat.normalize(base)
     why = {f: _adj.family_ways(base, s0, f, body.adj_when)[1] for f in focus}
     if all(why.values()):                                           # (none of the chosen ones fits this quant — said before it starts)
@@ -3571,6 +3669,7 @@ def _adjres_start(c, q, body, u):
            "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
            "no_fade": body.no_fade, "budget": body.budget, "seconds": int(lim["opt_max_hours"] * 3600), "request": body.model_dump(),
            "adj_focus": focus, "adj_shares": sh, "adj_mode": body.adj_mode, "adj_when": body.adj_when, "aim": body.aim, "focus": body.focus,
+           **({"second": second} if second else {}),
            **({"tf_same": body.tf_same} if body.tf_same else {}),
            "allow": {**body.allow.model_dump(), **({"math": body.adj_math} if body.adj_mode == "mutate" and not body.adj_math else {})},
            **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}

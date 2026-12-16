@@ -4052,3 +4052,88 @@ goes wrong, take me to that live … proper notification management".
   Notifications switch. `/api/inbox/prefs` returns / takes the `ring` rows.
 - Tests (scratchpad): `dash_ui.py` 19, `inbox_ui2.py` 26, `push_unit.py` 18, `ring_unit.py` 18, `tenant_test.py` 14, `user_smoke.py` 29,
   `signin_ui.py` 13.
+
+## 2026-12-16: a second script for every research (the parent index, another index, a stock or a commodity) — "only a few conditions"
+Owner: "bring the parent index along with the research … a button before all the research — optimization, mutation, adjustment and the deep
+research … I choose the additional index, the stock or any script … only a few conditions, not entirely: too many conditions from the
+parent would govern the original quant … for an index explain spot or future; for a stock only the spot … reduce the research's start to
+the second script's data: my quant is tested for 5 years, SENSEX has data only from 2023 … accurate results, not random".
+- **`app/second.py`**: `kind_of` (index · stock (grp fno / spot) · commodity), `sources_of` (index: spot + fut; stock: spot only; commodity:
+  spot = its near-month future line), `span(script, source)` = where the data is COMPLETE — spot: the stored days; futures: the first day after
+  the last run of more than `GAP_OK` 2 missing days (the yearly day lists' `fut`, checked = the minutes on every day; SENSEX futures stored
+  from 11 Aug 2023 with 36 days missing → complete from 15 Dec 2023; NIFTY / BANKNIFTY futures from 10 Oct 2018) — cached `SPAN_TTL` 120 s
+  (the laptop's data sit on the slow drive link: the list took 3 s, now ~0.4 s warm, ~4 s cold). `options(index)` = the market's built
+  scripts except itself (NSE with NSE / BSE, MCX with MCX), the parent first (`PARENT`: BANKNIFTY ↔ NIFTY, SENSEX → NIFTY, a stock → NIFTY,
+  GOLDM → GOLD, CRUDEOILM → CRUDEOIL …), then indices, then stocks. `check(index, {script, source, max}, from, to, warm)` → the job's
+  `second` with the research period cut: from ≥ the complete start + max(`WARM` 40, the quant's warm-up) trading days of the second script
+  (the same 40 days a backtest loads, so the search's numbers = a later backtest's), to ≤ its last day; < `MIN_DAYS` 120 → refused in words;
+  `max` 1 · 2 · 3 (`MAX_TERMS`).
+- **API**: `GET /api/second/options?index=` · `POST /api/second/check {second, quant_id | index + period}` (the exact period and why) ·
+  `OptIn.second` / `AgentIn.second` = `SecondIn {script, source spot|fut, max 1-3}`; `_with_second` cuts `base.from/to`, `job["second"]`
+  (+ `own` = conditions the quant already has on that script — not counted). The manual optimizer and the adjustment research without its
+  Mutation refuse it (422, in words). `main.date_window` now also narrows to every other script an indicator reads (its span + the warm-up on
+  that script's days), and `_blocks_view` gives an index's `fut_first / fut_last` — the builder's `span` (builder.jsx, `ALL` = every
+  script's data) clamps the dates the same way.
+- **The cap**: `auto.sec_count(s, script)` (Entry / Exit conditions reading it, through Math / Previous value too) and `sec_room(s, sec)` =
+  max + own − now: steps in a row (the LENS Agent, the non-correlated finder) never add up past it.
+- **Genetic mutation** (`genmut.gene_pool(…, second=)`): the second script's own genes after the quant's — the raw outputs, the trend sides
+  and its day (change from yesterday's close, move since today's open, gap; `SEC_DAY`), on its price line, named "<script> · …", `Gene.sec`;
+  no volume ones; never in the formula bank (`gmplan._bank_pick`: a built formula never mixes the two). The cap: Python `_breed_task`
+  (`sec_terms` of the gene items) and Rust **core VERSION 24** (`gmsearch.rs` catalogue: `sec_max` + one flag a gene, optional at its end;
+  `Br::ok` refuses a genome with more conditions on the second script's genes, formulas through their leaves). A deliberate trial
+  (`gmplan.screen`): its genes' prior ≥ `SEC_PRIOR` 0.5 and its best loss filters get up to `SEC_SEEDS` 2 of the first generation's
+  seeds — only what is tried first; every quant is judged by its own backtest.
+- **Genetic optimization** (`auto.Smart._add_second`, round 1 of each path, after the thin build): `second_setups` — checks in the trade's
+  direction on the second script (Super Trend 10·3 5 min / 10·2 3 min, EMA 9 vs 21, EMA 50, up / down on the day, vs today's open, vs its CPR,
+  RSI 50 / 55 (45), ADX > 20 for buyers, VWAP only on futures; two-sided: quiet ADX < 20 / 25, wide / narrow CPR, inside yesterday's range;
+  exits with OR: below its Super Trend, RSI below 40 (above 60), below yesterday's close) — forward, one per family, each kept only on the
+  `_build` rules (goals +3 % on the ranked days, unseen profit within 5 %, Kelly / worst fall no worse, no new fade), until `sec_room` is 0;
+  then the rounds tune its numbers like the quant's own. Notes "second" in the steps; `rep.auto.second_added`. `AdjSmart.SECOND_STEP = False`.
+- **Adjustment research**: only its Mutation (`AdjMut`): the second script's genes first in the bank (≤ a fifth), `_canon` keeps at most
+  `sec_room` adds on them.
+- **LENS Agent**: `agent_start` cuts its period; every step's job carries `second` (the cap over all steps).
+- **Report** (`runner`): `res.second = auto.second_report(sec, final quant)` — the choice, the cut and why, the final quant's conditions on it
+  (Entry / Exit / adjustments) in words.
+- **Pages** (`frontend/src/second.jsx`): `SecondPick` (Optimizer — genetic optimization, mutation, adjustment research (choosing it picks the
+  Mutation; Ready-made / Optimization + a second script → Start waits with the reason), the finder; the LENS Agent's card): "+ Add a second
+  script", the parent chip, a searchable list (kind, parent, data from), the price line (an index: Spot / Futures with words; a stock: spot only,
+  said so; a commodity: its near-month future), "At most 1 / 2 / 3 conditions" with why only a few, the exact research period from
+  `/api/second/check` ("instead of …: SENSEX futures complete from …"). `SecondCard` (`#opt-second`) on the result page and the agent's report.
+  Edit and run again keeps it (`prefillOf.second`); the running job's line names it.
+- **Checked** (scratchpad): `sec_unit.py` 35 (spans = the minutes, the list, refusals, the cut, genes, counters, every ready-made check runs);
+  `sec_engine.py` on real blocks — A copy-38 + NIFTY spot (genetic mutation: Rust CHECK = Python bit for bit with the NIFTY genes, every hall
+  quant ≤ 2, the pick run as a NEW quant (fresh Market) = the report ₹1,17,499.50 / 127), B a NIFTY quant + SENSEX futures (genetic
+  optimization: period cut to 13 Feb 2024, pick = a fresh backtest, dates pass), C BN 3N + SENSEX (adjustment Mutation: 1 adjustment
+  condition on SENSEX, entry untouched, = a fresh backtest), D Q594 / Q550 both engines (= fresh backtests), E the add path forced open
+  (2 added — 1 entry + 1 exit — never more; the words), F 5 hall quants reading NIFTY futures = fresh backtests to the paisa; `sec_ui.py`
+  (browser + API as the laptop test account).
+
+### 2026-12-16 (later, owner): tick boxes for spot / futures, a 0 – 40 % share instead of a count — SUPERSEDES `source` / `max` above
+Owner: "a check box to choose both futures and spot, or only one … if it only has the spot, restrict to that … don't allow NSE data with MCX
+or vice versa … no condition count: a slider 0 to 40 % to use the index in the entry, exit, adjustment — no strict 3".
+- `SecondIn {script, sources: [spot | fut] (1 – 2), pct 0 – 40 (default 20)}`; `second.check`: every ticked line's span, the start = the one
+  whose data starts last (+ WARM), the end = the earliest end; a stock / commodity: spot only (futures refused); NSE ↔ MCX refused in words.
+- **The share rule** `auto.sec_ok(s, sec)`: (conditions reading the second script − the person's own `own`) × 100 ≤ pct × all conditions
+  (Entry, Exit, the adjustments' when) — `auto.n_conds`, `sec_count` (all three places). Used by the genetic optimization's `_add_second`
+  (a candidate must keep it), genmut `_breed_task`, Rust `Br::ok` (core 24: the catalogue carries pct, own, the adjustments' total and
+  second-script count, gene flags and the quant's own term ids that read it — `gmplan.catalogue`), the adjustment Mutation's `_canon` (the
+  built quant checked exactly, the last second-script add dropped until it holds). pct 0 = nothing added (genmut / AdjMut skip its genes).
+- Genes / checks on each ticked line: "NIFTY · …" (spot), "NIFTY futures · …" (futures); `second_setups` families per line (`spot:` / `fut:`).
+- Report: `sources`, `pct`, `added`, `n_all`, `share`; page: tick boxes (`#sec-src label[data-src]`, the last one locked, a stock's futures
+  locked "spot only"), the slider `#sec-pct` (0 – 40, step 5), the card's chips "up to X %" and "used a of n · y %".
+- Checked again: `sec_unit` (strict sources, the share maths, both lines' genes), `sec_engine` A – F (every hall quant keeps the share, the
+  Rust CHECK, every pick run as a new quant = the report), `sec_ui`.
+
+## 2026-12-16: the official Lens logo (owner: "keep this as the official logo for the Lens alone — change the Lens logo everywhere … bring the exact image I have shared, don't alter anything — logo, tab logo, mobile logo")
+- **The file**: `frontend/public/brand/lens-logo.png` — the owner's own picture (1254 × 1254, saved by him), never edited. A first try that redrew it
+  as vectors was rejected and removed (no SVG logo any more).
+- **Every icon = that picture, slightly zoomed and resized** (owner: "slightly zoom the logo" — scratchpad `logo/apply_logo.py <image>`, `ZOOM` 1.3:
+  the middle 965 px of 1254 — the whole drawing stays inside —, Pillow LANCZOS, no corners): `icons/icon-192`,
+  `icon-512`, `maskable-512` (the picture already keeps its art inside the safe circle), `apple-180`, `brand/favicon-48` (the tab: index.html
+  links favicon-48 + icon-192). `ui.jsx Logo` = `<img>` of icon-192 (≤ 96 px: the side menu, the sign-in) or the file itself; the offline page
+  and the Mobile app pop-up read icon-192; Hyperplane's `frontend/src/lens.jsx LensMark` (the Lens admin tab) = the picture at 64 px as a data URI.
+- **The one exception Android forces**: the status-bar notification icon (`icons/badge-96.png`, `deploy/android/notify-icon`) is drawn by Android
+  as one white shape — it stays a white outline of the logo (a colour picture there would be a white square).
+- **The Android app** (APK 1.0.1, versionCode 2, `APP_LATEST` 2 in phone.jsx so the 1.0.0 app is asked to update): its launcher icon and
+  splash come from icon-512 / maskable-512 (`ICON_HOST=http://host.docker.internal:8081 bash lens/deploy/android/build-apk.sh` takes the
+  laptop's icons before they are deployed).

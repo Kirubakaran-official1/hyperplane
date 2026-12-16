@@ -42,7 +42,7 @@ pub use tpl::*;
 /// the version core.py expects (it refuses another one and keeps the Python engine)
 #[no_mangle]
 pub extern "C" fn lc_version() -> i32 {
-    23
+    24
 }
 
 /// Python's round(x, n) — exposed for the tests

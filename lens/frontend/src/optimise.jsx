@@ -10,6 +10,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDT, inr, Info, QuantName, StatusChip, TfRule } from "./ui.jsx";
 import { go, markNav } from "./app.jsx";
 import { EquityChart, Spark, VsChart, fmtDay } from "./charts.jsx";
+import { SecondCard, SecondPick } from "./second.jsx";
 import { COMMODITY_HINT, KINDS } from "./builder.jsx";
 import { AgentSteps } from "./tpl.jsx";
 import { summarize, view, withSlippage } from "./stats.js";
@@ -259,6 +260,10 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   // own adjustments first ("it must sense my existing reversal, not create a new one")
   const [aw, setAw] = useState(pre && pre.adjWhen ? pre.adjWhen : "after"), [own, setOwn] = useState(null);
   const [tfOn, setTfOn] = useState(!!(pre && pre.tfSame)), [tfPct, setTfPct] = useState(pre && pre.tfSame ? pre.tfSame : 80);   // the timeframe rule
+  // a second script (owner 2026-12-16): another index / stock / commodity the research may read in a few conditions — not the manual optimizer
+  const [sec, setSec] = useState(pre && pre.second ? pre.second : null), [secBad, setSecBad] = useState("");
+  const secOn = !!sec && (isSmart || isAr), secAm = secOn && isAr && am !== "mutate";
+  const secBody = secOn ? { second: sec } : {};
   const tfBody = tfOn ? { tf_same: tfPct } : {};
   useEffect(() => { if (isAr && own == null) api(`/api/quants/${q.id}/adjustments`).then(x => setOwn(x.units || [])).catch(() => setOwn([])); }, [isAr, q.id]);
   const shTot = af.reduce((a, f) => a + (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)), 0) || 1;
@@ -302,10 +307,10 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
       const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: isAr
         ? { knobs: [], method: "adjres", budget: +ab, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent,
           no_fade: noFade, adj_focus: af, adj_shares: Object.fromEntries(af.filter(f => ash[f] != null && ash[f] !== "").map(f => [f, Math.round(+ash[f])])),
-          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn), ...tfBody }
+          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn), ...tfBody, ...secBody }
         : isSmart
         ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
-          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody }
+          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody, ...secBody }
         : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: k.label, scope: k.scope, also: k.also || [] })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
           only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
@@ -373,6 +378,10 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         : isSmart ? "It removes the conditions that give little value, tunes your numbers in round values, and adds a filter or a target only when really needed."
         : "Tick the numbers to try and give each a range."}</span>
     </div>}
+    {(isSmart || isAr) && <SecondPick id="sec" index={q.strategy.index} quantId={q.id} from={finder ? pf : undefined} to={finder ? pt : undefined} value={sec} onBad={setSecBad}
+      onChange={v => { setSec(v); if (v && isAr && am !== "mutate") setAm("mutate"); }}
+      note={isAr ? (am === "mutate" ? "In the adjustment research the second script is used by the Mutation: it may add conditions on it to when your adjustments open and close (your entry, exit and legs stay as they are)."
+        : "In the adjustment research the second script is used by the Mutation — choose “Mutation” below, or remove the second script.") : null}/>}
     {isGm && <div className="card c-pad" id="opt-gm">
       <div className="c-h"><h3>{finder ? "2 · The search" : "1 · The genetic mutation"}</h3>
         <Info label="How the genetic mutation works">Your budget plans the search, and it stops wherever the budget runs out. <b>1 · Explore (about 60%):</b> groups of quants evolve
@@ -599,7 +608,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         them; the last {oos}% stay unseen and show whether the winner holds up or was luck. <b>Every combination</b> tests them all (up to the admin's
         limit). The <b>sampled search</b> breeds the best settings together, generation after generation, with small random changes — it usually finds the
         top settings with a fraction of the tests. An optimization stops at the admin's time limit and shows what it tested.</Info>
-      <button type="button" className="primary" id="opt-start" disabled={busy || (isAr ? !af.length || (am === "mutate" && allow.ind === false) : !isSmart && (!chosen.length || total < 2)) || tooMany || (!isAr && tooLong) || (isGm && allow.ind === false) || (finder && !refs.length)} onClick={start}>{isAr ? "Start the adjustment research" : finder ? "Find a non-correlated quant" : isGm ? "Start the genetic mutation" : isSmart ? "Start the genetic optimization" : "Optimize"}</button>
+      <button type="button" className="primary" id="opt-start" disabled={busy || (isAr ? !af.length || (am === "mutate" && allow.ind === false) : !isSmart && (!chosen.length || total < 2)) || tooMany || (!isAr && tooLong) || (isGm && allow.ind === false) || (finder && !refs.length) || (secOn && (!!secBad || secAm))} onClick={start}>{isAr ? "Start the adjustment research" : finder ? "Find a non-correlated quant" : isGm ? "Start the genetic mutation" : isSmart ? "Start the genetic optimization" : "Optimize"}</button>
     </div>
   </>);
 }
@@ -1119,6 +1128,7 @@ function AgentReport({ ag, rep }) {
         <td className={`num ${!same && dir && x != null && y != null && y !== x ? ((y - x) * dir > 0 ? "up" : "down") : ""}`}>{f(y)}</td></tr>)}</tbody></table></div> : null}
     {!same && S && S.equity && F && F.equity && F.days ? <VsChart days={F.days} now={S.equity} opt={F.equity} mark={rep && rep.split_day} nowName="Template" optName="Agent's quant"/> : null}
     {ag.quant_id && <AgentSlip qid={ag.quant_id} slip0={ag.slippage_pct != null ? ag.slippage_pct : 0}/>}
+    <SecondCard s={rep && rep.second}/>
     <AgentSteps ag={ag} table={rows.length > 0}/>
     {ag.quant_id && <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary sm" id="opt-agent-quant" onClick={() => go(`/quants/${ag.quant_id}`)}>Open the quant it made (Q{ag.quant_id}) — its full backtest</button></div>}
   </div>;
@@ -1403,7 +1413,7 @@ function Report({ job, q }) {
   const ar = rep.adjres, arSrc = ar ? adjStatSrc(ar) : [];
   if (rep.corr_refs && st0.corr) return <FinderReport rep={rep} st0={st0} st={st} knobs={knobs} okTop={okTop} runAs={runAs} busy={busy} err={err}/>;
   const b = sm.robust || okTop[0], best = sm.best;
-  if (!best || !b) return <>{rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}{ar && <AdjSense a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}<div className="card c-pad"><div className="err-box">{ar && !au ? "This quant has no adjustment number to search (no adjustment of the families chosen, and no ready-made one fitted). Tick other families, or check the quant's legs." : !sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
+  if (!best || !b) return <>{rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}{ar && <AdjSense a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}<div className="card c-pad"><div className="err-box">{ar && !au ? "This quant has no adjustment number to search (no adjustment of the families chosen, and no ready-made one fitted). Tick other families, or check the quant's legs." : !sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
     : sm.only_better ? "No setting beat your quant as it is now in every way (more profit, a Kelly as good, a drawdown as small, no recent fade) — your quant is already the best of what was tried. Edit and run again without \"Only better than now\" to see the best ones anyway."
     : `No setting had at least ${st.min_trades} trades in the first part of the period — lower "Fewest trades to count", or widen the dates.`}</div></div></>;
   const w = rep.walk, mc = rep.mc, te = rep.top_equity, cur = rep.current;
@@ -1433,7 +1443,7 @@ function Report({ job, q }) {
       {err && <div className="err-box" role="alert">{err}</div>}
     </div>
 
-    {rep.corr && <CorrCard c={rep.corr}/>}{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}
+    {rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}
     {au && !rep.agent && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}
     {ar && <AdjSense a={ar}/>}
     <div className="card c-pad" id="opt-compare">
@@ -1568,6 +1578,8 @@ function prefillOf(job, q, knobs) {
     slip: String(o.slippage_pct != null ? o.slippage_pct : ((st.base.options || {}).slippage_pct || 0)), onlyBetter: (rq ? o.only_better : st.only_better) !== false,
     adjFocus: o.adj_focus || st.adj_focus || null, adjShares: o.adj_shares || null, abudget: st.method === "adjres" ? st.budget : null,
     tfSame: o.tf_same || st.tf_same || null, adjMode: o.adj_mode || st.adj_mode || null, adjMath: o.adj_math != null ? o.adj_math : st.adj_math != null ? st.adj_math : null, adjWhen: o.adj_when || st.adj_when || null,
+    second: (o.second || st.second) ? { script: (o.second || st.second).script, sources: (o.second || st.second).sources || [(o.second || st.second).source || "spot"],
+      pct: (o.second || st.second).pct != null ? (o.second || st.second).pct : 20 } : null,
     recent: o.recent_pct || st.recent_pct || 20, corr: o.corr_refs && o.corr_refs.length ? { refs: o.corr_refs, target: o.corr_target != null ? o.corr_target : 0.3, from: o.period_from || null, to: o.period_to || null,
       math: !!(o.allow && o.allow.math) } : null };
 }
@@ -1646,7 +1658,7 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
         {!live && job.strategy.method !== "agent" && <button type="button" className="ghost sm" id="opt-edit" title="Its setup filled in: change the numbers, ranges or goals and run it as a new optimization (this one stays as it is)"
           onClick={() => edit(job.id)}>Edit and run again</button>}</div>
       {live && <Progress job={job} model={timeModel(list, info, job.strategy.method)}/>}
-      <small className="muted">{["smartauto", "genmut", "corrfind", "agent", "adjres"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "adjres" ? `Adjustment research (${(job.strategy.adj_focus || []).map(f => ADJ_NAME[f]).join(", ")})${job.strategy.adj_mode === "optimize" ? " + Optimization" : job.strategy.adj_mode === "mutate" ? ` + Mutation${(job.strategy.allow && job.strategy.allow.math === false) || job.strategy.adj_math === false ? " (no Math)" : ""}` : ""}${job.strategy.adj_when === "after" && (job.strategy.adj_focus || []).includes("reverse") ? " · reverse trade only after your trade closes" : ""}` : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · ranked by {job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "adjres" ? (job.strategy.adj_mode && job.strategy.adj_mode !== "ready" ? "your adjustments and the ready-made ones, then the adjustments worked on — your entry, exit and legs unchanged" : "your adjustments and the ready-made ones — your entry, exit and legs unchanged") : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
+      <small className="muted">{["smartauto", "genmut", "corrfind", "agent", "adjres"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "adjres" ? `Adjustment research (${(job.strategy.adj_focus || []).map(f => ADJ_NAME[f]).join(", ")})${job.strategy.adj_mode === "optimize" ? " + Optimization" : job.strategy.adj_mode === "mutate" ? ` + Mutation${(job.strategy.allow && job.strategy.allow.math === false) || job.strategy.adj_math === false ? " (no Math)" : ""}` : ""}${job.strategy.adj_when === "after" && (job.strategy.adj_focus || []).includes("reverse") ? " · reverse trade only after your trade closes" : ""}` : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.second ? ` · second script ${job.strategy.second.script}${job.strategy.second.kind === "index" ? ` ${(job.strategy.second.sources || ["spot"]).map(x => x === "fut" ? "futures" : "spot").join(" + ")}` : ""} (up to ${job.strategy.second.pct != null ? job.strategy.second.pct : 20}% of the conditions)` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · ranked by {job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "adjres" ? (job.strategy.adj_mode && job.strategy.adj_mode !== "ready" ? "your adjustments and the ready-made ones, then the adjustments worked on — your entry, exit and legs unchanged" : "your adjustments and the ready-made ones — your entry, exit and legs unchanged") : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
         {job.message && !live ? ` · ${job.message}` : ""}</small>
       {job.status === "failed" && <div className="err-box">{job.message}</div>}
     </div>}

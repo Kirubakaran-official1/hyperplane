@@ -99,12 +99,13 @@ def same_tf(genes, tf):
 
 
 class Gene:
-    __slots__ = ("i", "key", "name", "group", "items", "operand", "levels", "nbytes", "warm", "vol", "unit")
+    __slots__ = ("i", "key", "name", "group", "items", "operand", "levels", "nbytes", "warm", "vol", "unit", "sec")
 
-    def __init__(self, i, key, name, group, items, operand, vol=False, unit=None):
+    def __init__(self, i, key, name, group, items, operand, vol=False, unit=None, sec=False):
         self.i, self.key, self.name, self.group, self.items, self.operand, self.vol = i, key, name, group, items, operand, vol
         self.levels, self.nbytes, self.warm = None, 0, 0
         self.unit = unit                                   # what its numbers mean: osc / side (raw), else the formula's unit (%, ×, 0-1, pts)
+        self.sec = sec                                     # it reads the second script (2026-12-16: within job["second"]["pct"] % of the conditions)
 
 
 def _nice_level(x):
@@ -131,28 +132,49 @@ def levels_of(v):
     return lv
 
 
-def gene_pool(base, ses, vol, math=True):
+SEC_DAY = ("day_change", "day_move", "gap_pct")    # the second script's day: where it stands against yesterday's close and today's open
+
+
+def gene_pool(base, ses, vol, math=True, second=None):
     """every gene for this quant's market: the raw outputs + the ready-made formulas (those needing volume only when the script has it),
     each with its own ids (g<i>_…) — the same gene always brings the same items, so a gene in two quants is worked out once.
-    math=False (the owner's "Add indicators with Math" unticked): the raw outputs only"""
-    taken = {x["id"] for x in base.get("indicators") or []}
-    src = "spot"
+    math=False (the owner's "Add indicators with Math" unticked): the raw outputs only.
+    second (job["second"], 2026-12-16): the second script's own genes after them — the raw outputs, the trend sides and its day (change
+    from yesterday's close, move since today's open, the gap), on its price line (spot / futures), named "<script> · …", flagged sec; no
+    volume ones (an index's spot has none), never in the formula bank (gmplan._bank_pick: a built formula never mixes the two scripts)"""
+    out = _pool(base, ses, vol, math)
+    for src in (second.get("sources") or ["spot"]) if second else ():     # (each ticked price line: "NIFTY · …" spot, "NIFTY futures · …")
+        out += _pool(base, ses, False, math, {**second, "source": src}, start=len(out), taken={x["id"] for g in out for x in g.items})
+    return out
+
+
+def _pool(base, ses, vol, math, second=None, start=0, taken=()):
+    taken = {x["id"] for x in base.get("indicators") or []} | set(taken)
+    sc = second["script"] if second else None
+    src = second["source"] if second else "spot"
+    at = ({"script": sc} if sc else {})
+    pre = (f"{sc} · " if src == "spot" else f"{sc} futures · ") if sc else ""
     out = []
     for key, name, typ, params, tf, o, grp in _raw_genes():
-        i = len(out)
+        i = start + len(out)
         iid = f"g{i}"
         while iid in taken:
             iid += "x"
         taken.add(iid)
-        out.append(Gene(i, key, name, grp, [{"id": iid, "name": name, "type": typ, "tf": tf, "source": src, "params": dict(params)}], {"ind": iid, "out": o},
-                        unit="side" if grp in ("Trend side", "Day type") else "osc"))
-    for f in (side_genes() + FX.library(ses)) if math else ():
+        out.append(Gene(i, pre + key, pre + name, grp, [{"id": iid, "name": pre + name, "type": typ, "tf": tf, "source": src, **at, "params": dict(params)}],
+                        {"ind": iid, "out": o}, unit="side" if grp in ("Trend side", "Day type") else "osc", sec=bool(sc)))
+    lib = (side_genes() + ([f for f in FX.library(ses) if f["key"] in SEC_DAY] if sc else FX.library(ses))) if math else ()
+    for f in lib:
         if f["vol"] and not vol:
             continue
-        i = len(out)
+        i = start + len(out)
         items, math_ = FX.build(f, f"g{i}", taken, source=src)
+        for x in items:
+            x.update(at)
+            x["name"] = pre + x["name"]
+        math_["name"] = pre + math_["name"]
         taken |= {x["id"] for x in items} | {math_["id"]}
-        out.append(Gene(i, f["key"], f["name"], f["group"], items + [math_], {"ind": math_["id"]}, vol=f["vol"], unit=f["unit"]))
+        out.append(Gene(i, pre + f["key"], pre + f["name"], f["group"], items + [math_], {"ind": math_["id"]}, vol=f["vol"], unit=f["unit"], sec=bool(sc)))
     for g in out:
         try:
             g.warm = max(warmup_days(x) for x in g.items if x.get("type") != "math")
@@ -193,6 +215,9 @@ def _terms(s, ci, side):
 
 def n_terms(s):
     return sum(len(_terms(s, ci, side)) for ci in range(len(s["cases"])) for side in ("entry", "exit"))
+
+
+sec_terms = A.sec_terms                                            # (the conditions reading the second script's genes — auto.py, 2026-12-16)
 
 
 def built_ops(s, own=()):
@@ -476,7 +501,7 @@ def _breed_task(task):
             if not gm.br.mutate(s, rng, n_ops, small):
                 return None, None, None
         tidy(s)
-        if len(s["indicators"]) > MAX_INDS:
+        if len(s["indicators"]) > MAX_INDS or (gm.sec_pct is not None and not A.sec_ok(s, gm.second)):
             return None, None, None
         n = normalize(s)
         if not gm.realistic(s):
@@ -502,9 +527,12 @@ class GenMut(A.Smart):
         base = job["base"]
         self.ses = session_of(base["index"])
         self.math = (job.get("allow") or {}).get("math", True) is not False      # (older jobs: on, as before)
-        self.genes = gene_pool(base, self.ses, self._has_volume(), math=self.math)
+        self.second = job.get("second") or None                    # a second script (2026-12-16): its genes, at most `max` conditions reading them
+        on = bool(self.second) and int(self.second.get("pct", 20)) > 0   # (0 %: its genes are not even worked out)
+        self.genes = gene_pool(base, self.ses, self._has_volume(), math=self.math, second=self.second if on else None)
         if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
             self.genes = same_tf(self.genes, self.tf_rule["main"])
+        self.sec_pct = int(self.second.get("pct", 20)) if on else None
         self.br = Breeder(base, self.genes, time_genes(self.ses), legs_ok=True)
         self.n0 = n_terms(base)
         self.hall, self.seen = {}, set()

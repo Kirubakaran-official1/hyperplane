@@ -58,6 +58,9 @@ def _sigs():
     L.lc_gm_fside.argtypes, L.lc_gm_fside.restype = [p, i, p, z], None          # (where formulas may go: owner 2026-12-05)
 
 
+SEC_PRIOR = 0.5                 # the second script's genes: their prior at least this (the screen's scale 0 … 1) — 2026-12-16
+SEC_SEEDS = 2                   # … and its best filters get up to this many of the screen's first-generation places
+
 class Unsupported(Exception):
     pass
 
@@ -272,7 +275,7 @@ class GmPlan:
         nb = int(mb * 1e6 // (self.DN * 8))
         if nb < 8:
             return
-        cand = [k for k, g in enumerate(self.genes) if UNIT_CLASS.get(g.unit) is not None]
+        cand = [k for k, g in enumerate(self.genes) if UNIT_CLASS.get(g.unit) is not None and not g.sec]   # (never the second script's: 2026-12-16)
         raw = [k for k in cand if self.genes[k].items[-1].get("type") != "math"]
         groups = {}
         for k in cand:
@@ -409,6 +412,11 @@ class GmPlan:
             gw /= mx
         info["kb_genes"] = self._kb_boost(gw)
         best.sort(key=lambda x: (-x[0], x[1]))
+        if self._sec_on():                                         # the second script (2026-12-16): its best filters get up to 2 of the places
+            sb = [x for x in best if self.genes[x[1]].sec][:SEC_SEEDS]
+            best = sb + [x for x in best if not self.genes[x[1]].sec][:top - len(sb)]
+            best.sort(key=lambda x: (-x[0], x[1]))
+            self._sec_prior(gw)
         seeds = [(k, op, lv) for _, k, op, lv in best[:top]] if len(self.base["cases"]) == 1 else []
         sd = np.array([x for t in seeds for x in t] or [0], np.int64)
         self.keep += [gw, sd]
@@ -439,10 +447,23 @@ class GmPlan:
                 n += 1
         return n
 
+    def _sec_on(self):
+        return bool(getattr(self.gm, "sec_pct", None)) and any(self.genes[k].sec for k in self.gok)
+
+    def _sec_prior(self, gw):
+        """the person chose the second script: its genes are tried more from the start (a prior of at least SEC_PRIOR — about twice as often
+        as a gene with no evidence); only what to try first — every quant is judged by its own backtest, and at most `max` conditions read it"""
+        for k in self.gok:
+            if self.genes[k].sec:
+                gw[k] = max(gw[k], SEC_PRIOR)
+
     def _kb_only(self, info):
         """too few trades for the screen: the knowledge base's prior alone"""
         gw = np.zeros(len(self.genes), np.float64)
         info["kb_genes"] = self._kb_boost(gw)
+        if self._sec_on():
+            self._sec_prior(gw)
+            info["kb_genes"] = info["kb_genes"] or 1
         if info["kb_genes"]:
             sd = np.array([0], np.int64)
             self.keep += [gw, sd]
@@ -643,6 +664,24 @@ class GmPlan:
                    float("nan") if o[0] is None else float(o[0]), float("nan") if o[1] is None else float(o[1]),
                    float(A.REAL_RATIO), float(A.REAL_X) if opt else 0.0, float(A.REAL_Y) if opt else 0.0]
         v += [G.MAX_ENTRY, G.MAX_EXIT, G.MAX_INDS]
+        # 2026-12-16 a second script — the share rule (auto.sec_ok, core 24 gmsearch.rs Br::ok): its pct, the person's own count, the
+        # adjustments' conditions (fixed here) and how many read it, which genes read it, and which of the quant's own terms read it
+        sp = getattr(self.gm, "sec_pct", None)
+        if sp is None:
+            v.append(-1)
+        else:
+            sc = self.gm.second["script"]
+            ids = {x["id"] for x in base.get("indicators") or [] if x.get("script") == sc}
+            reads = lambda t: bool(A.sec_terms({"cases": [{"entry": {"terms": [t]}}], "indicators": base.get("indicators") or []}, ids))   # noqa: E731
+            adj = [t for c in base["cases"] for a in c.get("adjustments") or [] for t in ((a.get("when") or {}).get("terms") or [])]
+            own_t = []
+            for ci, c in enumerate(self.tmpl["cases"]):
+                for side in ("entry", "exit"):
+                    for ti, (a, b) in enumerate(self.own[(ci, side)]):
+                        if reads(c[side]["terms"][ti]):
+                            own_t += [int(a)] + ([int(b)] if b is not None else [])
+            v += [int(sp), int(self.gm.second.get("own") or 0), len(adj), sum(1 for t in adj if reads(t)), len(self.genes)]
+            v += [1 if g.sec else 0 for g in self.genes] + [len(own_t)] + own_t
         return np.array(v, np.int64), np.array(tr or [0.0], np.float64), len(tr)
 
     def cut_day(self):

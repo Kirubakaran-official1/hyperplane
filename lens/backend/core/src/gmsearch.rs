@@ -74,6 +74,14 @@ pub struct Cat {
     max_entry: usize,
     max_exit: usize,
     max_inds: usize,
+    // 2026-12-16 a second script — the share rule (= auto.sec_ok): (conditions reading it − the person's own) × 100 ≤ pct × all conditions
+    // (Entry, Exit and the adjustments' fixed ones); sec_pct −1 = no second script
+    sec_pct: i64,
+    sec_own: i64,
+    adj_total: i64,
+    adj_sec: i64,
+    gsec: Vec<bool>,
+    own_sec: std::collections::HashSet<u32>,
 }
 
 fn read_cat(v: &[i64], tr: &[f64]) -> Result<Cat, i32> {
@@ -146,7 +154,30 @@ fn read_cat(v: &[i64], tr: &[f64]) -> Result<Cat, i32> {
         trails.push((kx, ky, t(0)?, t(1)?, t(2)?, t(3)?, [t(4)?, t(5)?, t(6)?]));
     }
     let (max_entry, max_exit, max_inds) = (g()? as usize, g()? as usize, g()? as usize);
-    Ok(Cat { ncases, own, time, own_of, time_of, nlev, gitems, usable, nbase, fixed, tweak, trails, max_entry, max_exit, max_inds })
+    // (optional — an older packing ends here): the second script's share rule
+    let (mut sec_pct, mut sec_own, mut adj_total, mut adj_sec) = (-1i64, 0i64, 0i64, 0i64);
+    let (mut gsec, mut own_sec) = (Vec::new(), std::collections::HashSet::new());
+    if let Ok(p) = g() {
+        if p >= 0 {
+            sec_pct = p;
+            sec_own = g()?;
+            adj_total = g()?;
+            adj_sec = g()?;
+            let n = g()? as usize;
+            if n != ng {
+                return Err(-3);
+            }
+            for _ in 0..n {
+                gsec.push(g()? != 0);
+            }
+            let no = g()? as usize;
+            for _ in 0..no {
+                own_sec.insert(g()? as u32);
+            }
+        }
+    }
+    Ok(Cat { ncases, own, time, own_of, time_of, nlev, gitems, usable, nbase, fixed, tweak, trails, max_entry, max_exit, max_inds, sec_pct, sec_own,
+             adj_total, adj_sec, gsec, own_sec })
 }
 
 /// a term's identity: a formula by its content (its id depends on what the table held before — another search on the same plan)
@@ -646,6 +677,28 @@ impl<'a> Br<'a> {
         let n = used.iter().filter(|&&u| u).count() + genes.iter().map(|&x| self.cat.gitems[x as usize] as usize).sum::<usize>() + forms.len();
         if n > self.cat.max_inds {
             return false;
+        }
+        // = auto.sec_ok: the conditions reading the second script (a gene of it, a formula with one of its genes inside, one of the quant's
+        // own conditions on it, the adjustments' fixed ones) less the person's own, as a share of every condition
+        if self.cat.sec_pct >= 0 {
+            let sec = |gi: u32| self.cat.gsec.get(gi as usize).copied().unwrap_or(false);
+            let (mut k, mut total) = (self.cat.adj_sec, self.cat.adj_total);
+            for c in g.conds.iter().flatten() {
+                for t in &c.terms {
+                    total += 1;
+                    let hit = match t.kind {
+                        1 => sec(t.id),
+                        2 => ft.f[t.id as usize].leaves.iter().any(|&b| sec(ft.bank.gene[b as usize])),
+                        _ => self.cat.own_sec.contains(&t.id),
+                    };
+                    if hit {
+                        k += 1;
+                    }
+                }
+            }
+            if (k - self.cat.sec_own) * 100 > self.cat.sec_pct * total {
+                return false;
+            }
         }
         // = auto.Smart.realistic (its numbers come from Python): the owner's own pair always passes; NaN (no X / Y) passes
         for &(kx, ky, fx, fy, ox, oy, [ratio, min_x, min_y]) in &self.cat.trails {

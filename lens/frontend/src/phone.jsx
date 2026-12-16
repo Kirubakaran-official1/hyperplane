@@ -17,7 +17,7 @@ if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt"
 
 // the Lens Android app (lens/deploy/android): at every open it hands the page "#lna=<FCM address>.<the phone's key>.<allowed 1/0>.<version>"
 // — a fragment, never sent to the server's logs. Read once at load and cleared at once; the key is kept for this visit only.
-export const APP_LATEST = 1;                                      // raise with each new versionCode, so older apps are asked to update
+export const APP_LATEST = 2;                                      // raise with each new versionCode, so older apps are asked to update
 const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* blocked */ } } };
 const ss = { get: k => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* blocked */ } } };
 if (typeof window !== "undefined") {
