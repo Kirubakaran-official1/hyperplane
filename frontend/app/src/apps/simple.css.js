@@ -37,9 +37,7 @@ export const CSS = `
 .sv-hero .px-search,.sv-hero .ss{filter:drop-shadow(0 12px 28px color-mix(in srgb,var(--acc) 18%,transparent))}
 
 .sv-eb{justify-content:center;margin-bottom:10px}
-.sv-hi{position:absolute;top:18px;left:24px;z-index:2;display:flex;align-items:center;gap:10px;margin:0;font:500 clamp(20px,2.6vw,28px)/1.2 var(--sans);color:var(--t2);letter-spacing:-.01em}
-@media (max-width:640px){.sv-empty{padding-top:56px}.sv-hi{top:12px;left:16px}}
-.sv-hi b{font-weight:600;color:var(--t1)}.sv-hi svg{width:26px;height:26px;color:var(--ret)}.sv-hero h1>span{color:var(--acc)}
+.sv-hero h1>span{color:var(--acc)}
 .sv-hero{width:min(760px,100%);text-align:center;padding:24px 16px}
 .sv-hero h1{font:600 32px/40px var(--sans);letter-spacing:-.02em;margin:0 0 12px;color:var(--t1)}
 .sv-brand{display:inline-flex;align-items:center;gap:6px;height:32px;margin-bottom:16px;padding:0 12px;border-radius:999px;border:1px solid transparent;background:var(--retd);color:var(--ret);font:600 13px/16px var(--sans)}

@@ -63,12 +63,7 @@ const PERIOD_ROWS = [["Days", "short term"], ["Weeks", ""], ["Months", ""], ["Qu
 // cell under the mouse lights up and leaves a fading trail; the mouse lights the cell under it and leaves a fading trail. A canvas, drawn
 // only while something moves; reduced motion draws nothing but the still grid.
 
-// owner 2026-12-16: "in the AI Mode bring the customer's name — welcome XXX, good evening or good morning or night, like the Claude one"
-// (the person's own clock; the first name only)
-const greet = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
-
-function SimpleView({ data, mode, setMode, sym, setSym, name }) {
-  const first = String(name || "").trim().split(/\s+/)[0];
+function SimpleView({ data, mode, setMode, sym, setSym }) {
   const stocks = data.stocks;
   useEffect(() => { if (sym) trackAction("simple", "search"); }, [sym]);           // adoption: a stock looked up
   // choosing a stock on the landing page (owner round 7: "a small animation after choosing the stock name, on Enter"): the
@@ -91,8 +86,6 @@ function SimpleView({ data, mode, setMode, sym, setSym, name }) {
         <b>Hyperplane AI is reading <span>{picking}</span></b>
         <ol aria-hidden="true"><li>Trend strength</li><li>Sector &amp; industry</li><li>Reliability</li></ol>
       </div>}
-      {/* the greeting at the top of the page (owner 2026-12-16: "move the good morning to the top, not in the middle") */}
-      <div className="sv-hi" id="sv-hi">{greet()}{first ? <>, <b>{first}</b></> : ""}</div>
       <div className={`sv-hero ${picking ? "picking" : ""}`} id="sv-hero">
         <div className="px-eyebrow sv-eb"><AiSpark/> Hyperplane AI · AI Mode <span>by QuantFriday</span></div>
         <h1>Understand any stock <span>in seconds</span></h1>

@@ -3156,3 +3156,6 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
 - 2026-12-16 (later, owner's screenshots of both apps): Hyperplane still kept an empty strip at the top — his phone's Chrome reports the top
   safe area even without viewport-fit=cover. shell.css.js now sets `--sat:0px` and no longer pads `html` or paints the `body::before` band:
   the page starts at the very top like the Lens app (checked with Chrome's safe-area override at 40 px: padding 0, no band, content at 0).
+
+- 2026-12-16 (later): REMOVED from Hyperplane (owner: "remove the good morning + name from the hyperplane … I don't like that, only in
+  the hyperplane, not in the Lens"): no `greet()`, `#sv-hi` / `.sv-hi` CSS or `name` prop any more. Lens's dashboard greeting stays.
