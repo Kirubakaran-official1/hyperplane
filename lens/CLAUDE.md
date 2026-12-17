@@ -4306,3 +4306,42 @@ TESTED on the person's quants (chosen on the first 70 %, judged on the last 30 %
   1 % = 79 and back, the long / short rule's known case); `pf_ui.py` 37 (+ recommends, the playbook rows + chart, build → the finder against the
   whole portfolio's 580 days, live at the page's lots, slippage 1 % → analysed again + less profit, the shared-capital switch kept); unchanged:
   `pfwatch_unit` 14.
+
+## 2026-12-17 (round 4): When to scale up, settings that follow at once, a quant's own slippage, cleaner buttons
+Owner: "slippage and the shared capital search again every time — is it needed? … slippage for each strategy as well … if I gave 1 before the
+search and 1 after, does it become 2? … bring the scale-up option — the major one, I was losing most of my money in the scaling — can an
+indicator on the P&L tell where to scale, how do big companies scale at the right time … still I don't see the intelligence … bugs in the
+slippage … the UI has too many buttons and the buttons are not good".
+- **Settings follow at once** (pm.jsx `cfg` {slip, slipQ, share}): changing the slippage, a quant's own slippage or "Long and short share the
+  capital" re-prices YOUR LOTS in the browser at once (`buildBook(res, map, cfg)` → the day × quant profit `Pm`; `numbersOf(…, Pm, share)`,
+  the charts, the lots table, where it loses); a bar (`#pm-preview`) says the best lots were searched at the old settings, with Undo and ONE
+  button "Find the best lots for these settings" (`#pm-research-lots` → saved + analysed). Checked: the preview = the engine's numbers at the
+  same settings (₹3.24 L vs ₹3,23,886).
+- **Slippage replaces, never adds** (said in its (i)): the setup's field and the result's field are the same setting; 1 % is 1 % whatever the
+  backtest used (`pf.slip` / `withSlippage` take the run's own out first).
+- **A quant's own slippage** (settings `slippage_q` {quant id: %}, 0 – 5, the portfolio's own quants only — `_pm_check`): its own, else the
+  portfolio's, else its backtest's. Lots table column (placeholder = the default, "backtest x %" under it); report `slippage_q`, `s0`.
+- **When to scale up** (`engine/pfscale.py`, report `scale`, page `#pm-scale`) — target = the saved goal's lots, rungs ¼ · ½ · ¾ · full (whole
+  lots, ≥ 1 for a quant in the portfolio, within the market):
+  - unit = the full lots' worst fall on the first 70 %; the bad 3 months (1 in 100 of 2,000 made-up 3-month stretches) → `safe` (≤ 1).
+  - `states`: what the next 20 trading days earned after each state of the curve at its close (a new high; under ¼, ¼ – ½, ≥ ½ of the worst fall
+    below the high; above / below its 20-day average; after 5 winning / 3 losing days) vs any 20 days; "more than luck" = 2,000 random sets
+    of the same size, p < 0.05 and n ≥ 30 (overlapping windows — a guide).
+  - `rules` (settings chosen on the first 70 % by profit ÷ fall, judged on the last 30 %): full from day one; ladder "earn your way up" (up
+    after X × the worst fall at the current rung in profit since the last step, X 0.5 / 1 / 2; down after a fall of Y × it, Y 0.5 / 1); trend
+    (the curve above its 10/40 or 20/60-day averages, a step at most every 20 days, down below the long one); compound (monthly); hot (the
+    trap: full size after 10 winning days or a month twice the average). Recommended = ladder or trend, the better unseen profit ÷ fall.
+  - `today`: the recommended rule's rung now, its lots, the profit still needed for the next step and the fall that steps it down.
+  - Lens recommends adds: scale by the recommended rule (when it beats full size on the unseen days), the hot-streak trap, the safe size, and
+    the timing evidence (the states that are more than luck — or "no timing pattern stronger than luck: scale by fixed steps").
+- **Live: confirmed steps** (`pfwatch._scale`, safety · `pf_scale`, keys `pf-scale-<pid>-up|down-<rung>`, each step posted once): the live
+  rung = the live lots ÷ the target lots; a step up only after the live profit ≥ X × the worst fall at this rung AND ≥ 20 traded days at
+  ≥ 70 % of the backtest's pace (at the live lots) AND the curve above its 20-day average; a step down after a fall of Y × it. Advice only.
+- **Buttons**: one look for action buttons in the portfolio pages (`.pm :is(button.sm, button.primary)` 30 px, 8 px radius, accent primary),
+  text links (`.lnk`) for the actions inside cards (recommends, the auto search's + Add, Back to …); the playbook rows open with a chevron
+  (no Chart buttons); the lots table: "Save as my lots" + "Move to live" (primary) only, 6 columns (lots with "n lots · market m", slippage,
+  share of risk + kept in, profit, "What Lens knows": luck · fading · earns / loses on).
+- **Tests**: `pf_ui.py` 44 (+ the slippage preview without a search, a quant's own 2 %, Find the best lots → searched at 1 % + Q's 2 %, the
+  preview = the engine's numbers, the shared capital at once then searched with the slippage kept at 1 %, When to scale up: 8 states / 5 rules /
+  a rule's curve, recommends says how to scale); `pfscale_watch_unit.py` 4 (no step before 20 live days; step up at the pace + above the average;
+  not posted twice; step down after the fall); `pf_unit` 43, `pfwatch_unit` 14 unchanged.

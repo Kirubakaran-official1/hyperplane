@@ -23,6 +23,10 @@ _Last updated: 2026-12-17_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-17 **Portfolio manager round 4 — When to scale up**: what came after each state of the profit curve (more than luck or not), scaling
+  rules tested on unseen days (earn your way up, the curve's trend, compounding, the hot-streak trap), today's step + the next, live steps in the
+  Inbox only when live matches the backtest; slippage / shared capital follow at once (one "Find the best lots" button), a quant's own slippage,
+  cleaner buttons. Tests: pf_ui 44, pfscale_watch_unit 4.
 - 2026-12-17 **Portfolio manager round 3**: "Lens recommends" (the actions with their ₹), the playbook (volatility sizing, drawdown brake,
   equity-curve switch, lots by market, risk budgeting, compounding — each tested on days it never saw, only winners suggested), long + short on
   one capital, slippage, "Build a new quant for this portfolio" (the finder away from the whole portfolio), Move to live at the lots on the

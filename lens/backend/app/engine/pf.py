@@ -26,7 +26,7 @@ from statistics import NormalDist
 import numpy as np
 
 from . import core as K
-from . import pfplay
+from . import pfplay, pfscale
 from .pm import _rk, capacity, groups, quant_days, read_volumes, rs, traits
 
 SCHEMA = """
@@ -724,8 +724,38 @@ def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
 
 # ── "Lens recommends" (owner 2026-12-17: "in which way can it help me make more profit"): the few actions with the most effect, each with its
 # number — from the goals, the auto search, the playbook, each quant's tests and the capital ──
-def advise(cx, quants, g0, goal_sets, now, m_now, m_now_u, auto, play, prof, sides, share, limit, capital, D, first):
+def advise(cx, quants, g0, goal_sets, now, m_now, m_now_u, auto, play, prof, sides, share, limit, capital, D, first, scale=None):
     out = []
+    if scale:                                                    # the scaling (owner: "I lost most of my money in the scaling")
+        R = {r["key"]: r for r in scale["rules"]}
+        ch, fu, hot = R[scale["chosen"]], R["full"], R["hot"]
+        t = scale["today"]
+        nxt = ""
+        if t and t.get("up"):
+            nxt = f" Today: {int(100 * t['rung'])} % size; the next step up to {int(100 * t['up']['rung'])} % after {rs(t['up']['need'])} more profit."
+        if ch["unseen"]["pdd"] > fu["unseen"]["pdd"]:
+            out.append({"kind": "scale", "gain": 1e12, "text": f"Scale by “{ch['name']}”, not all at once: on the days its settings never saw it made "
+                        f"{rs(ch['unseen']['profit'])} for a worst fall of {rs(ch['unseen']['dd'])} — full size from day one fell {rs(fu['unseen']['dd'])} "
+                        f"for {rs(fu['unseen']['profit'])}.{nxt}"})
+        if hot["whole"]["pdd"] < fu["whole"]["pdd"] and hot["whole"]["dd"] > ch["whole"]["dd"]:
+            out.append({"kind": "trap", "gain": 1e11, "text": f"Never jump to full size after a hot streak: done on this history it fell {rs(hot['whole']['dd'])} "
+                        f"(against {rs(ch['whole']['dd'])} with “{ch['name']}”) — the bigger lots arrive just before the drawdown."})
+        stt = (scale.get("states") or {}).get("states") or []
+        base_ = (scale.get("states") or {}).get("base") or 0
+        good = [x for x in stt if x.get("sure") and x["vs"] == "better"]
+        bad = [x for x in stt if x.get("sure") and x["vs"] == "worse"]
+        pct = lambda x: f"{abs(round(100 * (x['mean'] - base_) / base_))} %" if base_ else ""          # noqa: E731
+        if good or bad:
+            out.append({"kind": "timing", "gain": 5e11, "text": "Your profit curve has a pattern worth using when you scale: "
+                        + "; ".join([f"step up after “{x['name'].lower()}” — the next 20 days earned {pct(x)} more ({x['n']} times)" for x in good]
+                                    + [f"hold (don't step up) when “{x['name'].lower()}” — the next 20 days earned {pct(x)} less ({x['n']} times)" for x in bad])
+                        + ". More than luck in 2,000 random draws."})
+        else:
+            out.append({"kind": "timing", "gain": 5e11, "text": "Your profit curve shows no timing pattern stronger than luck — scale by fixed steps (earn your "
+                        "way up), never by how the last weeks felt."})
+        if scale["safe"] < 1:
+            out.append({"kind": "safe", "gain": 1e10, "text": f"At full size a bad 3 months (1 in 100) can fall {rs(scale['bad_3m'])} — more than the {rs(limit)} you "
+                        f"accept. Stay at or under {int(100 * scale['safe'])} % of these lots."})
     yrs = max(D / 252, 1e-9)
     m, u = g0["m"], g0["unseen"]["m"]
     if m["profit"] > 1.05 * m_now[0] and u["profit"] > m_now_u[0]:
@@ -787,10 +817,12 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     if D < 60:
         raise ValueError(f"These quants share only {D} trading days — a portfolio needs at least 60 in common")
     # slippage (the analysis's own, else each backtest's) and the shared capital — before anything is worked out
-    slip_pct = settings.get("slippage_pct")
-    if slip_pct is not None:
-        for q in quants:
-            q["trades"] = slip(q["trades"], slip_pct, (q["strategy"].get("options") or {}).get("slippage_pct") or 0)
+    # each quant at its own slippage if one is set for it, else the portfolio's, else its backtest's (it REPLACES the backtest's, never adds)
+    slip_pct, slip_q = settings.get("slippage_pct"), {str(k): v for k, v in (settings.get("slippage_q") or {}).items()}
+    for q in quants:
+        pct = slip_q.get(str(q["id"]), slip_pct)
+        if pct is not None:
+            q["trades"] = slip(q["trades"], pct, (q["strategy"].get("options") or {}).get("slippage_pct") or 0)
     share = bool(settings.get("share"))
     kept, sides, left_out = share_capital(quants, days)
     if share:
@@ -901,7 +933,9 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     tick(0.985, "The playbook — testing what could earn more")
     play = pfplay.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cov, [cells.get(d, "") for d in days],
                       [f"Q{q['id']}" for q in quants], cap)
-    advice = advise(cx, quants, g0, goal_sets, now, m_now, m_now_unseen, auto, play, prof, sides, share, limit, capital, D, first)
+    tick(0.99, "When to scale up")
+    scale = pfscale.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cap, now)
+    advice = advise(cx, quants, g0, goal_sets, now, m_now, m_now_unseen, auto, play, prof, sides, share, limit, capital, D, first, scale)
     tick(0.95, "The report")
     tr = [traits(q["strategy"], q["trades"]) for q in quants]
     qrows = []
@@ -927,7 +961,8 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         "now": {"lots": [int(x) for x in now], "m": named(m_now), "unseen": named(m_now_unseen)},
         "order": order, "corr": [[round(float(corr[a, b]), 3) for b in order] for a in order], "groups": gcards, "eff_bets": round(neff, 2),
         "matrix": {"days": days, "pnl": np.round(P, 2).tolist(), "money": np.round(KM, 0).tolist()},
-        "n_trials": int(n_trials), "auto": auto, "play": play, "advice": advice,
+        "n_trials": int(n_trials), "auto": auto, "play": play, "advice": advice, "scale": scale,
+        "slippage_q": slip_q, "s0": [float((q["strategy"].get("options") or {}).get("slippage_pct") or 0) for q in quants],
         "share": {"on": share, "sides": sides, "left_out": left_out}, "slippage_pct": slip_pct,
         "cells": {"index": idx_main, "days": [cells.get(d, "") for d in days]},
     }
@@ -976,7 +1011,7 @@ def run(c, job, progress=None, user_id=None, threads=1):
     cc = caps(quants, tick)
     for q in quants:
         q["capacity"], q["capacity_med"] = cc[q["run_id"]]
-    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal", "slippage_pct", "share") if k in job}
+    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal", "slippage_pct", "slippage_q", "share") if k in job}
     # the auto search's candidates: the person's other finished quants whose backtest covers most of the portfolio's period
     first_d = max(q["run_days"][0] for q in quants)
     last_d = min(q["run_days"][-1] for q in quants)

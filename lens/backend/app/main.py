@@ -3330,6 +3330,7 @@ class PmSettings(Model):
     goal: str = "balanced"                                       # the goal shown first (engine/pf.py GOALS)
     slippage_pct: float | None = Field(None, ge=0, le=5)        # 2026-12-17 every fill moved by this % (None = each backtest's own)
     share: bool = False                                          # 2026-12-17 long and short share the capital (one side at a time)
+    slippage_q: dict[int, float] = Field(default_factory=dict)  # 2026-12-17 a quant's own slippage % (else the portfolio's, else its backtest's)
     fill_pct: float = Field(10, ge=1, le=50)                     # the most of a minute's traded quantity we may take
     window: int = Field(3, ge=1, le=10)                          # an order spread over this many minutes
 
@@ -3350,6 +3351,8 @@ def _pm_check(c, body, uid):
         raise HTTPException(422, "How sure: 1-in-20, 1-in-100 or 1-in-1000")
     if body.settings.goal not in ("balanced", "kelly", "steady", "lowvol", "leastdd", "diverse", "months"):
         raise HTTPException(422, "Unknown goal")
+    if any(not 0 <= v <= 5 for v in body.settings.slippage_q.values()) or set(body.settings.slippage_q) - {q.id for q in body.quants}:
+        raise HTTPException(422, "A quant's slippage is 0 – 5 %, for the portfolio's own quants")
     if body.settings.limit > body.settings.capital:
         raise HTTPException(422, "The loss you can live with can't be more than the capital")
     ids = [q.id for q in body.quants]
