@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 24                                    # 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 25                                    # 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
@@ -72,6 +72,9 @@ def _load():
         f.argtypes, f.restype = args, None
     lib.lc_live_events.argtypes, lib.lc_live_events.restype = [p, i64], i64
     lib.lc_round.argtypes, lib.lc_round.restype = [d, i], d
+    pf = [z, z, p, p, p, p, p, p, p, z, p, p, i]                # the portfolio manager (pf.rs): the base matrices, the rules, the goal
+    lib.lc_pf_eval.argtypes, lib.lc_pf_eval.restype = pf + [z, p, p], i
+    lib.lc_pf_search.argtypes, lib.lc_pf_search.restype = pf + [z, z, z, C.c_uint64, z, p, p], i
     lib.lc_on_tick.argtypes, lib.lc_on_tick.restype = [d, i], d
     lib.lc_floordiv.argtypes, lib.lc_floordiv.restype = [d, d], d
     lib.lc_manage.argtypes = [p, z, p, z, p, p, z, z, p, z, p, p, z, i64, i64, i64, d, i, i, i, d, i64, CB, p, i64]

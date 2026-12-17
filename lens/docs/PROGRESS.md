@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-15_
+_Last updated: 2026-12-17_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -13,6 +13,11 @@ _Last updated: 2026-12-15_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## NEXT (owner 2026-12-15 — plan approved: `C:\Users\Kirubakaran S\.claude\plans\jazzy-chasing-wave.md`, 8 phases; phases 1 + 3–5 (first version) done)
+- **Portfolio intelligence — steps 2 – 4** (owner 2026-12-17, plan approved): 2 the global auto search (every finished quant → the ones that
+  improve the portfolio, fill its losing months) + the losing-month map; 3 Move to live (one deployment per quant with its lots, grouped;
+  lots above 100 with order slicing — check execute.py first) + Inbox alerts (a quant fading, past its backtest drawdown, the portfolio near
+  its limit) + pod-style risk budgets (half lots at 50 %, paper at 100 %, back at a new high); 4 portfolio-aware research (fitness = the gain
+  to the portfolio). Step 1 done (see Done).
 - **Adjustment research — next steps** (plan phases 3–5 first version DONE on the laptop, see Done): the playbook items (profit lock / partial
   booking, delta-neutral re-centre on an index move, volatility gate, time stop, hedge on gap — plan §3), the hedge-fund / prop-firm metrics
   (phase 2), the "Work on: Adjustments" switch inside the other searches (phase 7), the new metrics as goals (phase 8). Engine pieces not
@@ -21,6 +26,11 @@ _Last updated: 2026-12-15_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-17 **Portfolio manager rebuilt — portfolio intelligence, step 1**: a Rust lot search (1 crore combinations in ~7 s per mode, core
+  VERSION 25) for 7 goals (Balanced, Best Kelly, Steadiest, Lowest volatility, Least drawdown, Most diversified, Fewest losing months) on the
+  real history + 48 made-up ones, the lots blended across them, tested on days they never saw; within / without the market's fill; each
+  quant's luck check, fading test and market. New page: goals → headline → charts → months → statistics → lots (editable, Make these my
+  lots) → unseen days → correlation → transactions; the AI summaries and the old optimizer gone. Tests: pf_unit 32, pf_ui 30.
 - 2026-12-16 **Notification control centre** (Account menu): everyday kinds + every failure on its own row (Inbox / phone / ring), switches that really stop the notice; nothing moves to Reviewed by itself (resolved notices wait for you); tabs Action · Trades · Updates (research) · Reviewed; swipe / next on a phone (Lens + Hyperplane).
 - 2026-12-16 **Second script for every research** (genetic optimization, mutation, adjustment research's Mutation, the finder, the LENS Agent): "+ Add a second script" — the parent index first, any index (spot / futures, explained), stock (spot only) or commodity; spot / futures as tick boxes (a stock: spot only), a 0 – 40 % share of the conditions (entry, exit, adjustments) instead of a count, each kept only when it helps; NSE and MCX never mixed; the research period cut to where its data is complete (SENSEX futures: from 15 Dec 2023 + 40 days). Core VERSION 24. Every result run as a new quant = the report.
 - 2026-12-16 **New official Lens logo** = the owner's own picture (`frontend/public/brand/lens-logo.png`, unchanged; icons only resized): side menu, sign-in, tab icon, app icons, Hyperplane's Lens admin mark, the Android app 1.0.1 (install the update from Mobile app). Only the status-bar notification icon stays a white outline (Android's rule).

@@ -4163,3 +4163,63 @@ optimization failure, a data failure … in the mobile inbox swipe right and lef
   `touch-action: pan-y; overscroll-behavior-x: contain` — without it the browser took the right swipe). The same in Hyperplane's Inbox.
 - Tests (scratchpad): `inbox_cc.py` 30 (the switches really stop posting / pushing, a failure on its own row, resolved vs reviewed, tabs,
   next / swipe on 400 px), `inbox_ui2.py` / `dash_ui.py` updated to the new rules, `inbox_unit`, `push_unit`, `ring_unit`.
+
+## 2026-12-17: Portfolio intelligence — the portfolio manager rebuilt (step 1 of 4)
+Owner: "the current portfolio manager is completely the worst … the best suggestion by the filter first … remove the unwanted AI summaries …
+start with the capital, drawdown, overall profit stats, the graph, then the drawdown, then the basic stats … the lot sizes that bring the best
+Kelly, the steadiest, the best standard deviation, less drawdown along with the proper diversification ratio … the 1 crore permutation and
+combination engine … the engine in Rust, even for ₹100 Cr … remove 'Portfolio optimizer — less money for more profit' … the data table like the
+quant's at the end … research how the best quant firms manage a portfolio". Plan (4 steps): `~/.claude/plans/jazzy-chasing-wave.md`.
+Step 1 (this round) = the engine + the new page. Step 2 = the global auto search (all the person's quants → the ones that improve the
+portfolio) + the losing-month map; step 3 = Move to live (grouped deployments, lots above 100 with order slicing) + Inbox alerts (fading,
+a quant past its backtest drawdown, the portfolio near its limit) + pod-style risk budgets; step 4 = portfolio-aware research (mutation /
+genetic optimization fitness = the gain to the portfolio).
+- **Engine** `engine/pf.py` (the reference, every number the page shows) + `core/src/pf.rs` (the lot search; core VERSION 25:
+  `lc_pf_eval`, `lc_pf_search`). `pm.py` keeps only its helpers (quant_days, traits, read_volumes / capacity, groups); the old analysis
+  (made-up 1-in-N stretches, Sizer, optimizer, stress, ladder, rules, quants worth adding) is removed. Runner: `pf.run(..., threads=speed(c)[1])`.
+  - Matrices on the common days at 1 unit (the quant as built): P profit, LO the day's worst point, KM money tied up, KW (wins, win sum,
+    losses, loss sum) of the trades closed that day (Kelly), calendar months. Correlation shrunk by Ledoit-Wolf on the standardised columns
+    (`shrunk`); look-alike groups from the raw correlation (`pm.groups`, ≥ 0.5).
+  - Numbers of a lot set (`evaluate` = pf.rs `metrics`, checked equal to 7e-15 on 1,000 sets): profit, max drawdown on the closes (= the
+    quant page), the worst fall inside a day (constraint), the busiest day's money, losing months / months, worst month, loss depth,
+    Sharpe, daily sd, steadiness (R² of the curve, 0 when it lost), Kelly fraction (the quant page's kellyScore before × 5), diversification
+    ratio (Σ nσ ÷ portfolio σ), the largest quant / group risk share.
+  - Rules: HARD — worst fall inside a day ≤ the drawdown limit · busiest day's money + the limit ≤ capital · lots ≤ the market's typical fill
+    (`capacity_med`, the "within what the market can fill" mode). SOFT (penalty 4 × the overrun × the goal's own size — whole lots can't
+    always meet it): one quant ≤ 25 % of the risk (or 1.2 ÷ profitable quants), one group ≤ 40 %.
+  - Goals (`GOALS`, pf.rs `objective`): balanced (profit a year ÷ drawdown × steadiness × (1 − losing months share) × diversification),
+    best Kelly, steadiest, lowest volatility (lowest daily sd) and least drawdown (both keep a profit floor = 60 % of balanced's — soft,
+    heavily weighted), most diversified (the ratio), fewest losing months (then the smallest losses). The profit breaks near-ties (≤ 5 %).
+  - Search (pf.rs): simulated annealing on whole lots (moves ±1 / ±5 % / ±25 % on one quant, a quarter also moving another quant the other
+    way by the same risk), every move worked out incrementally (one quant's column), start = 1 ÷ risk lots scaled up while the hard rules
+    hold. Per goal on 2 + 2R histories (R = 24): the real one, its first 70 %, R made-up histories of each (blocks of 10 real days, months =
+    21 days). Deterministic for a seed whatever the threads. Budget `pf.BUDGET` 1 crore per mode (÷ goals ÷ histories).
+  - The recommended lots (`blend` + `fit`): the made-up histories' picks, each brought to the same total risk, averaged without the highest /
+    lowest 20 % per quant (resampled efficiency — averaging raw lots let a few lopsided histories drag the mix), then sized on the real days:
+    a growing goal takes the largest size that keeps the hard rules while no quant / group takes more risk than the mix itself (+ 3 points)
+    — past that, quants at their market limit stop and the rest pile up; a floor goal takes its best number. Found by measuring: the score
+    alone chose tiny sizes (rounding noise), a 2 % score window stopped far below the limits.
+  - Both modes: within the market's fill and (when any quant has a market limit) without it — `goals` / `goals_free`.
+  - Tested on unseen days: the same method on the first 70 % only, its lots on the last 30 % (`unseen`), with the person's own lots there.
+  - Each quant: the deflated Sharpe ratio (Bailey & López de Prado 2014; trials = the person's finished quants, the job's `n_trials`;
+    `dsr`), fading (its last 20 / 100 trades against the earlier ones, 2,000 resampled averages — both low = fading, only 20 = bad patch;
+    `decay`), the market it earns in (its index's daily candles: trend up / down / sideways × calm / wild; `regimes`).
+- **API**: `PmSettings.goal` (the goal shown first); the analyse job carries `n_trials`; `PM_COLS.goal_m` (the list's profit / drawdown).
+- **Page** `pm.jsx` (rewritten): Setup (quants, your lots, capital, drawdown you accept, market share per order — months / safety level
+  gone) → "Best lots for your goal" (`#pm-goals`: Your lots + 7 goals, each with profit / drawdown / losing months; `#pm-free` = within what
+  the market can fill; `#pm-limited` what stops the lots) → headline tiles (`#pm-head`: profit, max drawdown vs the limit, in trades / kept
+  aside / free, losing months + worst month, Kelly + Sharpe, steadiness, diversification + largest share, lots) → profit + drawdown charts
+  (`#pm-pnl`) → months (`#pm-month-card`) → the quant page's statistics (`#pm-stats`) → lots by quant (`#pm-lots`: editable, market
+  fill, share of risk, kept in n of 24 histories, profit at these lots, luck check, fading, earns most · loses most; "Make these my lots"
+  saves the sizes + the goal) → tested on unseen days (`#pm-unseen`) → how the quants move together (`#pm-corr`, folded) → transactions
+  (`results.Trades`). The headline is worked out in the browser for any lots (`numbersOf`, the engine's rules; = the engine's numbers for
+  its lots). Removed: verdict / checklist, Try sizes, "Portfolio optimizer — less money for more profit", stress, rules, the ladder, quants
+  worth adding, the long / short shared-capital switch; 84 unused `.pm-*` styles. Older analyses say "press Analyse again".
+- **Measured** (laptop): the owner's portfolio 9 (8 quants, 989 days, ₹1 Cr / ₹20 L): 2 crore lot sets (both modes) in 14 – 18 s on 12
+  threads (~2 million a second; one thread ~0.3 million). Within the market's fill Balanced ₹58.6 L, drawdown ₹0.3 L (the owner's lots ₹18.3 L);
+  without it the capital binds (Balanced ₹15.8 Cr, drawdown ₹6.8 L). Every quant there is limited by the market at BANKNIFTY monthly options.
+- **Tests** (scratchpad): `pf_unit.py` 32 (Rust = Python on 1,000 lot sets, every goal keeps the rules, 1 thread = 8 threads, a perfect
+  hedge → 0 losing months, a losing quant gets 0, the limit holds, least drawdown falls less with ≥ 60 % of the profit, the recommended lots
+  use the room); `pf_real.py` (the owner's portfolio, read-only); `pf_ui.py` 30 (the test account's 6 quants: buttons, lots = the engine's,
+  headline = the engine's profit, every goal within the limit and the capital, edit → follows / back, market switch, unseen, correlation,
+  transactions, Make these my lots + reload, the list, phone 400 px, console).

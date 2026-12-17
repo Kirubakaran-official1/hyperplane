@@ -1,0 +1,618 @@
+"""Portfolio intelligence (owner 2026-12-17: "the current portfolio manager is completely the worst … I need the smart portfolio manager …
+the best suggestion by the filter first … the lots that bring the best Kelly, the steadiest, the best standard deviation, less drawdown along
+with the proper diversification ratio … the 1 crore permutation and combination engine … the engine in Rust … even for ₹100 Cr …
+research how the best quant firms manage a portfolio").
+
+What it does, the way a multi-strategy desk does it:
+  1. know each quant — its edge after luck (the deflated Sharpe ratio over every quant tried: with 200 quants some look great by chance),
+     whether it is fading (its last 20 / 100 trades against its own history, the alarm level taken from resampling its own trades —
+     both windows low = decay, only the short one = a bad patch), the market it earns in (trend / range × calm / wild days);
+  2. know the quants together — the correlation shrunk towards none (Ledoit-Wolf: fewer days than pairs make raw correlations noisy),
+     the look-alike groups (one budget each);
+  3. build — integer units per quant (0 = left out) found by the Rust search (core/src/pf.rs: simulated annealing, every move worked out
+     incrementally) for each goal, on the real history AND on R made-up histories (blocks of 10 real days): the recommended lots are the
+     blend of the made-up histories' best lots (each brought to the same risk, a 20 % trimmed average — `blend`) (resampled efficiency — the lots that win in most histories, not in the one history), then
+     fitted to the real history's rules; the same done on the first 70 % only and tested on the last 30 % (days it never saw).
+Rules every portfolio keeps: the worst fall inside a day ≤ your drawdown limit · the busiest day's money + that limit ≤ your capital · units ≤
+what the market fills on a typical trade; and, as a strong penalty (whole lots can't always meet it exactly), one quant ≤ 25 % of the risk ·
+one look-alike group ≤ 40 %.
+Every number in the report comes from `evaluate` here (the Rust search follows it term for term — the tests compare the two)."""
+import math
+import time
+from collections import defaultdict
+from datetime import date, timedelta
+from statistics import NormalDist
+
+import numpy as np
+
+from . import core as K
+from .pm import _rk, capacity, groups, quant_days, read_volumes, traits
+
+GOALS = [
+    ("balanced", "Balanced", "The best mix of everything: profit for each rupee of drawdown, a steady curve, few losing months and the risk spread "
+                             "over many quants. The lots grow until your drawdown or capital stops them."),
+    ("kelly", "Best Kelly", "The lots whose trades together have the best Kelly number — the most edge for each rupee risked on a trade — while "
+                            "the risk stays spread (no quant above a quarter of it). The lots grow until your drawdown or capital stops them."),
+    ("steady", "Steadiest", "The lots whose profit curve is closest to a straight line going up (R² of the curve). The lots grow until your "
+                            "drawdown or capital stops them."),
+    ("lowvol", "Lowest volatility", "The smallest day-to-day swing (standard deviation of the daily profit) that still earns at least 60 % of "
+                                    "the Balanced portfolio's profit."),
+    ("leastdd", "Least drawdown", "The smallest drawdown that still earns at least 60 % of the Balanced portfolio's profit."),
+    ("diverse", "Most diversified", "The risk spread the widest: the highest diversification ratio (each quant's own swing added up ÷ the "
+                                    "portfolio's swing — 1 = no spreading, higher = the quants cancel each other's bad days)."),
+    ("months", "Fewest losing months", "The fewest months that end in a loss, then the smallest such losses. The lots grow until your drawdown or "
+                                       "capital stops them."),
+]
+CODE = {k: i for i, (k, _, _) in enumerate(GOALS)}
+FLOOR_GOALS = {"lowvol", "leastdd"}
+FLOOR = 0.6                    # the profit floor of those goals: a share of the balanced portfolio's profit
+QCAP, GCAP, DRF, EPS = 0.25, 0.40, 1.5, 0.05
+R = 24                         # made-up histories of the whole and of the first part (each)
+R_PY = 4                       # … when the Python search stands in for the Rust one
+FIRST = 0.7                    # the lots chosen on the first 70 % of the days are tested on the rest
+BUDGET = 10_000_000            # evaluations for the whole analysis (the owner: "1 crore")
+NMET = 18
+NAMES = ["profit", "dd", "dd_intraday", "money", "losing_months", "months", "worst_month", "loss_depth", "sharpe", "sd", "steady", "kelly",
+         "div_ratio", "max_share", "max_group", "score", "feasible", "days"]
+INF = 1e15
+ND = NormalDist()
+
+
+# ── the matrices ──
+def build(quants, days):
+    """per day × quant at 1 unit: P profit, LO the day's worst point, KM money tied up, KW (wins, win sum, losses, loss sum) of the trades
+    closed that day; mon = each day's calendar month (0 …)"""
+    D, Q = len(days), len(quants)
+    pos = {d: i for i, d in enumerate(days)}
+    P, LO, KM = (np.zeros((D, Q)) for _ in range(3))
+    KW = np.zeros((D, Q, 4))
+    for j, q in enumerate(quants):
+        for d, (p, lo, k, _t) in quant_days(q["trades"]).items():
+            i = pos.get(d)
+            if i is not None:
+                P[i, j], LO[i, j], KM[i, j] = p, lo, k
+        for t in q["trades"]:
+            if t.get("illiquid"):
+                continue
+            i = pos.get(t.get("exit_day") or t["day"])
+            if i is None:
+                continue
+            v = float(t["pnl"])
+            if v > 0:
+                KW[i, j, 0] += 1
+                KW[i, j, 1] += v
+            else:
+                KW[i, j, 2] += 1
+                KW[i, j, 3] += v
+    ym = [int(d[:4]) * 12 + int(d[5:7]) for d in days]
+    mon = np.array([m - ym[0] for m in ym], np.int32) if days else np.zeros(0, np.int32)
+    return P, LO, KM, KW, mon
+
+
+def shrunk(P):
+    """(covariance, correlation) of the daily profits, the correlation shrunk towards none by Ledoit-Wolf (on the standardised columns; each
+    quant keeps its own variance)"""
+    D, Q = P.shape
+    sd = P.std(axis=0)
+    ok = sd > 0
+    X = np.zeros_like(P)
+    X[:, ok] = (P[:, ok] - P[:, ok].mean(axis=0)) / sd[ok]
+    if D < 2 or Q < 2:
+        Rm = np.eye(Q)
+    else:
+        S = X.T @ X / D
+        X2 = X ** 2
+        mu = np.trace(S) / Q
+        delta_ = float(((X.T @ X) ** 2).sum()) / D ** 2
+        beta_ = float((X2.T @ X2).sum())
+        beta = (beta_ / D - delta_) / (Q * D)
+        delta = (delta_ - 2 * mu * np.trace(S) + Q * mu ** 2) / Q
+        beta = min(beta, delta)
+        a = 0.0 if delta <= 0 else beta / delta
+        Rm = (1 - a) * S + a * mu * np.eye(Q)
+        dg = np.sqrt(np.clip(np.diag(Rm), 1e-300, None))
+        Rm = Rm / dg[:, None] / dg[None, :]
+        Rm[~ok, :] = 0
+        Rm[:, ~ok] = 0
+        np.fill_diagonal(Rm, 1.0)
+    return Rm * sd[:, None] * sd[None, :], Rm
+
+
+# ── the reference evaluation (pf.rs `metrics` / `objective`, term for term) ──
+class Ctx:
+    def __init__(self, P, LO, KM, KW, mon, cov, grp, cap, par):
+        self.P, self.LO, self.KM, self.KW, self.mon = P, LO, KM, KW, mon
+        self.cov, self.grp, self.cap, self.par = cov, np.asarray(grp, np.int32), np.asarray(cap, float), par
+        self.sig = np.sqrt(np.clip(np.diag(cov), 0, None))
+        self.ng = int(self.grp.max()) + 1 if len(self.grp) else 0
+        self.D, self.Q = P.shape
+
+
+def evaluate(cx, n, goal, a=0, b=None, floor_rate=None):
+    """every number of units n on days a … b of the real history — NAMES order (as pf.rs)"""
+    b = cx.D if b is None else b
+    n = np.asarray(n, float)
+    par = cx.par
+    fr = par["floor_rate"] if floor_rate is None else floor_rate
+    s = cx.P[a:b] @ n
+    lo = cx.LO[a:b] @ n
+    k = cx.KM[a:b] @ n
+    mon = cx.mon[a:b] - (cx.mon[a] if b > a else 0)
+    dd = len(s)
+    cum = np.cumsum(s)
+    prev = cum - s
+    peakp = np.maximum.accumulate(np.maximum(prev, 0.0)) if dd else prev
+    ddi = float(max(0.0, (peakp - (prev + lo)).max())) if dd else 0.0
+    peak = np.maximum.accumulate(np.maximum(cum, 0.0)) if dd else cum
+    ddc = float(max(0.0, (peak - cum).max())) if dd else 0.0
+    money = float(max(0.0, k.max())) if dd else 0.0
+    nm = int(mon.max()) + 1 if dd else 0
+    ms = np.bincount(mon, weights=s, minlength=nm) if dd else np.zeros(0)
+    profit = float(cum[-1]) if dd else 0.0
+    nf = max(dd, 1)
+    mean = s.sum() / nf
+    sd = math.sqrt(float(((s - mean) ** 2).sum()) / (nf - 1)) if dd > 1 else 0.0
+    sharpe = mean / sd * math.sqrt(252) if sd > 0 else 0.0
+    t = np.arange(1, dd + 1) - (nf + 1) / 2
+    c = cum - cum.sum() / nf
+    tc, tt, cc = float((t * c).sum()), float((t * t).sum()), float((c * c).sum())
+    steady = tc * tc / (tt * cc) if profit > 0 and tt > 0 and cc > 0 and tc > 0 else 0.0
+    lm = float((ms < 0).sum())
+    worst = float(min(0.0, ms.min())) if nm else 0.0
+    pos, neg = float(ms[ms >= 0].sum()), float(-ms[ms < 0].sum())
+    depth = min(1.0, neg / pos) if pos > 0 else (1.0 if neg > 0 else 0.0)
+    on = n > 0
+    kw = cx.KW[a:b].sum(axis=0)
+    w, l = float(kw[on, 0].sum()), float(kw[on, 2].sum())
+    ws, ls = float((n[on] * kw[on, 1]).sum()), float((n[on] * kw[on, 3]).sum())
+    if w + l > 0:
+        wr = w / (w + l)
+        aw = ws / w if w > 0 else 0.0
+        al = -ls / l if l > 0 else 0.0
+        kelly = wr if al <= 0 else 0.0 if aw <= 0 else wr - (1 - wr) / (aw / al)
+    else:
+        kelly = 0.0
+    cn = cx.cov @ n
+    v = float(n @ cn)
+    mx = mg = dr = 0.0
+    if v > 0:
+        dr = float(n @ cx.sig) / math.sqrt(v)
+        sh = n * cn / v
+        mx = float(sh.max())
+        mg = float(np.bincount(np.maximum(cx.grp, 0), weights=sh, minlength=max(cx.ng, 1)).max())
+    feas = ddi <= par["limit"] + 1e-9 and money + par["limit"] <= par["capital"] + 1e-9
+    m = [profit, ddc, ddi, money, lm, float(nm), worst, depth, sharpe, sd, steady, kelly, dr, mx, mg, 0.0, 1.0 if feas else 0.0, float(dd)]
+    m[15] = objective(m, par, CODE[goal], fr)
+    return m
+
+
+def objective(m, par, goal, floor_rate):
+    profit, ddc, lm, nm, depth, sd, steady, kelly, dr = m[0], m[1], m[4], max(m[5], 1.0), m[7], m[9], m[10], m[11], m[12]
+    lim = max(par["limit"], 1e-9)
+    years = max(m[17] / 252.0, 1e-9)
+    py = profit / years
+    drf = min(dr / par["drf"], 1.0) if par["drf"] > 0 else 1.0
+    if goal == 0:
+        prim = py / max(ddc, 0.01 * lim) * steady * (1.0 - lm / nm) * drf if profit > 0 else profit / lim
+    elif goal == 1:
+        prim = kelly * drf
+    elif goal == 2:
+        prim = steady * drf
+    elif goal == 3:
+        prim = -sd / lim
+    elif goal == 4:
+        prim = -ddc / lim
+    elif goal == 5:
+        prim = dr if profit > 0 else profit / lim
+    else:
+        prim = (1.0 - lm / nm - 0.25 * depth) * drf
+    over = max(m[13] - par["qcap"], 0.0) + max(m[14] - par["gcap"], 0.0)       # the risk spread: a penalty in proportion to the goal's size
+    j = prim + max(abs(prim), 1e-3) * par["eps"] * math.tanh(py / lim) - max(abs(prim), 1e-3) * 4.0 * over
+    if floor_rate > 0:
+        floor = floor_rate * m[17]
+        if profit < floor:
+            j -= 10.0 * (floor - profit) / lim
+    return j
+
+
+def named(m):
+    return {k: (round(v, 6) if isinstance(v, float) else v) for k, v in zip(NAMES, m)}
+
+
+# ── the search ──
+def _f(a):
+    return np.ascontiguousarray(a, np.float64)
+
+
+def _args(cx):
+    """the base matrices for pf.rs: column by column (Q × D) so one quant's days are together"""
+    keep = [_f(cx.P.T), _f(cx.LO.T), _f(cx.KM.T), _f(np.transpose(cx.KW, (1, 0, 2))), np.ascontiguousarray(cx.mon, np.int32), _f(cx.cov),
+            np.ascontiguousarray(cx.grp, np.int32), _f(np.where(np.isfinite(cx.cap), cx.cap, INF))]
+    a = K._addr
+    return keep, [cx.D, cx.Q, a(keep[0]), a(keep[1]), a(keep[2]), a(keep[3]), a(keep[4]), a(keep[5]), a(keep[6]), max(cx.ng, 1), a(keep[7])]
+
+
+def _pp(cx, floor_rate):
+    p = cx.par
+    return _f([p["capital"], p["limit"], p["qcap"], p["gcap"], p["drf"], p["eps"], floor_rate, 0.0])
+
+
+def rust_eval(cx, n, goal, length=None, floor_rate=None):
+    keep, base = _args(cx)
+    pp = _pp(cx, cx.par["floor_rate"] if floor_rate is None else floor_rate)
+    nn, out = _f(n), np.zeros(NMET)
+    st = K.LIB.lc_pf_eval(*base, K._addr(pp), CODE[goal], cx.D if length is None else length, K._addr(nn), K._addr(out))
+    K._ok(st, "pf eval")
+    return out.tolist()
+
+
+def search(cx, goal, first, r, budget, seed, threads, floor_rate):
+    """the best units on each history: 0 = real, 1 = the first part, 2 … r+1 made-up of the whole, r+2 … 2r+1 made-up of the first part"""
+    tasks = 2 + 2 * r
+    if K.LIB is not None:
+        keep, base = _args(cx)
+        pp = _pp(cx, floor_rate)
+        out, js = np.zeros(tasks * cx.Q), np.zeros(tasks)
+        st = K.LIB.lc_pf_search(*base, K._addr(pp), CODE[goal], first, r, budget, seed, threads, K._addr(out), K._addr(js))
+        K._ok(st, "pf search")
+        return out.reshape(tasks, cx.Q), js
+    return _py_search(cx, goal, first, r, budget, seed, floor_rate)
+
+
+def _py_search(cx, goal, first, r, budget, seed, floor_rate):
+    """the stand-in when the Rust core is missing: the same annealing on fewer evaluations (slow, exact by its own evaluation)"""
+    rng = np.random.default_rng(seed)
+    outs, js = [], []
+    for t in range(2 + 2 * r):
+        if t == 0:
+            ix = np.arange(cx.D)
+        elif t == 1:
+            ix = np.arange(first)
+        else:
+            ln = cx.D if t < 2 + r else first
+            st = rng.integers(0, max(1, ln - 10 + 1), -(-ln // 10))
+            ix = np.minimum((st[:, None] + np.arange(10)[None, :]).reshape(-1)[:ln], ln - 1)
+        sub = Ctx(cx.P[ix], cx.LO[ix], cx.KM[ix], cx.KW[ix], (cx.mon[ix] - cx.mon[ix][0]) if t < 2 else (np.arange(len(ix)) // 21).astype(np.int32),
+                  cx.cov, cx.grp, cx.cap, cx.par)
+        n, j = _anneal_py(sub, goal, budget, rng, floor_rate)
+        outs.append(n)
+        js.append(j)
+    return np.array(outs), np.array(js)
+
+
+def _anneal_py(cx, goal, budget, rng, fr):
+    mu = cx.P.mean(axis=0)
+    w = np.where((mu > 0) & (cx.sig > 0) & (cx.cap >= 1), 1.0 / np.where(cx.sig > 0, cx.sig, 1), 0.0)
+    n = np.zeros(cx.Q)
+    if w.max() > 0:
+        w = w / w.max()
+        lo_, hi = 0.0, 1.0
+        while hi < 1e7 and evaluate(cx, np.minimum(np.round(hi * w), cx.cap), goal, floor_rate=fr)[16] > 0.5:
+            lo_, hi = hi, hi * 2
+        for _ in range(25):
+            if hi - lo_ <= 0.5:
+                break
+            mid = (lo_ + hi) / 2
+            if evaluate(cx, np.minimum(np.round(mid * w), cx.cap), goal, floor_rate=fr)[16] > 0.5:
+                lo_ = mid
+            else:
+                hi = mid
+        n = np.minimum(np.round(lo_ * w), cx.cap)
+    m = evaluate(cx, n, goal, floor_rate=fr)
+    if m[16] < 0.5:
+        n = np.zeros(cx.Q)
+        m = evaluate(cx, n, goal, floor_rate=fr)
+    cur = best = m[15]
+    best_n = n.copy()
+    mov = np.flatnonzero(cx.cap >= 1)
+    if not len(mov):
+        return best_n, best
+    t0 = 0.05 * max(abs(cur), 1e-3)
+    for it in range(budget):
+        temp = t0 * math.exp(math.log(1e-4) * it / budget)
+        j = int(rng.choice(mov))
+        mag = 1.0 if n[j] < 1 or rng.random() < 0.5 else max(1.0, round(0.05 * n[j]))
+        d = mag if rng.random() < 0.5 else -mag
+        d = min(d, cx.cap[j] - n[j]) if d > 0 else -min(-d, n[j])
+        if d == 0:
+            continue
+        n2 = n.copy()
+        n2[j] += d
+        m = evaluate(cx, n2, goal, floor_rate=fr)
+        if m[16] > 0.5 and (m[15] >= cur or rng.random() < math.exp((m[15] - cur) / temp)):
+            n, cur = n2, m[15]
+            if cur > best:
+                best, best_n = cur, n.copy()
+    return best_n, best
+
+
+def fit(cx, n, goal, a, b, floor_rate):
+    """the averaged lots of the made-up histories are a mix; the real days a … b set its size: every size from tiny to huge (3 % apart) in
+    whole units. The goal judges the mix, so a growing goal takes the LARGEST size that keeps every rule (your drawdown and capital are
+    there to be used); a floor goal (least drawdown, lowest volatility) the size with its best number — just past its profit floor"""
+    grow = goal not in FLOOR_GOALS
+    w = np.asarray(n, float)
+    if not (w > 0).any():
+        return np.zeros(cx.Q)
+    if K.LIB is not None and a == 0:
+        ev = lambda x: rust_eval(cx, x, goal, b, floor_rate)            # noqa: E731
+    else:
+        ev = lambda x: evaluate(cx, x, goal, a, b, floor_rate)           # noqa: E731
+    f, last, miss, seen = 0.5 / w.max(), None, 0, []
+    while f * w.max() < 1e8 and miss < 40:
+        x = np.minimum(np.floor(w * f + 0.5), cx.cap)
+        if x.any() and (last is None or not np.array_equal(x, last)):
+            last = x
+            m = ev(x)
+            if m[16] > 0.5:
+                miss = 0
+                seen.append((m[15], x, (m[13], m[14])))
+            else:
+                miss += 1
+        f *= 1.03
+    if not seen:
+        return np.zeros(cx.Q)
+    if not grow:
+        top = max(j for j, _, _ in seen)
+        return next(x for j, x, _ in seen if j == top)
+    # growing: the largest size that keeps every rule while the risk stays as spread as the mix itself — once quants stop at what the
+    # market fills, the others growing on would pile the risk into a few (the mix bends); that is where it stops
+    cn = cx.cov @ w
+    v = float(w @ cn)
+    own = float((w * cn / v).max()) if v > 0 else 1.0
+    gown = float(np.bincount(np.maximum(cx.grp, 0), weights=w * cn / v, minlength=max(cx.ng, 1)).max()) if v > 0 else 1.0
+    qlim, glim = max(cx.par["qcap"], own) + 0.03, max(cx.par["gcap"], gown) + 0.03
+    ok = [x for _, x, sh in seen if sh[0] <= qlim and sh[1] <= glim]
+    return ok[-1] if ok else seen[-1][1]
+
+
+def blend(boots, cov, trim=0.2):
+    """the made-up histories' picks as one mix (resampled efficiency): each pick brought to the same total risk (n ÷ √(n·Σ·n)), then per quant
+    the average without the highest and lowest 20 % — a few odd histories can't drag the mix"""
+    V = [b / math.sqrt(v) for b in boots for v in [float(b @ cov @ b)] if v > 0]
+    if not V:
+        return np.zeros(cov.shape[0])
+    V = np.sort(np.array(V), axis=0)
+    k = int(len(V) * trim)
+    return V[k:len(V) - k].mean(axis=0) if len(V) - 2 * k > 0 else V.mean(axis=0)
+
+
+# ── each quant ──
+def dsr(x, n_trials, sr_var):
+    """the deflated Sharpe ratio (Bailey & López de Prado 2014) of a daily profit series: the chance its Sharpe is real after `n_trials`
+    quants were tried, whose Sharpe ratios vary by `sr_var`"""
+    x = np.asarray(x, float)
+    T = len(x)
+    sd = x.std(ddof=1) if T > 1 else 0.0
+    if T < 30 or sd <= 0:
+        return None
+    sr = x.mean() / sd
+    z = (x - x.mean()) / x.std()
+    g3, g4 = float((z ** 3).mean()), float((z ** 4).mean())
+    N = max(2, int(n_trials))
+    eg = 0.5772156649
+    sr0 = math.sqrt(max(sr_var, 0.0)) * ((1 - eg) * ND.inv_cdf(1 - 1 / N) + eg * ND.inv_cdf(1 - 1 / (N * math.e)))
+    den = 1 - g3 * sr + (g4 - 1) / 4 * sr ** 2
+    if den <= 0:
+        return None
+    return ND.cdf((sr - sr0) * math.sqrt(T - 1) / math.sqrt(den))
+
+
+def decay(trades, seed=7, n_boot=2000):
+    """is the quant fading? its last 20 and last 100 trades against the trades before them: the share of 2,000 same-sized draws from the
+    earlier trades whose average was this low or lower (p). Both low = fading (it changed); only the short one = a bad patch"""
+    pn = [float(t["pnl"]) for t in sorted((t for t in trades if not t.get("illiquid")),
+                                           key=lambda t: (t.get("exit_day") or t["day"], t.get("exit_time") or t.get("entry_time") or ""))]
+    out = {"trades": len(pn), "state": "short", "p20": None, "p100": None, "pace": None}
+    if len(pn) < 60:
+        return out
+    rng = np.random.default_rng(seed)
+    w_long = 100 if len(pn) >= 220 else None
+    base = np.array(pn[:-(w_long or 20)])
+    if base.mean() == 0:
+        return out
+
+    def p_of(w):
+        obs = float(np.mean(pn[-w:]))
+        draws = rng.choice(base, size=(n_boot, w), replace=True).mean(axis=1)
+        return float((draws <= obs).mean()), obs
+
+    p20, o20 = p_of(20)
+    out["p20"] = round(p20, 3)
+    if w_long:
+        p100, o100 = p_of(w_long)
+        out["p100"] = round(p100, 3)
+        out["pace"] = round(o100 / base.mean(), 2) if base.mean() > 0 else None
+    else:
+        p100 = None
+        out["pace"] = round(o20 / base.mean(), 2) if base.mean() > 0 else None
+    out["state"] = "fading" if p100 is not None and p100 < 0.05 and p20 < 0.10 else "patch" if p20 < 0.05 else "ok"
+    return out
+
+
+def regimes(c, index, days):
+    """each common day's market: trend up / down / sideways (the close against its 20-day average and that average's slope over 5 days)
+    × calm / wild (the day's range against the 60 days before it) — from the index's daily candles"""
+    if not days:
+        return {}
+    d0 = date.fromisoformat(days[0]) - timedelta(days=130)
+    rows = c.execute("SELECT d, high, low, close FROM fyers_spot_daily WHERE idx = %s AND d BETWEEN %s AND %s ORDER BY d",
+                     (index, d0, date.fromisoformat(days[-1]))).fetchall()
+    if len(rows) < 80:
+        return {}
+    cl = np.array([float(r["close"]) for r in rows])
+    rg = np.array([(float(r["high"]) - float(r["low"])) / float(r["close"]) if float(r["close"]) else 0.0 for r in rows])
+    out = {}
+    for i in range(65, len(rows)):
+        sma = cl[i - 19:i + 1].mean()
+        sma5 = cl[i - 24:i - 4].mean()
+        tr = "up" if cl[i] > sma and sma > sma5 else "down" if cl[i] < sma and sma < sma5 else "side"
+        vol = "wild" if rg[i] > 1.25 * float(np.median(rg[i - 60:i])) else "calm"
+        out[rows[i]["d"].isoformat()] = f"{tr}-{vol}"
+    return out
+
+
+CELL_TXT = {"up": "rising", "down": "falling", "side": "sideways", "calm": "calm", "wild": "wild"}
+
+
+def cell_words(k):
+    a, b = k.split("-")
+    return f"{CELL_TXT[a]}, {CELL_TXT[b]} days"
+
+
+# ── the analysis ──
+def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None):
+    t0 = t0 or time.monotonic()
+    tick = (lambda f, msg: progress(f, msg)) if progress else (lambda f, msg: True)
+    capital, limit = float(settings["capital"]), float(settings["limit"])
+    budget = int(settings.get("budget") or BUDGET)
+    Q = len(quants)
+    first_d = max(q["run_days"][0] for q in quants)
+    last_d = min(q["run_days"][-1] for q in quants)
+    days = sorted({d for q in quants for d in q["run_days"] if first_d <= d <= last_d})
+    D = len(days)
+    if D < 60:
+        raise ValueError(f"These quants share only {D} trading days — a portfolio needs at least 60 in common")
+    P, LO, KM, KW, mon = build(quants, days)
+    cov, corr = shrunk(P)
+    raw = np.corrcoef(P.T) if D > 1 else np.eye(Q)
+    raw = np.nan_to_num(raw)
+    G = groups(raw)
+    grp = np.zeros(Q, np.int32)
+    for gi, g in enumerate(G):
+        for j in g:
+            grp[j] = gi
+    cap = np.array([math.floor(q["capacity_med"]) if q.get("capacity_med") is not None else math.inf for q in quants], float)
+    cap = np.where(np.isfinite(cap), np.maximum(cap, 1.0), INF)
+    mu = P.mean(axis=0)
+    good = mu > 0
+    n_pos = int(good.sum())
+    g_pos = len({int(grp[j]) for j in range(Q) if good[j]})
+    sig = np.sqrt(np.clip(np.diag(cov), 0, None))
+    w_iv = np.where(good & (sig > 0), 1 / np.where(sig > 0, sig, 1), 0.0)
+    v_iv = float(w_iv @ cov @ w_iv)
+    dr_iv = float(w_iv @ sig) / math.sqrt(v_iv) if v_iv > 0 else 1.0
+    par = {"capital": capital, "limit": limit, "qcap": max(QCAP, 1.2 / max(n_pos, 1)), "gcap": max(GCAP, 1.2 / max(g_pos, 1)),
+           "drf": min(DRF, 0.8 * dr_iv) if n_pos > 1 else 0.0, "eps": EPS, "floor_rate": 0.0}
+    cx = Ctx(P, LO, KM, KW, mon, cov, grp, cap, par)
+    first = max(40, int(D * FIRST))
+    r = R if K.LIB is not None else R_PY
+    per = max(2000, budget // (len(GOALS) * (2 + 2 * r))) if K.LIB is not None else 600
+    engine = "rust" if K.LIB is not None else "python"
+    tick(0.35, "Each quant: luck, fading, the market it earns in")
+    # 1 · each quant
+    srs = [P[:, j].mean() / P[:, j].std(ddof=1) for j in range(Q) if P[:, j].std(ddof=1) > 0]
+    sr_var = float(np.var(srs, ddof=1)) if len(srs) > 2 else (float(np.mean(srs)) ** 2 if srs else 0.0)
+    reg_by_index = {}
+    prof = []
+    for j, q in enumerate(quants):
+        idx = q["strategy"].get("index")
+        if idx not in reg_by_index:
+            try:
+                reg_by_index[idx] = regimes(c, idx, days) if c is not None else {}
+            except Exception:                                    # noqa: BLE001 — no daily candles: no market split
+                reg_by_index[idx] = {}
+        rg = reg_by_index[idx]
+        cells = defaultdict(lambda: [0.0, 0])
+        for i, d in enumerate(days):
+            k = rg.get(d)
+            if k:
+                cells[k][0] += float(P[i, j])
+                cells[k][1] += 1
+        cl = {k: [round(v[0], 0), v[1]] for k, v in cells.items()}
+        ranked = sorted(((v[0] / max(v[1], 1), k) for k, v in cells.items() if v[1] >= 20), reverse=True)
+        p_dsr = dsr(P[:, j], n_trials, sr_var)
+        prof.append({"dsr": None if p_dsr is None else round(p_dsr, 3), "decay": decay(q["trades"]), "cells": cl,
+                     "best_cell": ranked[0][1] if ranked else None, "worst_cell": ranked[-1][1] if ranked and ranked[-1][0] < 0 else None})
+    # 2 · the goals — within what the market fills on a typical trade, and (when that limits any quant) without that limit
+    names = {k: (nm, info) for k, nm, info in GOALS}
+    order = ["balanced"] + [k for k, _, _ in GOALS if k != "balanced"]
+    modes = [("fill", cap)] + ([("free", np.full(Q, INF))] if (cap < INF).any() else [])
+    goal_sets, total_evals = {}, 0
+    for mi, (mode, cap_m) in enumerate(modes):
+        cxm = Ctx(P, LO, KM, KW, mon, cov, grp, cap_m, par)
+        out, bal_profit = [], None
+        for gi, key in enumerate(order):
+            step = mi * len(order) + gi
+            tick(0.4 + 0.55 * step / (len(order) * len(modes)), f"Searching the best lots — {names[key][0]}"
+                 + (" (no market limit)" if mode == "free" else "") + f" ({step + 1} of {len(order) * len(modes)})")
+            fr = FLOOR * bal_profit / D if key in FLOOR_GOALS and bal_profit and bal_profit > 0 else 0.0
+            lots, _js = search(cxm, key, first, r, per, 20261217 + 7919 * CODE[key] + 104729 * mi, threads, fr)
+            total_evals += per * (2 + 2 * r)
+            full_boot, first_boot = lots[2:2 + r], lots[2 + r:]
+            rec = fit(cxm, blend(full_boot, cov), key, 0, D, fr)
+            m = evaluate(cxm, rec, key, floor_rate=fr)
+            if key == "balanced":
+                bal_profit = m[0]
+            rec1 = fit(cxm, blend(first_boot, cov), key, 0, first, fr)                  # (the floor is a profit a day)
+            unseen = evaluate(cxm, rec1, key, first, D, fr)
+            kept = (full_boot > 0).mean(axis=0)
+            mean_b = full_boot.mean(axis=0)
+            spread = np.where(mean_b > 0, full_boot.std(axis=0) / np.maximum(mean_b, 1e-9), 0.0)
+            at_cap = [bool(cap_m[j] < INF and rec[j] >= cap_m[j]) for j in range(Q)]
+            limited = ("floor" if key in FLOOR_GOALS else "drawdown" if m[2] >= 0.97 * limit else
+                       "capital" if m[3] + limit >= 0.97 * capital else "market" if any(at_cap) else "spread")
+            out.append({"key": key, "name": names[key][0], "info": names[key][1], "lots": [int(x) for x in rec], "m": named(m),
+                        "unseen": {"lots": [int(x) for x in rec1], "m": named(unseen)}, "at_cap": at_cap, "limited_by": limited,
+                        "kept": [round(float(x), 2) for x in kept], "spread": [round(float(x), 2) for x in spread]})
+        out.sort(key=lambda g: CODE[g["key"]])
+        goal_sets[mode] = out
+    now = np.array([max(0, int(q.get("size_now", 1))) for q in quants], float)
+    m_now = evaluate(cx, now, "balanced")
+    m_now_unseen = evaluate(cx, now, "balanced", first, D)
+    tick(0.95, "The report")
+    tr = [traits(q["strategy"], q["trades"]) for q in quants]
+    qrows = []
+    for j, q in enumerate(quants):
+        legs = [L for cc in q["strategy"].get("cases") or [] for L in cc.get("legs") or []]
+        qrows.append({"id": q["id"], "name": q["name"], "what": tr[j]["text"], "index": tr[j]["index"], "lots": [int(L.get("lots", 1)) for L in legs],
+                      "size_now": int(now[j]), "capacity": q.get("capacity"), "capacity_med": q.get("capacity_med"),
+                      "group": int(grp[j]), "profit_unit": round(float(P[:, j].sum()), 0), "money_unit": round(float(KM[:, j].max()), 0),
+                      **prof[j]})
+    gcards = []
+    for gi, g in enumerate(G):
+        gcards.append({"members": [quants[j]["id"] for j in g], "avg_corr": round(float(np.mean([raw[a, b] for a in g for b in g if a < b])) if len(g) > 1 else 1.0, 2)})
+    order = [j for g in G for j in g]                                       # the quants by look-alike group (the correlation table)
+    lam = np.clip(np.linalg.eigvalsh(corr), 0, None)
+    neff = float(lam.sum() ** 2 / (lam ** 2).sum()) if (lam ** 2).sum() > 0 else 1.0
+    return {
+        "version": 2, "engine": {"name": engine, "evaluations": total_evals, "histories": 2 + 2 * r, "per_history": per, "threads": threads,
+                                 "seconds": round(time.monotonic() - t0, 1)},
+        "settings": {**settings, "capital": capital, "limit": limit},
+        "rules": {k: round(v, 4) for k, v in par.items() if k != "floor_rate"} | {"floor": FLOOR},
+        "period": {"from": days[0], "to": days[-1], "days": D, "first_to": days[first - 1], "unseen_from": days[first] if first < D else None},
+        "quants": qrows, "goals": goal_sets["fill"], "goals_free": goal_sets.get("free"),
+        "now": {"lots": [int(x) for x in now], "m": named(m_now), "unseen": named(m_now_unseen)},
+        "order": order, "corr": [[round(float(corr[a, b]), 3) for b in order] for a in order], "groups": gcards, "eff_bets": round(neff, 2),
+        "matrix": {"days": days, "pnl": np.round(P, 2).tolist(), "money": np.round(KM, 0).tolist()},
+        "n_trials": int(n_trials),
+    }
+
+
+def run(c, job, progress=None, user_id=None, threads=1):
+    """the engine job: the quants' finished backtests (the job owner's own only) and the market's volumes, then the analysis"""
+    own = " AND user_id = %s" if user_id is not None else ""
+    t0 = time.monotonic()
+    tick = (lambda f, msg: progress(f, msg)) if progress else (lambda f, msg: True)
+    ids = [q["run_id"] for q in job["quants"]]
+    rows = {r["id"]: r for r in c.execute("SELECT id, strategy, result, trades FROM bt_runs WHERE id = ANY(%s) AND status = 'done'" + own,
+                                          (ids,) + ((user_id,) if own else ())).fetchall()}
+    quants = []
+    for q in job["quants"]:
+        r = rows.get(q["run_id"])
+        if not r or not r["trades"] or not (r["result"] or {}).get("run_days"):
+            raise ValueError(f"{q['name']}: its backtest has no finished result — run it first")
+        quants.append({"id": q["id"], "name": q["name"], "strategy": r["strategy"], "trades": r["trades"], "run_days": r["result"]["run_days"],
+                       "size_now": q.get("size", 1)})
+    if len(quants) < 2:
+        raise ValueError("A portfolio needs at least two quants with a finished backtest")
+    if max(q["run_days"][0] for q in quants) > min(q["run_days"][-1] for q in quants):
+        raise ValueError("These quants' backtests share no common days — run them over overlapping dates")
+    tick(0.05, "Reading each trade's market volume")
+    fill = float(job.get("fill_pct", 10)) / 100
+    vols = read_volumes(quants, tick, int(job.get("window", 3)))
+    for q in quants:
+        q["capacity"], q["capacity_med"], _ = capacity(q["trades"], q["strategy"].get("index"),
+                                                       lambda s_, d_, ref, mi: vols.get((s_, d_, _rk(ref), int(mi))), fill)
+    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget") if k in job}
+    return analyse(c, quants, settings, int(job.get("n_trials") or len(quants)), threads, progress, t0)

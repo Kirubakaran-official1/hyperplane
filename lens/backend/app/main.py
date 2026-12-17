@@ -3318,9 +3318,10 @@ class PmQuant(Model):
 
 class PmSettings(Model):
     capital: float = Field(gt=0, le=1e13)
-    limit: float = Field(gt=0, le=1e13)                          # the loss the owner can live with (₹)
-    months: int = Field(2, ge=1, le=3)
-    sure: int = 100                                              # 1-in-20 / 100 / 1000
+    limit: float = Field(gt=0, le=1e13)                          # the drawdown the owner can live with (₹)
+    months: int = Field(2, ge=1, le=3)                           # (older analyses; the 2026-12-17 engine does not use them)
+    sure: int = 100
+    goal: str = "balanced"                                       # the goal shown first (engine/pf.py GOALS)
     fill_pct: float = Field(10, ge=1, le=50)                     # the most of a minute's traded quantity we may take
     window: int = Field(3, ge=1, le=10)                          # an order spread over this many minutes
 
@@ -3332,12 +3333,15 @@ class PmIn(Model):
 
 
 PM_COLS = ("p.id, p.name, p.quants, p.settings, p.last_run_id, p.created_at, p.updated_at, r.status AS run_status, r.message AS run_message, "
-           "r.progress AS run_progress, r.ended_at AS run_ended, r.result ->> 'verdict' AS verdict, (r.result ->> 'budget_used_pct')::float AS budget_used")
+           "r.progress AS run_progress, r.ended_at AS run_ended, r.result ->> 'verdict' AS verdict, (r.result ->> 'budget_used_pct')::float AS budget_used, "
+           "(SELECT g -> 'm' FROM jsonb_array_elements(r.result -> 'goals') g WHERE g ->> 'key' = coalesce(p.settings ->> 'goal', 'balanced') LIMIT 1) AS goal_m")
 
 
 def _pm_check(c, body, uid):
     if body.settings.sure not in (20, 100, 1000):
         raise HTTPException(422, "How sure: 1-in-20, 1-in-100 or 1-in-1000")
+    if body.settings.goal not in ("balanced", "kelly", "steady", "lowvol", "leastdd", "diverse", "months"):
+        raise HTTPException(422, "Unknown goal")
     if body.settings.limit > body.settings.capital:
         raise HTTPException(422, "The loss you can live with can't be more than the capital")
     ids = [q.id for q in body.quants]
@@ -3429,7 +3433,10 @@ def pm_analyse(pid: int, u=Depends(current)):
                            (u["id"], ids)).fetchall()
         job = {"portfolio_id": pid, **p["settings"],
                "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": size[i]} for i in ids],
-               "others": [dict(o) for o in others]}
+               "others": [dict(o) for o in others],
+               # the luck check counts every finished quant of the person (engine/pf.py dsr); the search's evaluations (1 crore; pf.BUDGET)
+               "n_trials": c.execute("SELECT count(*) AS n FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id WHERE q.user_id = %s "
+                                     "AND r.status = 'done'", (u["id"],)).fetchone()["n"]}
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
             raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:

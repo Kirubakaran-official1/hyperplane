@@ -251,14 +251,14 @@ def _execute(run_id):
             if r["kind"] == "optimise":
                 optimise_job(c, r, t0)
                 return
-            if r["kind"] == "portfolio":                           # the portfolio manager (engine/pm.py, owner 2026-12-02)
-                from . import pm
+            if r["kind"] == "portfolio":                           # the portfolio manager (engine/pf.py — round 2026-12-17; pm.py's helpers)
+                from . import pf
 
                 def pm_progress(f, msg):
                     st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
                     return st["status"] != "cancelled"
                 try:
-                    res = pm.run(c, r["strategy"], pm_progress, user_id=r["user_id"])
+                    res = pf.run(c, r["strategy"], pm_progress, user_id=r["user_id"], threads=speed(c)[1])
                 except ValueError as e:
                     c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
                     return

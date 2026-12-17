@@ -18,6 +18,7 @@ mod kern;
 mod live;
 mod nat;
 mod npx;
+mod pf;
 mod pick;
 mod pyf;
 mod rep;
@@ -34,6 +35,7 @@ pub use kern::*;
 pub use live::*;
 pub use nat::*;
 pub use npx::*;
+pub use pf::*;
 pub use rep::*;
 pub use stats::{lc_fsum, lc_np_sum, lc_row};
 pub use sweep::*;
@@ -42,7 +44,7 @@ pub use tpl::*;
 /// the version core.py expects (it refuses another one and keeps the Python engine)
 #[no_mangle]
 pub extern "C" fn lc_version() -> i32 {
-    24
+    25
 }
 
 /// Python's round(x, n) — exposed for the tests
