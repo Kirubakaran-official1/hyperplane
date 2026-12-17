@@ -4263,3 +4263,46 @@ Owner: "continue with the other steps" (plan `~/.claude/plans/jazzy-chasing-wave
   high, the control-centre switch, MCX close leaves NSE alone, row policy); `pf_ui.py` 42 (+ the losing map, the auto search on the account's
   other quants, Add → joined + re-analysed, the finder started and cancelled, Move to live Paper → 4 deployments at their lots, a second one
   refused, removed); `inbox_unit`, `ring_unit` unchanged.
+
+## 2026-12-17 (round 3): Lens recommends, the playbook, long + short on one capital, slippage, a quant built for the portfolio, live at the page's lots, faster
+Owner: "long and short can hold the same capital — give this button … the portfolio manager is good but not great … create a quant that
+brings more value to the portfolio … the slippage option … I still couldn't find any intelligence — in which way can it help me make more
+profit … the live button takes only 1 lot … use the Rust engine even for the small combinations … read how the funds manage ₹1,000 crore".
+Research read (round's sources): volatility-managed portfolios (Moreira & Muir 2017 and the replications that find it period-dependent),
+trading the equity curve (practitioners: mostly hurts unless losses cluster), drawdown control (Grossman & Zhou 1993, CPPI), regime-switching
+allocation (Shu, Yu & Mulvey 2024), pod-shop risk budgets, NSE SPAN netting. Conclusion used: none of these is right for every book, so each is
+TESTED on the person's quants (chosen on the first 70 %, judged on the last 30 %) and only what wins there is suggested.
+- **Playbook** (`engine/pfplay.py`, report `play` {base, levers}): vol (monthly ×target ÷ trailing swing, window 20/40/60, cap ×1/×1.5),
+  brake (half lots at 25 / 50 % of the limit until a new high), equity (a quant waits while its shadow curve is under its 20/40/80-day
+  average), regime (a quant sits out the day after a kind of day it lost on — first part only), budget (lots × √(profit share ÷ risk share)
+  at the same drawdown as now), compound (lots × (capital + profit) ÷ capital, monthly; verdict "info"). Whole lots, never above the market
+  limit (`CAP`). Verdict helps = on the unseen days profit ÷ drawdown ≥ 5 % better keeping ≥ 90 % of the profit, or ≥ 5 % more profit with
+  ≤ 5 % more drawdown. Each with a 300-point curve (as it is vs with it). Page `#pm-play` (a row opens its `VsChart`).
+- **Lens recommends** (`pf.advise`, report `advice`, page `#pm-advice` right under the goals): the saved goal's lots vs yours (only when they
+  also win on the unseen days) · the auto search's best quant (Add it) · the playbook ideas that help (vol: this month's factor; equity: the
+  quants waiting now) · quants to watch (fading, or a luck check under 80 %) · long + short on one capital when it frees ≥ 5 % of the capital ·
+  the market limit leaving capital free. Sorted by the money a year.
+- **Long and short share the capital** (settings `share`; `pf.share_capital` = pm.jsx buildBook's rule: one side at a time, first come first
+  served by minute; the trades it leaves out leave the profit; `side_of`): the day's money = the larger side + the both-ways quants — Rust
+  `St.k / ks / kb`, `Par.share` (pp[7]), Python `evaluate`; the page's headline (`numbersOf`) and the charts (`buildBook`) the same. Report
+  `share` {on, sides, left_out}. Switch on the result (`#pm-r-share`, analyses again) and in the setup (`#pm-share`).
+- **Slippage** (settings `slippage_pct`, None = each backtest's own; `pf.slip` = stats.js withSlippage): applied to the portfolio's and the
+  auto search's trades before anything; the page's trades the same (`withSlippage` with each run's own s0). Field on the result (`#pm-r-slip`,
+  "Apply and analyse again") and in the setup.
+- **A new quant for the portfolio** (`POST /api/portfolios/{id}/build` {quant_id, budget, lots, target 0.3}): the non-correlated finder
+  (`_smart_start(..., series=)`) from ANY of the person's quants, kept away from the whole portfolio — its daily profit at the page's lots,
+  every instrument (job `corr.series` {days, pnl}; `auto.Smart._refs` maps it by date; `corr_on` with refs or series; corrfind accepts it).
+  Page `#pm-research` "Build a new quant for this portfolio" (replaces the pair-by-pair start).
+- **Move these lots to live** (`#pm-golive` in the lots table): `PmLiveIn.lots` — the lots ON THE PAGE (goal / edited), not the saved sizes;
+  the dialog lists each quant's lots and its own lots × lots.
+- **Speed**: core VERSION 26 `lc_pf_batch` (many lot sets on all cores) — `fit` and `best_add` scan in one batch instead of Python one by
+  one; the search's evaluations a history = min(the budget's share, 3,500 × quants) (a 4-quant portfolio 9.8 M instead of 2 crore); the market
+  limits cached per backtest (`pf_caps`, CLOSED to the web role) — an analysis again skips the blocks' volumes. Laptop: the test account's 4
+  quants 12 s → 6 s; the owner's 8 quants 12.5 s.
+- **Measured** on the owner's portfolio 9 (₹1 Cr / ₹20 L): recommends the Balanced lots (₹16.2 L a year vs ₹4.7 L, still ₹12.8 L vs ₹3.7 L on
+  the unseen days), budgeting helps (₹15.5 L vs ₹14.3 L unseen at the same drawdown), Q432 fading, ₹76 L free (the market limits); vol targeting,
+  the brake, the equity switch and regime lots did NOT help these quants on the unseen days.
+- **Tests**: `pf_unit.py` 43 (+ shared capital Rust = Python 500 sets, the money smaller with it, batch = one by one on 8 threads, slippage
+  1 % = 79 and back, the long / short rule's known case); `pf_ui.py` 37 (+ recommends, the playbook rows + chart, build → the finder against the
+  whole portfolio's 580 days, live at the page's lots, slippage 1 % → analysed again + less profit, the shared-capital switch kept); unchanged:
+  `pfwatch_unit` 14.

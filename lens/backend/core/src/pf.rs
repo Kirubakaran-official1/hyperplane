@@ -34,6 +34,7 @@ struct Base<'a> {
     grp: &'a [i32],
     ng: usize,
     cap: &'a [f64],
+    side: &'a [i32], // +1 long (CE bought, PE sold, future bought), −1 short, 0 both ways — for the shared capital
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +46,7 @@ struct Par {
     drf: f64,
     eps: f64,
     floor_rate: f64, // profit a day the goal must keep (0 = none) — soft, heavily weighted
+    share: bool,     // long and short share the capital: the day's money = the larger side + the both-ways quants (owner 2026-12-17)
     goal: i32,
 }
 
@@ -118,7 +120,9 @@ struct St {
     n: Vec<f64>,
     s: Vec<f64>,
     lo: Vec<f64>,
-    k: Vec<f64>,
+    k: Vec<f64>,  // the long side's money (side +1)
+    ks: Vec<f64>, // the short side's (−1)
+    kb: Vec<f64>, // both ways (0)
     c: Vec<f64>,
     ms: Vec<f64>,
     cum: Vec<f64>,
@@ -127,7 +131,8 @@ struct St {
 impl St {
     fn new(b: &Base, h: &Hist) -> St {
         let dd = h.idx.len();
-        St { n: vec![0.0; b.q], s: vec![0.0; dd], lo: vec![0.0; dd], k: vec![0.0; dd], c: vec![0.0; b.q], ms: vec![0.0; h.nm], cum: vec![0.0; dd] }
+        St { n: vec![0.0; b.q], s: vec![0.0; dd], lo: vec![0.0; dd], k: vec![0.0; dd], ks: vec![0.0; dd], kb: vec![0.0; dd], c: vec![0.0; b.q],
+             ms: vec![0.0; h.nm], cum: vec![0.0; dd] }
     }
     fn add(&mut self, b: &Base, h: &Hist, j: usize, delta: f64) {
         if delta == 0.0 {
@@ -135,11 +140,12 @@ impl St {
         }
         self.n[j] += delta;
         let (cp, cl, ck) = (&b.p[j * b.d..(j + 1) * b.d], &b.lo[j * b.d..(j + 1) * b.d], &b.k[j * b.d..(j + 1) * b.d]);
+        let km = match b.side[j] { 1 => &mut self.k, -1 => &mut self.ks, _ => &mut self.kb };
         for (t, &ix) in h.idx.iter().enumerate() {
             let ix = ix as usize;
             self.s[t] += delta * cp[ix];
             self.lo[t] += delta * cl[ix];
-            self.k[t] += delta * ck[ix];
+            km[t] += delta * ck[ix];
         }
         for i in 0..b.q {
             self.c[i] += delta * b.cov[i * b.q + j];
@@ -147,7 +153,7 @@ impl St {
     }
     fn rebuild(&mut self, b: &Base, h: &Hist) {
         let n = self.n.clone();
-        for v in self.s.iter_mut().chain(self.lo.iter_mut()).chain(self.k.iter_mut()).chain(self.c.iter_mut()) {
+        for v in self.s.iter_mut().chain(self.lo.iter_mut()).chain(self.k.iter_mut()).chain(self.ks.iter_mut()).chain(self.kb.iter_mut()).chain(self.c.iter_mut()) {
             *v = 0.0;
         }
         for v in self.n.iter_mut() {
@@ -189,8 +195,9 @@ fn metrics(b: &Base, h: &Hist, st: &mut St, par: &Par, out: &mut [f64; NMET]) {
         if peak - cum > ddc {
             ddc = peak - cum;
         }
-        if st.k[t] > money {
-            money = st.k[t];
+        let mt = if par.share { st.k[t].max(st.ks[t]) + st.kb[t] } else { st.k[t] + st.ks[t] + st.kb[t] };
+        if mt > money {
+            money = mt;
         }
         st.ms[h.mon[t] as usize] += x;
         sum += x;
@@ -457,7 +464,7 @@ fn search(b: &Base, h: &Hist, par: &Par, budget: usize, seed: u64, out: &mut [f6
 }
 
 unsafe fn base<'a>(d: usize, q: usize, p: *const f64, lo: *const f64, k: *const f64, kw: *const f64, mon: *const i32, cov: *const f64,
-                   grp: *const i32, ng: usize, cap: *const f64) -> Base<'a> {
+                   grp: *const i32, ng: usize, cap: *const f64, side: *const i32) -> Base<'a> {
     let cov_s = slice::from_raw_parts(cov, q * q);
     let sig = (0..q).map(|j| cov_s[j * q + j].max(0.0).sqrt()).collect();
     Base {
@@ -473,20 +480,21 @@ unsafe fn base<'a>(d: usize, q: usize, p: *const f64, lo: *const f64, k: *const 
         grp: slice::from_raw_parts(grp, q),
         ng,
         cap: slice::from_raw_parts(cap, q),
+        side: slice::from_raw_parts(side, q),
     }
 }
 
 fn par_of(pp: &[f64], goal: i32) -> Par {
-    Par { capital: pp[0], limit: pp[1], qcap: pp[2], gcap: pp[3], drf: pp[4], eps: pp[5], floor_rate: pp[6], goal }
+    Par { capital: pp[0], limit: pp[1], qcap: pp[2], gcap: pp[3], drf: pp[4], eps: pp[5], floor_rate: pp[6], share: pp[7] > 0.5, goal }
 }
 
 /// every number of one set of units on the real history's first `len` days (the tests compare it with pf.py's evaluate)
 #[no_mangle]
 pub unsafe extern "C" fn lc_pf_eval(d: usize, q: usize, p: *const f64, lo: *const f64, k: *const f64, kw: *const f64, mon: *const i32,
-                                    cov: *const f64, grp: *const i32, ng: usize, cap: *const f64, pp: *const f64, goal: i32, len: usize,
-                                    n: *const f64, out: *mut f64) -> i32 {
+                                    cov: *const f64, grp: *const i32, ng: usize, cap: *const f64, side: *const i32, pp: *const f64, goal: i32,
+                                    len: usize, n: *const f64, out: *mut f64) -> i32 {
     let r = std::panic::catch_unwind(|| {
-        let b = base(d, q, p, lo, k, kw, mon, cov, grp, ng, cap);
+        let b = base(d, q, p, lo, k, kw, mon, cov, grp, ng, cap, side);
         let par = par_of(slice::from_raw_parts(pp, 8), goal);
         let h = Hist::real(&b, len.min(d));
         let mut st = St::new(&b, &h);
@@ -506,10 +514,10 @@ pub unsafe extern "C" fn lc_pf_eval(d: usize, q: usize, p: *const f64, lo: *cons
 /// `budget` = evaluations for each history. Deterministic for a seed (each history its own random stream, whatever the threads).
 #[no_mangle]
 pub unsafe extern "C" fn lc_pf_search(d: usize, q: usize, p: *const f64, lo: *const f64, k: *const f64, kw: *const f64, mon: *const i32,
-                                      cov: *const f64, grp: *const i32, ng: usize, cap: *const f64, pp: *const f64, goal: i32, first: usize,
-                                      r: usize, budget: usize, seed: u64, threads: usize, out: *mut f64, jout: *mut f64) -> i32 {
+                                      cov: *const f64, grp: *const i32, ng: usize, cap: *const f64, side: *const i32, pp: *const f64, goal: i32,
+                                      first: usize, r: usize, budget: usize, seed: u64, threads: usize, out: *mut f64, jout: *mut f64) -> i32 {
     let res = std::panic::catch_unwind(|| {
-        let b = base(d, q, p, lo, k, kw, mon, cov, grp, ng, cap);
+        let b = base(d, q, p, lo, k, kw, mon, cov, grp, ng, cap, side);
         let par = par_of(slice::from_raw_parts(pp, 8), goal);
         let tasks = 2 + 2 * r;
         let outs = slice::from_raw_parts_mut(out, tasks * q);
@@ -543,4 +551,47 @@ pub unsafe extern "C" fn lc_pf_search(d: usize, q: usize, p: *const f64, lo: *co
         });
     });
     if res.is_ok() { 0 } else { -9 }
+}
+
+/// every number of many lot sets (rows of `n`, k × Q) on the real history's first `len` days, on `threads` threads → out (k × NMET) — the
+/// lot sizing's scans and the auto search (owner 2026-12-17: "use the Rust engine even for the small combinations")
+#[no_mangle]
+pub unsafe extern "C" fn lc_pf_batch(d: usize, q: usize, p: *const f64, lo: *const f64, k: *const f64, kw: *const f64, mon: *const i32,
+                                     cov: *const f64, grp: *const i32, ng: usize, cap: *const f64, side: *const i32, pp: *const f64, goal: i32,
+                                     len: usize, n: *const f64, rows: usize, threads: usize, out: *mut f64) -> i32 {
+    let r = std::panic::catch_unwind(|| {
+        if rows == 0 {
+            return;
+        }
+        let b = base(d, q, p, lo, k, kw, mon, cov, grp, ng, cap, side);
+        let par = par_of(slice::from_raw_parts(pp, 8), goal);
+        let h = Hist::real(&b, len.min(d));
+        let nn = slice::from_raw_parts(n, rows * q);
+        let outs = slice::from_raw_parts_mut(out, rows * NMET);
+        let th = threads.max(1).min(rows);
+        let per = (rows + th - 1) / th;
+        std::thread::scope(|sc| {
+            for (ci, chunk) in outs.chunks_mut(per * NMET).enumerate() {
+                let (b, h, par) = (&b, &h, &par);
+                sc.spawn(move || {
+                    let mut st = St::new(b, h);
+                    let mut m = [0.0; NMET];
+                    for (ri, o) in chunk.chunks_mut(NMET).enumerate() {
+                        let row = ci * per + ri;
+                        let want = &nn[row * q..(row + 1) * q];
+                        for j in 0..q {
+                            let dlt = want[j] - st.n[j];
+                            st.add(b, h, j, dlt);
+                        }
+                        if ri % 64 == 63 {
+                            st.rebuild(b, h);
+                        }
+                        metrics(b, h, &mut st, par, &mut m);
+                        o.copy_from_slice(&m);
+                    }
+                });
+            }
+        });
+    });
+    if r.is_ok() { 0 } else { -9 }
 }

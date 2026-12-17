@@ -809,7 +809,7 @@ class Smart:
         # the non-correlated finder (2026-12-13): each row's highest daily-P&L correlation with the reference quants (ranked days) is one more
         # number after the drawdown cycles — the genetic mutation (genmut) and the genetic optimization (here) both read it
         cj = job.get("corr") or {}
-        self.corr_on, self.corr_t, self.refd = bool(cj.get("refs")), float(cj.get("target", 0.3)), None
+        self.corr_on, self.corr_t, self.refd = bool(cj.get("refs") or cj.get("series")), float(cj.get("target", 0.3)), None
         self.progress, self._say = progress, (say or (lambda *a: True))
         self.t0, self.seconds = time.monotonic(), seconds
         # pause (2026-12-05): this run's journal (every row and grid report it receives) and a paused run's, replayed on Resume
@@ -876,9 +876,15 @@ class Smart:
         return np.concatenate([out, [max(corr_exact(daily[:sp], rd[:sp]) for rd in self.refd)]])
 
     def _refs(self):
-        """the reference quants' daily P&L on this search's days (each a plain backtest on the same market)"""
+        """the reference quants' daily P&L on this search's days (each a plain backtest on the same market) — and (2026-12-17, the portfolio
+        manager's "Build a quant for this portfolio") a given day series: the whole portfolio's daily P&L at its lots, any instruments, by
+        date (0 on days it has none)"""
         b, out = self.job["base"], []
-        for st in self.job["corr"]["refs"]:
+        ser = self.job["corr"].get("series")
+        if ser:
+            by = dict(zip(ser["days"], ser["pnl"]))
+            out.append(np.array([float(by.get(d, 0.0)) for d in self.S.days], np.float64))
+        for st in self.job["corr"].get("refs") or []:
             q = {**st, "from": b["from"], "to": b["to"]}
             t = self.S.counted(Run(normalize(q), self.mk, self.lot, cache=self.S.cache, lean=True).run())
             out.append(np.bincount(t[0], weights=t[1], minlength=len(self.S.days)).astype(np.float64))

@@ -8,12 +8,13 @@ import { api, inrShort as rs, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart, MonthlyPnl } from "./charts.jsx";
 import { Metrics, Trades } from "./results.jsx";
-import { summarize } from "./stats.js";
+import { summarize, withSlippage } from "./stats.js";
+import { VsChart } from "./charts.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const n0 = v => v == null ? "—" : Math.round(v).toLocaleString("en-IN");
 const pc = (v, d = 1) => `${(+v || 0).toFixed(d)} %`;
-const DEF = { capital: 1e7, limitPct: 15, limitRs: null, fill_pct: 10, window: 3, goal: "balanced" };
+const DEF = { capital: 1e7, limitPct: 15, limitRs: null, fill_pct: 10, window: 3, goal: "balanced", slippage_pct: null, share: false };
 const LIMITED = {
   drawdown: "your maximum drawdown", capital: "your capital (the money in trades + the drawdown kept aside)", market: "what the market can fill",
   floor: "its profit floor — 60 % of the Balanced portfolio's profit", spread: "keeping the risk spread over the quants",
@@ -74,7 +75,8 @@ function PmPage({ id }) {
   useEffect(() => { if (!running) return; const t = setInterval(() => load().catch(() => {}), 2000); return () => clearInterval(t); }, [running]);
   const limit = set_.limitRs != null ? set_.limitRs : set_.capital * set_.limitPct / 100;
   const body = (np = picks, over = {}) => ({ name: name.trim() || "My portfolio", quants: np.map(x => ({ id: x.id, size: Math.max(0, Math.round(+x.size || 0)) })),
-    settings: { capital: +set_.capital, limit: Math.round(limit), fill_pct: set_.fill_pct, window: set_.window, goal: set_.goal || "balanced", ...over } });
+    settings: { capital: +set_.capital, limit: Math.round(limit), fill_pct: set_.fill_pct, window: set_.window, goal: set_.goal || "balanced",
+      slippage_pct: set_.slippage_pct === "" || set_.slippage_pct == null ? null : +set_.slippage_pct, share: !!set_.share, ...over } });
   const save = async (analyse = true) => {
     setErr(""); setBusy(true);
     try {
@@ -101,7 +103,12 @@ function PmPage({ id }) {
     try { await api(`/api/portfolios/${id}`, { method: "POST", json: body(np) }); setPicks(np); await api(`/api/portfolios/${id}/analyse`, { method: "POST", json: {} }); await load(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const [live, setLive] = useState(false);
+  // the report's own switches (slippage, long and short on one capital): saved, then a new analysis — the engine sizes with them
+  const reSettings = async over => {
+    setErr(""); setBusy(true);
+    try { setSet(s => ({ ...s, ...over })); await api(`/api/portfolios/${id}`, { method: "POST", json: body(picks, over) }); await api(`/api/portfolios/${id}/analyse`, { method: "POST", json: {} }); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
   if (!isNew && !p) return <p className="muted">{err || "Loading…"}</p>;
   const deps = (p && p.deployments) || [], onLive = deps.filter(d => ["running", "paused", "stopping"].includes(d.status));
   const res = p && p.run && p.run.status === "done" ? p.run.result : null;
@@ -113,15 +120,12 @@ function PmPage({ id }) {
       <h3 id="pm-name">{name}</h3>
       {!isNew && !edit && <button type="button" className="sm" id="pm-edit" onClick={() => setEdit(true)}>Edit quants or settings</button>}
       {!isNew && !edit && <button type="button" className="primary sm" id="pm-again" disabled={busy || running} onClick={() => save(true)}>{running ? "Analysing…" : "Analyse again"}</button>}
-      {!isNew && !edit && <button type="button" className="sm" id="pm-golive" disabled={!!onLive.length || !picks.some(x => +x.size > 0)}
-        title={onLive.length ? "Already running — see below" : ""} onClick={() => setLive(true)}>Move to live</button>}
     </div>
     {!!deps.length && <div className="card c-pad pm-deps" id="pm-deps"><div className="pm-sh"><h4>Running from this portfolio</h4><Info>The deployments made by
       “Move to live” — one per quant, at its lots. Stop or pause each on the Live page. Lens watches them at each close and writes to your Inbox when a quant
       fades, when it falls past its backtest's worst fall, and when the portfolio uses half (then all) of the drawdown you accept.</Info></div>
       <div className="pm-dep-l">{deps.map(d => <a key={d.id} href={`/live/${d.id}`} data-dep={d.id} className={`pm-dep ${d.status}`} onClick={e => { e.preventDefault(); go(`/live/${d.id}`); }}>
         <b>{d.name}</b><small>{d.mode === "live" ? (d.shadow ? "Shadow" : "Live") : "Paper"} · {d.lot_mult} lots · {d.status}</small></a>)}</div></div>}
-    {live && <LiveDialog pid={id} picks={picks} quants={quants} onClose={() => setLive(false)} onDone={async () => { setLive(false); await load(); }}/>}
     {err && <div className="err" id="pm-err">{err}</div>}
     {(edit || isNew) && <Setup quants={quants} name={name} setName={setName} picks={picks} setPicks={setPicks} set_={set_} setSet={setSet} limit={limit}
       busy={busy} onGo={() => save(true)} onCancel={isNew ? null : () => { setEdit(false); load(); }}/>}
@@ -129,7 +133,8 @@ function PmPage({ id }) {
       <div className="pm-prog"><i style={{ width: `${Math.round(100 * (p.run_progress || 0))}%` }}/></div></div>}
     {p && p.run_status === "failed" && <div className="err" id="pm-failed">The analysis stopped: {p.run_message}</div>}
     {res && !running && (res.version === 2
-      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} onAdd={addQuants} busy={busy} key={p.last_run_id}/>
+      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} onAdd={addQuants} onSettings={reSettings} busy={busy} quants={quants} running={!!onLive.length}
+          onLive={load} key={p.last_run_id}/>
       : <div className="card c-pad" id="pm-old">This analysis was made by the older engine — press <b>Analyse again</b> for the new one.</div>)}
   </div>);
 }
@@ -176,6 +181,12 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
           onClick={() => setSet({ ...set_, limitPct: v, limitRs: null })}>{v} %</button>)}</div>
           <span className="muted">=</span><input id="pm-limit" inputMode="numeric" className="pm-lim" value={Math.round(limit).toLocaleString("en-IN")}
             onChange={e => setSet({ ...set_, limitRs: +e.target.value.replace(/\D/g, "") || 0 })}/></div>
+        <div className="pm-sub">Slippage and capital <Info><b>Slippage</b>: every fill moved by this % (a buy higher, a sell lower, at entry and exit) — empty =
+          each backtest's own. <b>Long and short share the capital</b>: one side at a time — a quant does not enter while a quant of the other side is in a trade, so the
+          same money serves both (the trades this leaves out leave the profit too).</Info></div>
+        <div className="pm-row"><label className="fld inl">Slippage <input id="pm-slip" className="pm-lim" inputMode="decimal" placeholder="as backtested" value={set_.slippage_pct ?? ""}
+          onChange={e => setSet({ ...set_, slippage_pct: e.target.value.replace(/[^\d.]/g, "") })}/> %</label>
+          <label className="pm-sw" id="pm-share-l"><input type="checkbox" id="pm-share" checked={!!set_.share} onChange={e => setSet({ ...set_, share: e.target.checked })}/> <span>Long and short share the capital</span></label></div>
         <div className="pm-sub">Market share per order <Info>The most of the market's traded quantity one order may take, spread over a few minutes. More than ~10 %
           moves the price against you. Lens reads the real traded quantity at every entry and exit of every trade and keeps the lots within it (you can switch that
           off on the result).</Info></div>
@@ -199,12 +210,13 @@ function useRisk(res) {
   }, [res]);
 }
 function numbersOf(res, lots, risk) {
-  const M = res.matrix, D = M.days.length, Q = lots.length;
+  const M = res.matrix, D = M.days.length, Q = lots.length, sh = res.share || {}, side = sh.sides || [];
   const s = new Float64Array(D);
   let money = 0;
   for (let t = 0; t < D; t++) {
-    let a = 0, c = 0; const r = M.pnl[t], k = M.money[t];
-    for (let i = 0; i < Q; i++) if (lots[i]) { a += lots[i] * r[i]; c += lots[i] * k[i]; }
+    let a = 0, L = 0, S = 0, B = 0; const r = M.pnl[t], k = M.money[t];
+    for (let i = 0; i < Q; i++) if (lots[i]) { a += lots[i] * r[i]; const v = lots[i] * k[i]; if (side[i] === 1) L += v; else if (side[i] === -1) S += v; else B += v; }
+    const c = sh.on ? Math.max(L, S) + B : L + S + B;          // long and short on one capital: the larger side (engine/pf.py evaluate)
     s[t] = a; if (c > money) money = c;
   }
   let cum = 0, peak = 0, dd = 0; const cumA = new Float64Array(D), mon = new Map();
@@ -222,7 +234,7 @@ function numbersOf(res, lots, risk) {
 }
 
 // ── the report ──
-function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
+function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quants, running, onLive }) {
   const S = res.settings, cap = S.capital, lim = S.limit, Q = res.quants.length;
   const hasFree = !!res.goals_free;
   const [free, setFree] = useState(false);
@@ -236,6 +248,8 @@ function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
   const x = useMemo(() => numbersOf(res, lots, risk), [res, lotsKey, risk]);
   const loaded = useQuantTrades(res);
   const book = useMemo(() => (loaded.map ? buildBook(res, loaded.map) : null), [loaded.map]);
+  const [slip, setSlip] = useState(res.slippage_pct == null ? "" : String(res.slippage_pct)), [live, setLive] = useState(false);
+  const slipChanged = (slip === "" ? null : +slip) !== (res.slippage_pct == null ? null : +res.slippage_pct);
   const combined = useMemo(() => (book ? scaledTrades(book, lots) : null), [book, lotsKey]);
   const S2 = useMemo(() => (combined ? summarize(combined, res.matrix.days) : null), [combined]);
   const pick = k => { setGk(k); setCustom(null); setSaved(""); };
@@ -258,6 +272,18 @@ function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
           market share per order ({S.fill_pct} % over {S.window} min). Off: only your drawdown and capital limit the lots — the profit shown is then likely too rosy
           for the quants above their market limit, because real fills would be worse.</Info></label>}
         <span className="muted pm-eng">{n0(res.engine.evaluations)} combinations · {res.engine.seconds} s</span></div>
+      <div className="pm-opts" id="pm-opts">
+        <label className="fld inl">Slippage <Info>Every fill moved by this % — a buy fills higher, a sell lower, at entry and at exit (the quant page's own rule). Empty = each
+          backtest's own slippage. The engine sizes the lots again with it.</Info><input id="pm-r-slip" inputMode="decimal" className="pm-lim" placeholder="as backtested" value={slip}
+          onChange={e => setSlip(e.target.value.replace(/[^\d.]/g, ""))}/> %</label>
+        {slipChanged && <button type="button" className="sm primary" id="pm-r-slip-go" disabled={pageBusy} onClick={() => onSettings({ slippage_pct: slip === "" ? null : +slip })}>Apply and analyse again</button>}
+        <label className="pm-sw" id="pm-r-share"><input type="checkbox" checked={!!(res.share && res.share.on)} disabled={pageBusy}
+          onChange={e => onSettings({ share: e.target.checked })}/><span>Long and short share the capital</span> <Info>One side at a time: a quant does not enter while a quant of the
+          other side (CE bought / PE sold vs PE bought / CE sold) is in a trade — first come, first served, minute by minute — so the same money serves both sides; the money in
+          trades counts only the larger side. The trades it leaves out leave the profit too: trade it the same way live. Changing it analyses again.</Info></label>
+        {res.share && <span className="muted" id="pm-share-say">{res.share.sides.filter(v => v > 0).length} long · {res.share.sides.filter(v => v < 0).length} short
+          {res.share.left_out.trades ? ` · ${res.share.left_out.trades} trade${res.share.left_out.trades > 1 ? "s" : ""} ${res.share.on ? "left out" : "overlap the other side"} (${rs(res.share.left_out.pnl)})` : ""}</span>}
+      </div>
       <div className="pm-goals" id="pm-goals">
         {chip("now", "Your lots", res.now.m, "The lots you trade today (set in “Edit quants or settings”).")}
         {goals.map(gg => chip(gg.key, gg.name, gg.m, gg.info))}
@@ -265,6 +291,9 @@ function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
       {g && !custom && <p className="pm-say" id="pm-limited">{g.name}: the lots stop at <b>{LIMITED[g.limited_by] || g.limited_by}</b>.
         {g.limited_by === "market" && " More money here needs more quants or other markets — your capital is not the limit."}</p>}
     </div>
+
+    {!!(res.advice && res.advice.length) && <Advice res={res} onGoal={k => { pick(k); document.getElementById("pm-head")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
+      onAdd={onAdd} busy={pageBusy}/>}
 
     <div className="ins-row" id="pm-head">
       <div className="ins t-ok"><span>Profit <Info>All the days added up at these lots ({fmtD(res.period.from)} → {fmtD(res.period.to)}), before tax and charges.</Info></span>
@@ -301,16 +330,20 @@ function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
       <Metrics m={S2.metrics}/></div>}
 
     <LotsTable res={res} g={g} lots={lots} setLots={v => { setCustom(v); setSaved(""); }} custom={!!custom} x={x} onReset={() => setCustom(null)}
-      saved={saved} busy={busy} onSave={async () => {
+      onLive={() => setLive(true)} running={running} saved={saved} busy={busy} onSave={async () => {
         setBusy(true);
         try { if (await onSave(Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])), custom || !g ? null : g.key)) setSaved(`Saved: these are now your lots${g && !custom ? ` · ${g.name} opens first` : ""}.`); }
         finally { setBusy(false); } }}/>
 
+    {live && <LiveDialog pid={p.id} lots={lots} label={label} res={res} onClose={() => setLive(false)} onDone={async () => { setLive(false); await onLive(); }}/>}
+
     <LoseMap res={res} lots={lots} label={label}/>
+
+    {res.play && <Playbook res={res}/>}
 
     {res.auto && <AutoSearch res={res} onAdd={onAdd} busy={pageBusy}/>}
 
-    <Research res={res}/>
+    <Research res={res} pid={p.id} lots={lots} label={label} quants={quants}/>
 
     <Unseen res={res} g={g} custom={!!custom}/>
 
@@ -322,7 +355,7 @@ function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
 }
 
 // ── each quant: its lots (editable), what it brings, and what Lens knows about it ──
-function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy }) {
+function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy, onLive, running }) {
   const P = res.matrix.pnl, nb = res.engine.histories ? (res.engine.histories - 2) / 2 : 0;
   const rows = res.quants.map((q, i) => { let p = 0; for (const r of P) p += r[i]; return { q, i, alone: p * lots[i] }; });
   return (<div className="card c-pad" id="pm-lots">
@@ -331,7 +364,9 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
       (the deflated Sharpe ratio — with many quants some look great by chance). <b>Fading</b>: its last 20 and 100 trades against all its earlier ones — a bad patch is
       only the short window, fading is both. <b>Earns in</b>: the market days it makes the most and loses the most on (its index trending up / down / sideways, calm or wild).</Info>
       {custom && <button type="button" className="sm" id="pm-reset" onClick={onReset}>Back to {g ? g.name : "your lots"}</button>}
-      <button type="button" className="primary sm" id="pm-save" disabled={busy} onClick={onSave}>Make these my lots</button></div>
+      <button type="button" className="primary sm" id="pm-save" disabled={busy} onClick={onSave}>Make these my lots</button>
+      <button type="button" className="sm" id="pm-golive" disabled={running || !lots.some(v => v > 0)} title={running ? "Already running — stop it on the Live page first" : ""}
+        onClick={onLive}>Move these lots to live</button></div>
     {saved && <p className="up" id="pm-saved">{saved}</p>}
     <div className="tw pm-tw"><table className="t pm-t" id="pm-lots-t"><thead><tr><th>Quant</th><th className="num">Lots</th><th className="num">Market fills <Info>The lots the market's traded
       quantity can fill on a typical trade at your market share per order.</Info></th><th className="num">Share of risk</th><th className="num">Kept in</th><th className="num">Profit at these lots</th>
@@ -419,54 +454,59 @@ function AutoSearch({ res, onAdd, busy }) {
   </div>);
 }
 
-// ── research for the portfolio (step 4): the non-correlated finder, started from one of its quants against the portfolio's quants of the same
-// instrument — its result is a new quant that the next analysis's auto search checks ──
-function Research({ res }) {
-  const [lim, setLim] = useState(null), [start, setStart] = useState(() => (res.quants.find(q => res.quants.some(o => o.id !== q.id && o.index === q.index)) || res.quants[0]).id), [budget, setBudget] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+// ── a new quant for this portfolio (owner 2026-12-17: "create a quant that brings more value to the portfolio — a new quant"): the non-correlated
+// finder from any of your quants, kept away from the WHOLE portfolio — its daily profit at the lots on the page, every instrument together ──
+function Research({ res, pid, lots, label, quants }) {
+  const done = (quants || []).filter(q => q.status === "done");
+  const [lim, setLim] = useState(null), [start, setStart] = useState(res.quants[0].id), [budget, setBudget] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   useEffect(() => { api("/api/bt/info").then(i => setLim(i.opt_limits || null)).catch(() => setLim(null)); }, []);
-  const q0 = res.quants.find(q => q.id === +start) || res.quants[0];
-  const refs = res.quants.filter(q => q.id !== q0.id && q.index === q0.index).slice(0, 10);
   const max = lim ? lim.combos : 0, opts = [10000, 50000, 100000, 500000, 1000000].filter(v => v <= max);
   const b = budget || (opts.includes(100000) ? 100000 : opts[opts.length - 1]);
   const go_ = async () => {
     setErr(""); setBusy(true);
     try {
-      const r = await api(`/api/quants/${q0.id}/optimise`, { method: "POST", json: { method: "genmut", budget: b, corr_refs: refs.map(q => q.id), corr_target: 0.3 } });
-      go(`/quants/${q0.id}/optimise?job=${r.id}`);
+      const r = await api(`/api/portfolios/${pid}/build`, { method: "POST", json: { quant_id: +start, budget: b, target: 0.3,
+        lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])) } });
+      go(`/quants/${start}/optimise?job=${r.id}`);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="card c-pad" id="pm-research">
-    <div className="pm-sh"><h4>Find a quant this portfolio needs</h4><Info>Starts the non-correlated finder (the genetic mutation and optimization in stages) from one of the portfolio's
-      quants: it searches for a quant of the same kind (same instrument, same legs) whose daily profit does not move with the portfolio's other quants on that instrument
-      (correlation at most 0.3) and that is better in every way than its start. A quant like that is what fills the losing months. When it finishes, run its result as a new
-      quant — the next “Analyse again” checks it in “Quants that would make it better”.</Info></div>
+    <div className="pm-sh"><h4>Build a new quant for this portfolio</h4><Info>Lens's research engines make a quant whose daily profit does NOT move with this portfolio as a whole (all its
+      quants at {label}, every instrument together; correlation at most 0.3) and that is better in every way than the quant it starts from. It runs the non-correlated
+      finder: the genetic mutation (adds and removes indicators), then the genetic optimization where the result is weak, fading or trades too much. A quant like that
+      earns on the days the portfolio loses — the losing months fill. When it finishes, run its result as a new quant; the next “Analyse again” sizes it in
+      “Quants that would make it better”.</Info></div>
     <div className="pm-row" id="pm-res-row">
-      <label className="fld inl">Start from <select id="pm-res-start" value={q0.id} onChange={e => setStart(+e.target.value)}>
-        {res.quants.map(q => <option key={q.id} value={q.id}>Q{q.id} {q.name}</option>)}</select></label>
+      <label className="fld inl">Start from <select id="pm-res-start" value={start} onChange={e => setStart(+e.target.value)}>
+        <optgroup label="In this portfolio">{res.quants.map(q => <option key={q.id} value={q.id}>Q{q.id} {q.name}</option>)}</optgroup>
+        <optgroup label="Your other quants">{done.filter(q => !res.quants.some(x => x.id === q.id)).map(q => <option key={q.id} value={q.id}>Q{q.id} {q.name} · {q.idx}</option>)}</optgroup>
+      </select></label>
       <label className="fld inl">Settings to test <select id="pm-res-budget" value={b || ""} onChange={e => setBudget(+e.target.value)} disabled={!opts.length}>
         {opts.map(v => <option key={v} value={v}>{v.toLocaleString("en-IN")}</option>)}</select></label>
-      <button type="button" className="primary sm" id="pm-res-go" disabled={busy || !refs.length || !opts.length} onClick={go_}>Start the finder</button></div>
-    <small className="muted" id="pm-res-note">{!refs.length ? `No other quant of ${q0.index} in this portfolio — the finder needs at least one to stay away from.`
-      : `Stays away from ${refs.map(q => `Q${q.id}`).join(", ")} (${q0.index}).`}{lim && !opts.length ? " Your search limit is under 10,000 settings — the admin can raise it." : ""}</small>
+      <button type="button" className="primary sm" id="pm-res-go" disabled={busy || !opts.length || !lots.some(v => v > 0)} onClick={go_}>Build it</button></div>
+    <small className="muted" id="pm-res-note">Kept away from the whole portfolio at {label}.{lim && !opts.length ? " Your search limit is under 10,000 settings — the admin can raise it." : ""}</small>
     {err && <div className="err">{err}</div>}
   </div>);
 }
 
-// ── Move to live (step 3): one deployment per quant with lots, at its lots ──
-function LiveDialog({ pid, picks, quants, onClose, onDone }) {
+// ── Move to live (step 3): one deployment per quant with lots — the lots ON THE PAGE (owner 2026-12-17: "the live button takes only 1 lot — what
+// setting I choose, send those lots") ──
+function LiveDialog({ pid, lots, label, res, onClose, onDone }) {
   const [acc, setAcc] = useState(null), [mode, setMode] = useState("paper"), [aid, setAid] = useState(""), [shadow, setShadow] = useState(false), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   useEffect(() => { api("/api/brokers").then(r => { setAcc(r.accounts); if (r.accounts.length) setAid(String(r.accounts[0].id)); }).catch(e => setErr(e.message)); }, []);
-  const byId = Object.fromEntries((quants || []).map(x => [x.id, x]));
-  const on = picks.filter(x => +x.size > 0), a = (acc || []).find(x => String(x.id) === aid);
+  const on = res.quants.map((q, i) => ({ q, n: lots[i] })).filter(x => x.n > 0), a = (acc || []).find(x => String(x.id) === aid);
   const start = async () => {
     setErr(""); setBusy(true);
-    try { await api(`/api/portfolios/${pid}/live`, { method: "POST", json: { mode, account_id: mode === "live" ? +aid : null, shadow: mode === "live" && shadow } }); await onDone(); }
-    catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try {
+      await api(`/api/portfolios/${pid}/live`, { method: "POST", json: { mode, account_id: mode === "live" ? +aid : null, shadow: mode === "live" && shadow,
+        lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])) } });
+      await onDone();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="modal-bg" onClick={onClose}><div className="modal" role="dialog" aria-label="Move to live" id="pm-live-modal" onClick={e => e.stopPropagation()}>
-    <div className="modal-h"><h3>Move this portfolio to live</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+    <div className="modal-h"><h3>Move these lots to live</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
     <div className="c-pad">
-      <p className="muted">One deployment per quant at the lots saved with the portfolio (“Make these my lots”). All start together, or none.</p>
+      <p className="muted">One deployment per quant at <b>{label}</b> — the lots below. All start together, or none.</p>
       <div className="seg" id="pm-live-mode">{[["paper", "Paper"], ["live", "Live"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</div>
       {mode === "live" && <div className="pm-live-acc">
         {acc && !acc.length ? <p className="dp-warn">No broker account yet — add one on the Brokers page.</p> :
@@ -474,12 +514,64 @@ function LiveDialog({ pid, picks, quants, onClose, onDone }) {
             {(acc || []).map(x => <option key={x.id} value={x.id}>{x.name} {x.client_id}{x.connected ? "" : " · not signed in today"}</option>)}</select></label>}
         <label className="chk" id="pm-live-shadow-l"><input type="checkbox" id="pm-live-shadow" checked={shadow} onChange={e => setShadow(e.target.checked)}/> Shadow — live prices and the broker's checks, no real orders</label>
         {a && !shadow && <p className="dp-warn">Real orders on {a.name} {a.client_id} for every quant below.</p>}</div>}
-      <div className="tw"><table className="t" id="pm-live-t"><thead><tr><th>Quant</th><th className="num">Lots</th></tr></thead>
-        <tbody>{on.map(x => <tr key={x.id}><td><b>Q{x.id}</b> {byId[x.id] ? byId[x.id].name : ""}</td><td className="num">{x.size}</td></tr>)}</tbody></table></div>
+      <div className="tw"><table className="t" id="pm-live-t"><thead><tr><th>Quant</th><th className="num">Lots</th><th className="num">Its own lots × lots</th></tr></thead>
+        <tbody>{on.map(({ q, n }) => <tr key={q.id} data-live={q.id}><td><b>Q{q.id}</b> {q.name}</td><td className="num">{n}</td>
+          <td className="num">{Array.isArray(q.lots) && q.lots.length ? q.lots.map(l => n0(l * n)).join(" + ") : "—"}</td></tr>)}</tbody></table></div>
       {err && <div className="err" id="pm-live-err">{err}</div>}
       <div className="pm-foot"><button type="button" onClick={onClose}>Cancel</button>
         <button type="button" className="primary" id="pm-live-go" disabled={busy || !on.length || (mode === "live" && !aid)} onClick={start}>{busy ? "Starting…" : `Start ${on.length} deployments`}</button></div>
     </div></div></div>);
+}
+
+// ── Lens recommends (owner 2026-12-17: "in which way can it help me make more profit"): the few actions that matter most, each with its number ──
+const ADV_ICON = { lots: "↗", add: "+", lever: "⚙", trim: "!", share: "⇄", market: "◎" };
+function Advice({ res, onGoal, onAdd, busy }) {
+  return (<div className="card c-pad" id="pm-advice">
+    <div className="pm-sh"><h4>Lens recommends</h4><Info>The actions with the most effect for this portfolio, worked out from the goals, the auto search over your other quants, the playbook
+      (each idea tested on days its settings never saw), each quant's luck and fading tests, and your capital. Backtest numbers, not a promise.</Info></div>
+    <ol className="pm-adv" id="pm-adv">{res.advice.map((a, i) => <li key={i} data-adv={a.kind} className={`pm-adv-${a.kind}`}><i aria-hidden="true">{ADV_ICON[a.kind] || "•"}</i>
+      <span>{a.text}</span>
+      {a.kind === "lots" && <button type="button" className="sm" onClick={() => onGoal(a.goal)}>Show these lots</button>}
+      {a.kind === "add" && <button type="button" className="sm" disabled={busy} onClick={() => window.confirm(`Add ${a.add.map(x => `Q${x.id} × ${x.lots}`).join(", ")} and analyse again?`) && onAdd(a.add)}>Add it</button>}
+      {a.kind === "lever" && <button type="button" className="sm" onClick={() => document.getElementById(`pm-lv-${a.lever}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>See the test</button>}
+      {a.kind === "market" && res.auto && <button type="button" className="sm" onClick={() => document.getElementById("pm-auto")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Quants that help</button>}
+    </li>)}</ol>
+  </div>);
+}
+
+// ── the playbook: what big books do beyond the lots, each tested on these quants (engine/pfplay.py) ──
+const VERDICT_TXT = { helps: ["up", "✓ Helps"], info: ["warn", "More profit, more risk"], no: ["muted", "✗ Not for these quants"] };
+function Playbook({ res }) {
+  const P = res.play, b = P.base.unseen, [open, setOpen] = useState(() => (P.levers.find(l => l.verdict === "helps") || {}).key || null);
+  const R = res.period;
+  return (<div className="card c-pad" id="pm-play">
+    <div className="pm-sh"><h4>What else could earn more — tested on your quants</h4><Info>How large multi-strategy funds manage a book beyond the lots: sizing by volatility,
+      a drawdown brake, switching a strategy off when its own curve falls, sizing by the market's state, budgeting risk by what it earns, compounding. Research on each is
+      mixed — they help some books and hurt others — so Lens tests each on THESE quants: its settings chosen on the first 70 % of the days ({fmtD(R.from)} → {fmtD(R.first_to)}),
+      judged on the last 30 % ({fmtD(R.unseen_from)} → {fmtD(R.to)}) against the lots as they are. Only what wins there is marked ✓. Everything uses yesterday's information only.</Info>
+      <span className="muted">on the unseen days, as it is: {rs(b.profit)} · drawdown {rs(b.dd)}</span></div>
+    <div className="tw"><table className="t" id="pm-play-t"><thead><tr><th>Idea</th><th>Verdict</th><th className="num">Unseen days profit</th><th className="num">Drawdown</th>
+      <th className="num">Profit ÷ drawdown</th><th className="num">Whole period</th><th/></tr></thead>
+      <tbody>{P.levers.map(l => { const v = VERDICT_TXT[l.verdict], u = l.unseen, mark = l.curve.findIndex(c => c[0] >= R.unseen_from);
+        return <React.Fragment key={l.key}><tr id={`pm-lv-${l.key}`} data-lever={l.key} className={`click ${open === l.key ? "on" : ""}`} onClick={() => setOpen(open === l.key ? null : l.key)}>
+          <td><b>{l.name}</b> <Info>{l.info}</Info><span className="pm-what">{leverSay(l)}</span></td><td><span className={v[0]}>{v[1]}</span></td>
+          <td className={`num ${u.profit >= b.profit ? "up" : "down"}`}>{rs(u.profit)}<small className="pm-what">{u.profit >= b.profit ? "+" : "−"}{rs(Math.abs(u.profit - b.profit))}</small></td>
+          <td className={`num ${u.dd <= b.dd ? "up" : "down"}`}>{rs(u.dd)}</td><td className="num">{(+u.pdd).toFixed(1)}× <small className="pm-what">now {(+b.pdd).toFixed(1)}×</small></td>
+          <td className="num">{rs(l.whole.profit)}<small className="pm-what">drawdown {rs(l.whole.dd)}</small></td>
+          <td><button type="button" className="sm">{open === l.key ? "Hide" : "Chart"}</button></td></tr>
+          {open === l.key && <tr className="pm-lv-chart"><td colSpan={7}><VsChart days={l.curve.map(c => c[0])} now={l.curve.map((c, i) => [i, c[1]])} opt={l.curve.map((c, i) => [i, c[2]])}
+            mark={mark > 0 ? mark : undefined} nowName="As it is" optName={l.name}/></td></tr>}</React.Fragment>; })}</tbody></table></div>
+  </div>);
+}
+function leverSay(l) {
+  const p = l.params || {}, e = l.extra || {};
+  if (l.key === "vol") return `window ${p.window} days · up to ×${p.cap}${e.now_factor != null ? ` · this month ×${e.now_factor}` : ""}`;
+  if (l.key === "brake") return `half lots at ${Math.round(100 * p.at)} % of your drawdown limit`;
+  if (l.key === "equity") return `its curve vs its ${p.days}-day average${e.off_now && e.off_now.length ? ` · waiting now: ${e.off_now.join(", ")}` : ""}`;
+  if (l.key === "regime") return Object.entries(e.skip || {}).map(([q, ks]) => `${q} sits out after ${ks.map(cellTxt).join(" / ")} days`).join(" · ");
+  if (l.key === "budget") return e.lots ? `lots ${e.lots.join(" · ")} (same drawdown as now)` : "";
+  if (l.key === "compound") return e.grows_to ? `the account ×${e.grows_to} by the end` : "";
+  return "";
 }
 
 // ── tested on days it never saw: the goal's method run on the first 70 % only, then the last 30 % ──
@@ -506,7 +598,7 @@ function useQuantTrades(res) {
         const qs = await Promise.all(res.quants.map(q => api(`/api/quants/${q.id}`).catch(() => null)));
         const runs = await Promise.all(qs.map(q => (q && q.run_id ? api(`/api/bt/runs/${q.run_id}`).catch(() => null) : null)));
         const map = {};
-        res.quants.forEach((q, i) => { const r = runs[i]; if (r && r.status === "done") map[q.id] = { trades: r.trades || [], rid: r.id }; });
+        res.quants.forEach((q, i) => { const r = runs[i]; if (r && r.status === "done") map[q.id] = { trades: r.trades || [], rid: r.id, s0: +(((r.strategy || {}).options || {}).slippage_pct) || 0 }; });
         const miss = res.quants.filter(q => !map[q.id]);
         if (live) setSt({ map, err: miss.length ? `Not read: ${miss.map(q => "Q" + q.id).join(", ")} (no finished run) — the charts leave them out.` : "" });
       } catch (e) { if (live) setSt({ map: null, err: e.message }); }
@@ -516,20 +608,32 @@ function useQuantTrades(res) {
   return st;
 }
 
-// each quant's counted trades on the analysis's common days (illiquid out, as on a quant's page; a trade held overnight counts on its exit day)
+// each quant's counted trades on the analysis's common days (illiquid out, as on a quant's page; a trade held overnight counts on its exit day) — at the
+// analysis's slippage and, with "long and short share the capital", one side at a time (engine/pf.py slip / share_capital: the same rules)
+const sideOf = t => { let d = 0; for (const l of t.legs || []) { const r = l.ref || [], b = l.action === "sell" ? -1 : 1; d += r[0] === "fut" ? b : r[3] === "CE" ? b : r[3] === "PE" ? -b : 0; } return Math.sign(d); };
+const keyOf = (dix, hhmm) => dix * 1440 + (+String(hhmm || "00:00").slice(0, 2)) * 60 + (+String(hhmm || "00:00").slice(3, 5));
 function buildBook(res, map) {
-  const M = res.matrix, di = new Map(M.days.map((d, k) => [d, k])), kept = [];
+  const M = res.matrix, di = new Map(M.days.map((d, k) => [d, k])), all = [], oneSide = !!(res.share && res.share.on);
   res.quants.forEach((q, i) => {
     const L = map[q.id];
     if (!L) return;
-    for (const t of L.trades) {
+    const tr = res.slippage_pct == null ? L.trades : withSlippage(L.trades, res.slippage_pct, L.s0);
+    for (const t of tr) {
       if (t.illiquid) continue;
       const xd = di.get(t.exit_day || t.day);
       if (xd == null) continue;
-      kept.push({ t, i, xd, rid: L.rid, k: `${t.exit_day || t.day} ${t.exit_time || ""} ${i}` });
+      const ed = di.has(t.day) ? di.get(t.day) : xd, a = keyOf(ed, t.entry_time);
+      all.push({ t, i, xd, rid: L.rid, a, b: Math.max(a, keyOf(xd, t.exit_time)), side: sideOf(t) });
     }
   });
-  kept.sort((a, b) => (a.k > b.k ? 1 : a.k < b.k ? -1 : 0));
+  all.sort((x, y) => x.a - y.a || x.i - y.i);
+  const kept = [], open = { 1: -1, "-1": -1 };
+  for (const e of all) {
+    if (oneSide && e.side && open[-e.side] > e.a) continue;
+    if (e.side) open[e.side] = Math.max(open[e.side], e.b);
+    kept.push(e);
+  }
+  kept.sort((x, y) => x.xd - y.xd || String(x.t.exit_time || "").localeCompare(String(y.t.exit_time || "")) || x.i - y.i);
   return { kept, quants: res.quants };
 }
 // the trades at their lots: n lots multiply each trade's profit, peak and low, and its legs' quantities

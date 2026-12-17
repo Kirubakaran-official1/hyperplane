@@ -26,7 +26,14 @@ from statistics import NormalDist
 import numpy as np
 
 from . import core as K
-from .pm import _rk, capacity, groups, quant_days, read_volumes, traits
+from . import pfplay
+from .pm import _rk, capacity, groups, quant_days, read_volumes, rs, traits
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS pf_caps (
+  run_id bigint NOT NULL, fill real NOT NULL, win int NOT NULL, cap int, cap_med int, at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, fill, win));
+"""                            # (each backtest's market limit at a market share and order window — read once, the blocks' volumes are slow)
 
 GOALS = [
     ("balanced", "Balanced", "The best mix of everything: profit for each rupee of drawdown, a steady curve, few losing months and the risk spread "
@@ -56,6 +63,88 @@ NAMES = ["profit", "dd", "dd_intraday", "money", "losing_months", "months", "wor
          "div_ratio", "max_share", "max_group", "score", "feasible", "days"]
 INF = 1e15
 ND = NormalDist()
+
+
+# ── slippage and the shared capital (owner 2026-12-17: "bring the slippage option" · "long and short can hold the same capital — give this
+# button") ──
+def slip(trades, pct, s0):
+    """the trades at another slippage than their run's (stats.js withSlippage, the quant page's own rule): every fill moved by pct % — a buy
+    fills higher, a sell lower, at entry and exit; the run's own s0 taken out first; peak and low move with the profit"""
+    s, s0 = float(pct) / 100, float(s0 or 0) / 100
+    if abs(s - s0) < 1e-12:
+        return trades
+    out = []
+    for t in trades:
+        legs, tot = [], 0.0
+        for L in t.get("legs") or []:
+            if L.get("entry") is None or L.get("exit") is None:
+                legs.append(L)
+                tot += float(L.get("pnl") or 0)
+                continue
+            d = 1 if L.get("action") == "buy" else -1
+            e = float(L["entry"]) / (1 + d * s0) * (1 + d * s)
+            x = float(L["exit"]) / (1 - d * s0) * (1 - d * s)
+            pn = (x - e) * d * float(L.get("qty") or 0)
+            legs.append({**L, "entry": e, "exit": x, "pnl": pn})
+            tot += pn
+        if not legs:
+            out.append(t)
+            continue
+        sh = tot - float(t["pnl"])
+        out.append({**t, "legs": legs, "pnl": tot, "peak": None if t.get("peak") is None else float(t["peak"]) + sh,
+                    "low": None if t.get("low") is None else float(t["low"]) + sh})
+    return out
+
+
+def side_of(t):
+    """+1 long (CE bought, PE sold, a future bought), −1 short (PE bought, CE sold, a future sold), 0 both ways — pm.jsx sideOf"""
+    d = 0
+    for L in t.get("legs") or []:
+        r = L.get("ref") or []
+        b = -1 if L.get("action") == "sell" else 1
+        d += b if r and r[0] == "fut" else b if len(r) > 3 and r[3] == "CE" else -b if len(r) > 3 and r[3] == "PE" else 0
+    return (d > 0) - (d < 0)
+
+
+def _mkey(di, hhmm):
+    h = str(hhmm or "00:00")
+    return di * 1440 + int(h[:2]) * 60 + int(h[3:5])
+
+
+def share_capital(quants, days):
+    """long and short on the same capital: one side at a time — a trade does not enter while a quant of the other side is in one (first
+    come, first served, minute by minute; pm.jsx buildBook, the same rule) → (each quant's trades kept, each quant's side, what was left
+    out: trades, their profit, days)"""
+    di = {d: i for i, d in enumerate(days)}
+    ev, votes = [], [0] * len(quants)
+    for i, q in enumerate(quants):
+        for t in q["trades"]:
+            if t.get("illiquid"):
+                continue
+            xd = di.get(t.get("exit_day") or t["day"])
+            if xd is None:
+                continue
+            ed = di.get(t["day"], xd)
+            a = _mkey(ed, t.get("entry_time"))
+            b = max(a, _mkey(xd, t.get("exit_time")))
+            sd = side_of(t)
+            votes[i] += sd
+            ev.append((a, i, b, sd, t))
+    ev.sort(key=lambda e: (e[0], e[1]))
+    open_ = {1: -1, -1: -1}
+    keep = [[] for _ in quants]
+    out_n, out_pnl, out_days = 0, 0.0, set()
+    for a, i, b, sd, t in ev:
+        if sd and open_[-sd] > a:
+            out_n += 1
+            out_pnl += float(t["pnl"])
+            out_days.add(t.get("exit_day") or t["day"])
+            continue
+        if sd:
+            open_[sd] = max(open_[sd], b)
+        keep[i].append(t)
+    sides = [(v > 0) - (v < 0) for v in votes]
+    return keep, sides, {"trades": out_n, "pnl": round(out_pnl, 2), "days": len(out_days)}
 
 
 # ── the matrices ──
@@ -120,8 +209,9 @@ def shrunk(P):
 
 # ── the reference evaluation (pf.rs `metrics` / `objective`, term for term) ──
 class Ctx:
-    def __init__(self, P, LO, KM, KW, mon, cov, grp, cap, par):
+    def __init__(self, P, LO, KM, KW, mon, cov, grp, cap, par, side=None):
         self.P, self.LO, self.KM, self.KW, self.mon = P, LO, KM, KW, mon
+        self.side = np.zeros(P.shape[1], np.int32) if side is None else np.asarray(side, np.int32)
         self.cov, self.grp, self.cap, self.par = cov, np.asarray(grp, np.int32), np.asarray(cap, float), par
         self.sig = np.sqrt(np.clip(np.diag(cov), 0, None))
         self.ng = int(self.grp.max()) + 1 if len(self.grp) else 0
@@ -136,7 +226,11 @@ def evaluate(cx, n, goal, a=0, b=None, floor_rate=None):
     fr = par["floor_rate"] if floor_rate is None else floor_rate
     s = cx.P[a:b] @ n
     lo = cx.LO[a:b] @ n
-    k = cx.KM[a:b] @ n
+    kd = cx.KM[a:b] * n[None, :]
+    if par.get("share"):                                         # long and short share the capital: the larger side + the both-ways quants
+        k = np.maximum(kd[:, cx.side == 1].sum(axis=1), kd[:, cx.side == -1].sum(axis=1)) + kd[:, cx.side == 0].sum(axis=1)
+    else:
+        k = kd.sum(axis=1)
     mon = cx.mon[a:b] - (cx.mon[a] if b > a else 0)
     dd = len(s)
     cum = np.cumsum(s)
@@ -227,14 +321,15 @@ def _f(a):
 def _args(cx):
     """the base matrices for pf.rs: column by column (Q × D) so one quant's days are together"""
     keep = [_f(cx.P.T), _f(cx.LO.T), _f(cx.KM.T), _f(np.transpose(cx.KW, (1, 0, 2))), np.ascontiguousarray(cx.mon, np.int32), _f(cx.cov),
-            np.ascontiguousarray(cx.grp, np.int32), _f(np.where(np.isfinite(cx.cap), cx.cap, INF))]
+            np.ascontiguousarray(cx.grp, np.int32), _f(np.where(np.isfinite(cx.cap), cx.cap, INF)), np.ascontiguousarray(cx.side, np.int32)]
     a = K._addr
-    return keep, [cx.D, cx.Q, a(keep[0]), a(keep[1]), a(keep[2]), a(keep[3]), a(keep[4]), a(keep[5]), a(keep[6]), max(cx.ng, 1), a(keep[7])]
+    return keep, [cx.D, cx.Q, a(keep[0]), a(keep[1]), a(keep[2]), a(keep[3]), a(keep[4]), a(keep[5]), a(keep[6]), max(cx.ng, 1), a(keep[7]),
+                  a(keep[8])]
 
 
 def _pp(cx, floor_rate):
     p = cx.par
-    return _f([p["capital"], p["limit"], p["qcap"], p["gcap"], p["drf"], p["eps"], floor_rate, 0.0])
+    return _f([p["capital"], p["limit"], p["qcap"], p["gcap"], p["drf"], p["eps"], floor_rate, 1.0 if p.get("share") else 0.0])
 
 
 def rust_eval(cx, n, goal, length=None, floor_rate=None):
@@ -244,6 +339,24 @@ def rust_eval(cx, n, goal, length=None, floor_rate=None):
     st = K.LIB.lc_pf_eval(*base, K._addr(pp), CODE[goal], cx.D if length is None else length, K._addr(nn), K._addr(out))
     K._ok(st, "pf eval")
     return out.tolist()
+
+
+THREADS = 1                    # the analysis's cores (run sets it)
+
+
+def batch(cx, rows, goal, length=None, floor_rate=0.0):
+    """every number of many lot sets (rows: k × Q) on the first `length` days — pf.rs on all the analysis's cores (the Python reference
+    when the core is missing)"""
+    rows = np.atleast_2d(np.asarray(rows, float))
+    length = cx.D if length is None else length
+    if not len(rows):
+        return np.zeros((0, NMET))
+    if K.LIB is None:
+        return np.array([evaluate(cx, n, goal, 0, length, floor_rate) for n in rows])
+    keep, base = _args(cx)
+    pp, nn, out = _pp(cx, floor_rate), _f(rows), np.zeros((len(rows), NMET))
+    K._ok(K.LIB.lc_pf_batch(*base, K._addr(pp), CODE[goal], length, K._addr(nn), len(rows), THREADS, K._addr(out)), "pf batch")
+    return out
 
 
 def search(cx, goal, first, r, budget, seed, threads, floor_rate):
@@ -328,28 +441,35 @@ def _anneal_py(cx, goal, budget, rng, fr):
 
 def fit(cx, n, goal, a, b, floor_rate):
     """the averaged lots of the made-up histories are a mix; the real days a … b set its size: every size from tiny to huge (3 % apart) in
-    whole units. The goal judges the mix, so a growing goal takes the LARGEST size that keeps every rule (your drawdown and capital are
-    there to be used); a floor goal (least drawdown, lowest volatility) the size with its best number — just past its profit floor"""
+    whole units (worked out together in Rust — `batch`). The goal judges the mix, so a growing goal takes the LARGEST size that keeps every
+    rule (your drawdown and capital are there to be used) while the risk stays as spread as the mix; a floor goal the size with its best
+    number — just past its profit floor"""
     grow = goal not in FLOOR_GOALS
     w = np.asarray(n, float)
     if not (w > 0).any():
         return np.zeros(cx.Q)
-    if K.LIB is not None and a == 0:
-        ev = lambda x: rust_eval(cx, x, goal, b, floor_rate)            # noqa: E731
-    else:
-        ev = lambda x: evaluate(cx, x, goal, a, b, floor_rate)           # noqa: E731
-    f, last, miss, seen = 0.5 / w.max(), None, 0, []
-    while f * w.max() < 1e8 and miss < 40:
+    xs, last, f = [], None, 0.5 / w.max()
+    while f * w.max() < 1e7:
         x = np.minimum(np.floor(w * f + 0.5), cx.cap)
         if x.any() and (last is None or not np.array_equal(x, last)):
+            xs.append(x)
             last = x
-            m = ev(x)
-            if m[16] > 0.5:
-                miss = 0
-                seen.append((m[15], x, (m[13], m[14])))
-            else:
-                miss += 1
         f *= 1.03
+    if not xs:
+        return np.zeros(cx.Q)
+    if a == 0:
+        M = batch(cx, xs, goal, b, floor_rate)
+    else:
+        M = np.array([evaluate(cx, x, goal, a, b, floor_rate) for x in xs])
+    seen, miss = [], 0
+    for x, m in zip(xs, M):
+        if miss >= 40:
+            break
+        if m[16] > 0.5:
+            miss = 0
+            seen.append((m[15], x, (m[13], m[14])))
+        else:
+            miss += 1
     if not seen:
         return np.zeros(cx.Q)
     if not grow:
@@ -488,28 +608,34 @@ def extend(cx, cols):
             grp.append(ng)
             ng += 1
     cap = np.concatenate([cx.cap, [c_[4] for c_ in cols]])
-    return Ctx(P, LO, KM, KW, cx.mon, cov, np.array(grp, np.int32), cap, cx.par)
+    side = np.concatenate([cx.side, [c_[5] if len(c_) > 5 else 0 for c_ in cols]]).astype(np.int32)
+    return Ctx(P, LO, KM, KW, cx.mon, cov, np.array(grp, np.int32), cap, cx.par, side)
 
 
 def best_add(cx, base, cols, goal, fr=0.0):
     """the last quant of cols added to `base` lots: its lots 1, 2, 3 … (3 % apart past 30) until a rule breaks — the lots with the goal's best
-    number → (lots, numbers) or (0, None) when no lots help"""
+    number → (lots, numbers) or (0, None) when no lots help. All the sizes worked out together in Rust (`batch`)"""
     ex = extend(cx, cols)
     n = np.concatenate([base, np.zeros(len(cols))])
     j = len(n) - 1
-    m0 = evaluate(ex, n, goal, floor_rate=fr)
-    best_k, best_m, miss, k = 0, m0, 0, 1
-    while k <= min(ex.cap[j], 1e6) and miss < 6:
-        n[j] = k
-        m = evaluate(ex, n, goal, floor_rate=fr)
+    ks, k = [0], 1
+    while k <= min(ex.cap[j], 1e6) and len(ks) < 600:
+        ks.append(k)
+        k = k + 1 if k < 30 else int(math.ceil(k * 1.03))
+    rows = np.repeat(n[None, :], len(ks), axis=0)
+    rows[:, j] = ks
+    M = batch(ex, rows, goal, None, fr)
+    best_k, best_m, miss = 0, M[0], 0
+    for kk, m in zip(ks[1:], M[1:]):
+        if miss >= 6:
+            break
         if m[16] > 0.5:
             miss = 0
             if m[15] > best_m[15]:
-                best_k, best_m = k, m
+                best_k, best_m = kk, m
         else:
             miss += 1
-        k = k + 1 if k < 30 else int(math.ceil(k * 1.03))
-    return best_k, (best_m if best_k else None)
+    return best_k, (list(best_m) if best_k else None)
 
 
 def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
@@ -530,7 +656,8 @@ def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
         near = [quants[j]["id"] for j, col in enumerate(own_cols) if col.std() > 0 and np.corrcoef(col, x)[0, 1] > COPY_RHO]
         if near:
             continue
-        cand.append({"o": o, "col": (P1, LO1, KM1, KW1, INF)})
+        sd = sum(side_of(t) for t in o["trades"] if not t.get("illiquid"))
+        cand.append({"o": o, "col": (P1, LO1, KM1, KW1, INF, (sd > 0) - (sd < 0))})
     scored = []
     for i, cd in enumerate(cand):
         if i % 20 == 0:
@@ -546,7 +673,7 @@ def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
     for _j, cd, _k, _m in top:
         capk = caps.get(cd["o"]["id"])
         cap_v = INF if capk is None else max(1.0, float(math.floor(capk)))
-        col = cd["col"][:4] + (cap_v,)
+        col = cd["col"][:4] + (cap_v, cd["col"][5])
         k, m = best_add(cx, base, [col], goal, fr)
         if not k or m[15] <= m_base[15]:
             continue
@@ -595,6 +722,57 @@ def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
             "set": {"add": chosen, "m": named(m_cur)} if chosen else None}
 
 
+# ── "Lens recommends" (owner 2026-12-17: "in which way can it help me make more profit"): the few actions with the most effect, each with its
+# number — from the goals, the auto search, the playbook, each quant's tests and the capital ──
+def advise(cx, quants, g0, goal_sets, now, m_now, m_now_u, auto, play, prof, sides, share, limit, capital, D, first):
+    out = []
+    yrs = max(D / 252, 1e-9)
+    m, u = g0["m"], g0["unseen"]["m"]
+    if m["profit"] > 1.05 * m_now[0] and u["profit"] > m_now_u[0]:
+        out.append({"kind": "lots", "goal": g0["key"], "gain": round((m["profit"] - m_now[0]) / yrs, 0),
+                    "text": f"Trade the {g0['name']} lots: {rs(m['profit'] / yrs)} a year instead of {rs(m_now[0] / yrs)} with your lots — a drawdown of "
+                            f"{rs(m['dd'])} (yours {rs(m_now[1])}). Chosen without the last 30 % of the days, it still made {rs(u['profit'])} there "
+                            f"against {rs(m_now_u[0])}."})
+    if auto and auto["list"]:
+        a = auto["list"][0]
+        out.append({"kind": "add", "add": [{"id": a["id"], "lots": a["lots"]}], "gain": round(a["gain"]["profit"] / yrs, 0),
+                    "text": f"Add Q{a['id']} {a['name']} × {a['lots']}: {rs(a['gain']['profit'] / yrs)} more a year, the drawdown "
+                            f"{'down' if a['gain']['dd'] <= 0 else 'up'} {rs(abs(a['gain']['dd']))}, {a['fills']} losing month{'s' if a['fills'] != 1 else ''} turned into profit."})
+    for lv in [x for x in (play or {}).get("levers", []) if x["verdict"] == "helps"][:2]:
+        b = play["base"]["unseen"]
+        uu = lv["unseen"]
+        extra = ""
+        if lv["key"] == "vol":
+            extra = f" This month's lots: × {lv['extra'].get('now_factor')} of the goal's."
+        elif lv["key"] == "equity" and lv["extra"].get("off_now"):
+            extra = f" Waiting now: {', '.join(lv['extra']['off_now'][:4])}."
+        out.append({"kind": "lever", "lever": lv["key"], "gain": round((uu["profit"] - b["profit"]) / max((D - first) / 252, 1e-9), 0),
+                    "text": f"{lv['name']}: on the days its settings never saw it made {rs(uu['profit'])} with a drawdown of {rs(uu['dd'])}, against "
+                            f"{rs(b['profit'])} and {rs(b['dd'])} as it is.{extra}"})
+    weak = [(q, p_) for q, p_, n in zip(quants, prof, g0["lots"]) if n > 0 and ((p_["decay"] or {}).get("state") == "fading" or
+                                                                               (p_["dsr"] is not None and p_["dsr"] < 0.8))]
+    if weak:
+        out.append({"kind": "trim", "ids": [q["id"] for q, _ in weak], "gain": 0,
+                    "text": "Watch " + "; ".join(f"Q{q['id']} {q['name']} ({'fading — its recent trades earn ' + str(round(100 * (p_['decay'].get('pace') or 0))) + ' % of before' if (p_['decay'] or {}).get('state') == 'fading' else 'its edge could be luck'})"
+                                                for q, p_ in weak[:3]) + " — fewer lots or paper until it shows its edge again."})
+    if not share and 1 in sides and -1 in sides:
+        n = np.array(g0["lots"], float)
+        m1 = evaluate(cx, n, g0["key"])[3]
+        cx.par["share"] = True
+        m2 = evaluate(cx, n, g0["key"])[3]
+        cx.par["share"] = False
+        if m1 - m2 > 0.05 * capital:
+            out.append({"kind": "share", "gain": 0, "text": f"Your long and short quants seldom trade at the same time: sharing one capital would free "
+                        f"{rs(m1 - m2)} of the {rs(m1)} in trades on the busiest day — turn on “Long and short share the capital”."})
+    if g0.get("limited_by") == "market":
+        free = capital - m["money"] - limit
+        if free > 0.2 * capital:
+            out.append({"kind": "market", "gain": 0, "text": f"The market's traded quantity, not your money, stops these lots: {rs(free)} of your capital "
+                        "stays free. To use it, add quants on other instruments (the auto search lists the ones that help) or allow a bigger share "
+                        "of the market per order (worse fills)."})
+    return sorted(out, key=lambda a: -a["gain"])
+
+
 # ── the analysis ──
 def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, others=(), caps_of=None, scanned=None):
     t0 = t0 or time.monotonic()
@@ -608,6 +786,16 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     D = len(days)
     if D < 60:
         raise ValueError(f"These quants share only {D} trading days — a portfolio needs at least 60 in common")
+    # slippage (the analysis's own, else each backtest's) and the shared capital — before anything is worked out
+    slip_pct = settings.get("slippage_pct")
+    if slip_pct is not None:
+        for q in quants:
+            q["trades"] = slip(q["trades"], slip_pct, (q["strategy"].get("options") or {}).get("slippage_pct") or 0)
+    share = bool(settings.get("share"))
+    kept, sides, left_out = share_capital(quants, days)
+    if share:
+        for q, t in zip(quants, kept):
+            q["trades"] = t
     P, LO, KM, KW, mon = build(quants, days)
     cov, corr = shrunk(P)
     raw = np.corrcoef(P.T) if D > 1 else np.eye(Q)
@@ -628,11 +816,13 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     v_iv = float(w_iv @ cov @ w_iv)
     dr_iv = float(w_iv @ sig) / math.sqrt(v_iv) if v_iv > 0 else 1.0
     par = {"capital": capital, "limit": limit, "qcap": max(QCAP, 1.2 / max(n_pos, 1)), "gcap": max(GCAP, 1.2 / max(g_pos, 1)),
-           "drf": min(DRF, 0.8 * dr_iv) if n_pos > 1 else 0.0, "eps": EPS, "floor_rate": 0.0}
-    cx = Ctx(P, LO, KM, KW, mon, cov, grp, cap, par)
+           "drf": min(DRF, 0.8 * dr_iv) if n_pos > 1 else 0.0, "eps": EPS, "floor_rate": 0.0, "share": share}
+    cx = Ctx(P, LO, KM, KW, mon, cov, grp, cap, par, sides)
     first = max(40, int(D * FIRST))
     r = R if K.LIB is not None else R_PY
-    per = max(2000, budget // (len(GOALS) * (2 + 2 * r))) if K.LIB is not None else 600
+    # the search's evaluations a history: about 3,500 a quant is plenty for the annealing (measured), never more than the budget allows —
+    # a portfolio of 4 quants does not need 1 crore (owner 2026-12-17: "it takes more time for the small ones")
+    per = max(3000, min(budget // (len(GOALS) * (2 + 2 * r)), 3500 * Q)) if K.LIB is not None else 600
     engine = "rust" if K.LIB is not None else "python"
     tick(0.35, "Each quant: luck, fading, the market it earns in")
     # 1 · each quant
@@ -707,6 +897,11 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         auto["scanned"] = int(scanned)
     m_now = evaluate(cx, now, "balanced")
     m_now_unseen = evaluate(cx, now, "balanced", first, D)
+    # 4 · the playbook: what large books do beyond the sizes, each tested on these quants (engine/pfplay.py)
+    tick(0.985, "The playbook — testing what could earn more")
+    play = pfplay.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cov, [cells.get(d, "") for d in days],
+                      [f"Q{q['id']}" for q in quants], cap)
+    advice = advise(cx, quants, g0, goal_sets, now, m_now, m_now_unseen, auto, play, prof, sides, share, limit, capital, D, first)
     tick(0.95, "The report")
     tr = [traits(q["strategy"], q["trades"]) for q in quants]
     qrows = []
@@ -732,13 +927,16 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         "now": {"lots": [int(x) for x in now], "m": named(m_now), "unseen": named(m_now_unseen)},
         "order": order, "corr": [[round(float(corr[a, b]), 3) for b in order] for a in order], "groups": gcards, "eff_bets": round(neff, 2),
         "matrix": {"days": days, "pnl": np.round(P, 2).tolist(), "money": np.round(KM, 0).tolist()},
-        "n_trials": int(n_trials), "auto": auto,
+        "n_trials": int(n_trials), "auto": auto, "play": play, "advice": advice,
+        "share": {"on": share, "sides": sides, "left_out": left_out}, "slippage_pct": slip_pct,
         "cells": {"index": idx_main, "days": [cells.get(d, "") for d in days]},
     }
 
 
 def run(c, job, progress=None, user_id=None, threads=1):
     """the engine job: the quants' finished backtests (the job owner's own only) and the market's volumes, then the analysis"""
+    global THREADS
+    THREADS = max(1, int(threads))
     own = " AND user_id = %s" if user_id is not None else ""
     t0 = time.monotonic()
     tick = (lambda f, msg: progress(f, msg)) if progress else (lambda f, msg: True)
@@ -750,19 +948,35 @@ def run(c, job, progress=None, user_id=None, threads=1):
         r = rows.get(q["run_id"])
         if not r or not r["trades"] or not (r["result"] or {}).get("run_days"):
             raise ValueError(f"{q['name']}: its backtest has no finished result — run it first")
-        quants.append({"id": q["id"], "name": q["name"], "strategy": r["strategy"], "trades": r["trades"], "run_days": r["result"]["run_days"],
-                       "size_now": q.get("size", 1)})
+        quants.append({"id": q["id"], "run_id": q["run_id"], "name": q["name"], "strategy": r["strategy"], "trades": r["trades"],
+                       "run_days": r["result"]["run_days"], "size_now": q.get("size", 1)})
     if len(quants) < 2:
         raise ValueError("A portfolio needs at least two quants with a finished backtest")
     if max(q["run_days"][0] for q in quants) > min(q["run_days"][-1] for q in quants):
         raise ValueError("These quants' backtests share no common days — run them over overlapping dates")
+    fill, win = float(job.get("fill_pct", 10)) / 100, int(job.get("window", 3))
+
+    def caps(qs, tk=None):
+        """each backtest's market limit (9 of 10 trades · a typical trade) at this market share and window — from pf_caps when read before
+        (a backtest never changes), else from the blocks' volumes, then kept"""
+        have = {r["run_id"]: (r["cap"], r["cap_med"]) for r in c.execute(
+            "SELECT run_id, cap, cap_med FROM pf_caps WHERE run_id = ANY(%s) AND fill = %s AND win = %s",
+            ([q_["run_id"] for q_ in qs], fill, win)).fetchall()}
+        need = [q_ for q_ in qs if q_["run_id"] not in have]
+        if need:
+            v = read_volumes(need, tk, win)
+            for q_ in need:
+                cp, cm, _ = capacity(q_["trades"], q_["strategy"].get("index"), lambda s_, d_, ref, mi: v.get((s_, d_, _rk(ref), int(mi))), fill)
+                have[q_["run_id"]] = (cp, cm)
+                c.execute("INSERT INTO pf_caps (run_id, fill, win, cap, cap_med) VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                          (q_["run_id"], fill, win, cp, cm))
+        return have
+
     tick(0.05, "Reading each trade's market volume")
-    fill = float(job.get("fill_pct", 10)) / 100
-    vols = read_volumes(quants, tick, int(job.get("window", 3)))
+    cc = caps(quants, tick)
     for q in quants:
-        q["capacity"], q["capacity_med"], _ = capacity(q["trades"], q["strategy"].get("index"),
-                                                       lambda s_, d_, ref, mi: vols.get((s_, d_, _rk(ref), int(mi))), fill)
-    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal") if k in job}
+        q["capacity"], q["capacity_med"] = cc[q["run_id"]]
+    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal", "slippage_pct", "share") if k in job}
     # the auto search's candidates: the person's other finished quants whose backtest covers most of the portfolio's period
     first_d = max(q["run_days"][0] for q in quants)
     last_d = min(q["run_days"][-1] for q in quants)
@@ -778,11 +992,13 @@ def run(c, job, progress=None, user_id=None, threads=1):
                            (list(oj), lo_, hi_) + ((user_id,) if own else ())).fetchall():
             if r["trades"] and r["run_days"]:
                 o = oj[r["id"]]
-                others.append({"id": o["id"], "name": o["name"], "strategy": r["strategy"], "trades": r["trades"], "run_days": r["run_days"]})
+                tr_ = r["trades"]
+                if job.get("slippage_pct") is not None:
+                    tr_ = slip(tr_, job["slippage_pct"], (r["strategy"].get("options") or {}).get("slippage_pct") or 0)
+                others.append({"id": o["id"], "run_id": r["id"], "name": o["name"], "strategy": r["strategy"], "trades": tr_, "run_days": r["run_days"]})
 
     def caps_of(qs):
-        """the market limit (typical fill) of a few candidates: their trades' volumes read like the portfolio's"""
-        v = read_volumes(qs, None, int(job.get("window", 3)))
-        return {q_["id"]: capacity(q_["trades"], q_["strategy"].get("index"), lambda s_, d_, ref, mi: v.get((s_, d_, _rk(ref), int(mi))), fill)[1]
-                for q_ in qs}
+        """the market limit (a typical fill) of the auto search's best candidates"""
+        cc_ = caps(qs)
+        return {q_["id"]: cc_[q_["run_id"]][1] for q_ in qs}
     return analyse(c, quants, settings, int(job.get("n_trials") or len(quants)), threads, progress, t0, others, caps_of, scanned=len(oj))

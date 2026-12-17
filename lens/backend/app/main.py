@@ -3328,6 +3328,8 @@ class PmSettings(Model):
     months: int = Field(2, ge=1, le=3)                           # (older analyses; the 2026-12-17 engine does not use them)
     sure: int = 100
     goal: str = "balanced"                                       # the goal shown first (engine/pf.py GOALS)
+    slippage_pct: float | None = Field(None, ge=0, le=5)        # 2026-12-17 every fill moved by this % (None = each backtest's own)
+    share: bool = False                                          # 2026-12-17 long and short share the capital (one side at a time)
     fill_pct: float = Field(10, ge=1, le=50)                     # the most of a minute's traded quantity we may take
     window: int = Field(3, ge=1, le=10)                          # an order spread over this many minutes
 
@@ -3402,6 +3404,7 @@ class PmLiveIn(Model):
     mode: str = Field("paper", pattern="^(paper|live)$")
     account_id: int | None = None
     shadow: bool = False                                         # live prices and the broker's checks, no real orders (as on the Live page)
+    lots: dict[int, int] | None = None                           # 2026-12-17 the lots on the page (the goal chosen / edited) — else the saved sizes
 
 
 @app.post("/api/portfolios/{pid}/live")
@@ -3415,7 +3418,13 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
         if c.execute("SELECT 1 FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused', 'stopping')",
                      (pid, u["id"])).fetchone():
             raise HTTPException(409, "This portfolio is already running — stop its deployments on the Live page first")
-        picks = [q for q in p["quants"] if int(q.get("size") or 0) > 0]
+        if body.lots is not None:                                # (the owner 2026-12-17: "the live button takes only 1 lot — send the lots I chose")
+            ids_ = {q["id"] for q in p["quants"]}
+            if set(body.lots) - ids_ or any(v < 0 for v in body.lots.values()):
+                raise HTTPException(422, "Lots only for the portfolio's own quants, never below 0")
+            picks = [{"id": i, "size": int(v)} for i, v in body.lots.items() if v > 0]
+        else:
+            picks = [q for q in p["quants"] if int(q.get("size") or 0) > 0]
         if not picks:
             raise HTTPException(422, "No quant has lots — choose a goal and press “Make these my lots” first")
         if any(int(q["size"]) > 1000 for q in picks):
@@ -3553,6 +3562,37 @@ class OptIn(Model):
     tf_same: int | None = Field(None, ge=50, le=100)                     # the timeframe rule (owner 2026-12-15): at least this % on one interval             # a reverse trade only after your trade closes (the same money) · any time (owner 2026-12-15)
 
 
+class PmBuildIn(Model):
+    quant_id: int                                                # the quant the search starts from (any of yours)
+    budget: int = Field(100000, ge=10000, le=_opt.SMART_MAX)
+    lots: dict[int, int]                                         # the portfolio's lots on the page (its daily P&L at these lots is the reference)
+    target: float = Field(0.3, ge=0.0, le=0.9)
+
+
+@app.post("/api/portfolios/{pid}/build")
+def pm_build(pid: int, body: PmBuildIn, u=Depends(current)):
+    """owner 2026-12-17: "create a quant that brings more value to the portfolio — a new quant": the non-correlated finder from one of your
+    quants, kept away from the WHOLE portfolio (its daily P&L at the lots on the page, every instrument) — engine/auto.py Smart._refs series"""
+    _rate("optimise", str(u["id"]), 30, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        run = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone() if p["last_run_id"] else None
+        res = (run or {}).get("result") or {}
+        if res.get("version") != 2:
+            raise HTTPException(409, "Analyse the portfolio first")
+        ids = [q_["id"] for q_ in res["quants"]]
+        if set(body.lots) - set(ids):
+            raise HTTPException(422, "Lots only for the portfolio's own quants")
+        n = [max(0, int(body.lots.get(i, 0))) for i in ids]
+        if not any(n):
+            raise HTTPException(422, "The portfolio has no lots")
+        pnl = [round(sum(v * k for v, k in zip(row, n)), 2) for row in res["matrix"]["pnl"]]
+        q = _quant(c, body.quant_id, u["id"])
+        _check_strategy(q["strategy"])
+        return _smart_start(c, q, OptIn(method="genmut", budget=body.budget, corr_target=body.target), u,
+                            series={"days": res["matrix"]["days"], "pnl": pnl, "name": f"Portfolio “{p['name']}”", "pid": pid})
+
+
 @app.post("/api/quants/{qid}/optimise")
 def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
     _rate("optimise", str(u["id"]), 30, 3600)
@@ -3601,7 +3641,7 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
     return {"ok": True, "id": rid}
 
 
-def _smart_start(c, q, body, u):
+def _smart_start(c, q, body, u, series=None):
     """the smart optimizer (owner 2026-11-27): it chooses the numbers itself — the budget is the settings it may test in all"""
     lim = _limits(c)
     if not 10_000 <= body.budget <= lim["opt_max_combos"]:
@@ -3649,8 +3689,16 @@ def _smart_start(c, q, body, u):
         job["method"] = "corrfind"                                  # the whole finder: mutation + optimization in stages (engine/corrfind.py)
         job.pop("focus", None)
         job["aim"] = "better"
+    elif series:                                                    # 2026-12-17 the portfolio manager: away from the whole portfolio
+        if not gm:
+            raise HTTPException(422, "The finder runs on the genetic mutation")
+        job["corr"] = {"refs": [], "series": {"days": series["days"], "pnl": series["pnl"]}, "names": [series["name"]], "target": body.corr_target,
+                       "portfolio": series["pid"]}
+        job["method"] = "corrfind"
+        job.pop("focus", None)
+        job["aim"] = "better"
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
-                    (f"{'Non-correlated' if body.corr_refs else 'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
+                    (f"{'For the portfolio' if series else 'Non-correlated' if body.corr_refs else 'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
     return {"ok": True, "id": rid}
 
 

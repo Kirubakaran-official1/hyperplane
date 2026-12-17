@@ -42,7 +42,7 @@ OWN = {                                  # table → the condition that makes a 
     "live_checks": f"account_id IN (SELECT id FROM live_accounts WHERE user_id = {UID_SQL})",
 }
 EXTRA_OWN = {}                           # tables added later (the Inbox, phones) register here before init_db runs
-CLOSED = ("lens_push_keys", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
+CLOSED = ("pf_caps", "lens_push_keys", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
           "upstox_settings", "upstox_oauth")   # never readable by lens_web
 
 
@@ -256,6 +256,8 @@ def init_db():
         _run(c, live_paper.SCHEMA)
         from .live import pfwatch                         # the live portfolios' daily P&L (2026-12-17)
         _run(c, pfwatch.SCHEMA)
+        from .engine import pf as _pf                     # the portfolio manager's market-limit cache (2026-12-17)
+        _run(c, _pf.SCHEMA)
         from .engine import kb as tpl_kb                  # the template agent's knowledge base (2026-12-10; per person since 2026-12-15)
         _run(c, tpl_kb.SCHEMA)
         _run(c, tpl_kb.SCHEMA_PER_USER)

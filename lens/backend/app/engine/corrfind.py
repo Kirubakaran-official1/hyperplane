@@ -110,7 +110,7 @@ def better(action, row, prev, corr, pcorr, target):
 def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None):
     t0 = time.monotonic()
     B = int(job.get("budget") or 0)
-    if not job.get("corr", {}).get("refs"):
+    if not (job.get("corr", {}).get("refs") or job.get("corr", {}).get("series")):
         raise Invalid("The non-correlated finder needs at least one quant to compare with")
     cap_all = int(B * (1 + EXTRA))
     target = float(job["corr"].get("target", 0.3))

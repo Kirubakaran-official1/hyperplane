@@ -23,6 +23,10 @@ _Last updated: 2026-12-17_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-17 **Portfolio manager round 3**: "Lens recommends" (the actions with their ₹), the playbook (volatility sizing, drawdown brake,
+  equity-curve switch, lots by market, risk budgeting, compounding — each tested on days it never saw, only winners suggested), long + short on
+  one capital, slippage, "Build a new quant for this portfolio" (the finder away from the whole portfolio), Move to live at the lots on the
+  page, faster (Rust batches, cached market limits; core 26). Tests: pf_unit 43, pf_ui 37.
 - 2026-12-17 **Portfolio intelligence steps 2 – 4**: the auto search over every other finished quant (best lots each, the best set, Add); where it
   loses (kind of market day, worst months and who lost); Move to live (one deployment per quant at its lots, Paper / Live / Shadow; lots up to
   1,000); the live watch in the Inbox at each close (a quant past its backtest's fall, fading, the portfolio at 50 % / 100 % of its drawdown);
