@@ -3400,6 +3400,17 @@ def pm_get(pid: int, u=Depends(current)):
             p["run"] = c.execute(f"SELECT {RUN_COLS}, result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone()
         p["deployments"] = c.execute("SELECT id, quant_id, name, mode, account_id, lot_mult, status, settings ->> 'shadow' AS shadow, started_at "
                                      "FROM live_deployments WHERE portfolio_id = %s AND user_id = %s ORDER BY id", (pid, u["id"])).fetchall()
+        # the live portfolio (owner 2026-12-17: "it can hold the data, the P&L … track all my quants"): each deployment's closed P&L, by day
+        ids_ = [d["id"] for d in p["deployments"]]
+        rows_ = c.execute("SELECT dep_id, day, pnl, trades FROM live_dep_days WHERE dep_id = ANY(%s) ORDER BY day", (ids_,)).fetchall() if ids_ else []
+        by_day, by_dep = {}, {}
+        for r_ in rows_:
+            by_day[str(r_["day"])] = round(by_day.get(str(r_["day"]), 0.0) + float(r_["pnl"]), 2)
+            x = by_dep.setdefault(r_["dep_id"], {"pnl": 0.0, "days": 0, "last": None})
+            x["pnl"] = round(x["pnl"] + float(r_["pnl"]), 2)
+            x["days"] += 1
+            x["last"] = str(r_["day"])
+        p["live"] = {"days": sorted(by_day.items()), "by_dep": by_dep}
     return p
 
 
@@ -3408,6 +3419,7 @@ class PmLiveIn(Model):
     account_id: int | None = None
     shadow: bool = False                                         # live prices and the broker's checks, no real orders (as on the Live page)
     lots: dict[int, int] | None = None                           # 2026-12-17 the lots on the page (the goal chosen / edited) — else the saved sizes
+    compound: str | None = Field(None, pattern="^(safe|balanced|aggressive)$")   # 2026-12-17 auto-compound from the start
 
 
 @app.post("/api/portfolios/{pid}/live")
@@ -3444,7 +3456,65 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
                 made.append(_deploy_one(c, u, body1, portfolio_id=pid))
             except HTTPException as e:
                 raise HTTPException(e.status_code, f"Q{q['id']} {names[q['id']]}: {e.detail} — nothing was started")
+        if body.compound:
+            _pm_compound(c, pid, u["id"], body.compound, None)
     return {"ok": True, "ids": made}
+
+
+class PmCompIn(Model):
+    on: bool
+    mode: str = Field("safe", pattern="^(safe|balanced|aggressive)$")
+    capital: float | None = Field(None, gt=0, le=1e13)          # the account's money for this portfolio (else the portfolio's capital)
+
+
+def _pm_compound(c, pid, uid, mode, capital):
+    """auto-compounding on for a running portfolio: 1× = the lots running now; the tested rule's parameters (engine/pfcomp.py) from the last
+    analysis' day profits at those lots; the state at the start — written into the portfolio's settings (the live watch steps it each close)"""
+    import numpy as _np
+    from .engine import pfcomp as _pc
+    p = _pm(c, pid, uid)
+    deps = c.execute("SELECT quant_id, lot_mult FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused')",
+                     (pid, uid)).fetchall()
+    if not deps:
+        raise HTTPException(409, "Deploy the portfolio first — the compounder sizes its running deployments")
+    run = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], uid)).fetchone() if p["last_run_id"] else None
+    res = (run or {}).get("result") or {}
+    if res.get("version") != 2:
+        raise HTTPException(409, "Analyse the portfolio first")
+    ids = [q_["id"] for q_ in res["quants"]]
+    lots1 = {int(d["quant_id"]): int(d["lot_mult"]) for d in deps if d["quant_id"] in ids}
+    if not lots1:
+        raise HTTPException(409, "None of the running deployments is in the last analysis — analyse again")
+    vec = _np.array([lots1.get(i, 0) for i in ids], float)
+    P = _np.array(res["matrix"]["pnl"], float)
+    K = _np.array(res["matrix"]["money"], float)
+    C0 = float(capital or p["settings"]["capital"])
+    L = float(p["settings"]["limit"])
+    U = _pc.unit_risk(P @ vec)
+    prm = _pc.params(mode, C0, L, U, min(_pc.F_MAX, 1000.0 / max(1.0, float(vec.max()))), float((K @ vec).max()), vec)
+    st = _pc.start(1, prm)
+    if float(st["f"][0]) <= 0:
+        raise HTTPException(422, "At these lots a bad 3 months could already cross the protected floor — lower the lots or raise the capital")
+    cap = {str(q_["id"]): q_.get("capacity_med") for q_ in res["quants"] if q_.get("capacity_med") is not None}
+    cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm,
+            "state": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}, "lots1": {str(k): v for k, v in lots1.items()},
+            "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"]}
+    c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb), updated_at = now() WHERE id = %s AND user_id = %s",
+              (json.dumps(cmp_), pid, uid))
+    return cmp_
+
+
+@app.post("/api/portfolios/{pid}/compound")
+def pm_compound(pid: int, body: PmCompIn, u=Depends(current)):
+    """owner 2026-12-17: "auto-compound in live … safe, aggressive … never wipe my investment" — on (a mode, the account's money) or off"""
+    _live_user(u)
+    with udb(u) as c:
+        if not body.on:
+            c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound,on}', 'false'::jsonb) WHERE id = %s AND user_id = %s "
+                      "AND settings ? 'compound'", (pid, u["id"]))
+            return {"ok": True, "on": False}
+        cmp_ = _pm_compound(c, pid, u["id"], body.mode, body.capital)
+    return {"ok": True, "on": True, "size": cmp_["state"]["f"][0]}
 
 
 @app.post("/api/portfolios/{pid}")
@@ -3452,8 +3522,12 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
     with udb(u) as c:
         _pm(c, pid, u["id"])
         _pm_check(c, body, u["id"])
+        old = (c.execute("SELECT settings FROM lens_portfolios WHERE id = %s", (pid,)).fetchone() or {}).get("settings") or {}
+        new = body.settings.model_dump()
+        if old.get("compound"):                                  # the live compounder's state is the server's own — never from the page
+            new["compound"] = old["compound"]
         c.execute("UPDATE lens_portfolios SET name = %s, quants = %s, settings = %s, updated_at = now() WHERE id = %s AND user_id = %s",
-                  (body.name, json.dumps([q.model_dump() for q in body.quants]), body.settings.model_dump_json(), pid, u["id"]))
+                  (body.name, json.dumps([q.model_dump() for q in body.quants]), json.dumps(new), pid, u["id"]))
     return {"ok": True, "id": pid}
 
 

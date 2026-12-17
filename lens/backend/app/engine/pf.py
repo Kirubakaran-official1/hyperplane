@@ -26,7 +26,7 @@ from statistics import NormalDist
 import numpy as np
 
 from . import core as K
-from . import pfplay, pfscale
+from . import pfcomp, pfplay, pfscale
 from .pm import _rk, capacity, groups, quant_days, read_volumes, rs, traits
 
 SCHEMA = """
@@ -933,6 +933,14 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     tick(0.985, "The playbook — testing what could earn more")
     play = pfplay.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cov, [cells.get(d, "") for d in days],
                       [f"Q{q['id']}" for q in quants], cap)
+    tick(0.988, "Compounding — every mode on your history and 1,000 made-up years")
+    base_lots = np.array(g0["lots"], float)                                   # 1× = the lots your capital supports (the saved goal's)
+    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM)
+    if comp:
+        comp["base"] = g0["key"]
+        comp["lots1"] = [int(x) for x in base_lots]
+        nxt = pfcomp.lots_at(base_lots, np.array([2.0]), cap)[0]               # can the market fill twice these lots at all?
+        comp["market_bound"] = bool(np.array_equal(nxt, pfcomp.lots_at(base_lots, np.array([1.0]), cap)[0]))
     tick(0.99, "When to scale up")
     scale = pfscale.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cap, now)
     advice = advise(cx, quants, g0, goal_sets, now, m_now, m_now_unseen, auto, play, prof, sides, share, limit, capital, D, first, scale)
@@ -961,7 +969,7 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         "now": {"lots": [int(x) for x in now], "m": named(m_now), "unseen": named(m_now_unseen)},
         "order": order, "corr": [[round(float(corr[a, b]), 3) for b in order] for a in order], "groups": gcards, "eff_bets": round(neff, 2),
         "matrix": {"days": days, "pnl": np.round(P, 2).tolist(), "money": np.round(KM, 0).tolist()},
-        "n_trials": int(n_trials), "auto": auto, "play": play, "advice": advice, "scale": scale,
+        "n_trials": int(n_trials), "auto": auto, "play": play, "advice": advice, "scale": scale, "compound": comp,
         "slippage_q": slip_q, "s0": [float((q["strategy"].get("options") or {}).get("slippage_pct") or 0) for q in quants],
         "share": {"on": share, "sides": sides, "left_out": left_out}, "slippage_pct": slip_pct,
         "cells": {"index": idx_main, "days": [cells.get(d, "") for d in days]},

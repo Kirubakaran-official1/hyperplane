@@ -11,6 +11,7 @@ at that point (cut a quant's lots by half at half its budget, stop it at the ful
                                                                                                                 → safety · pf_dd
 A notice is posted again only when its level rises; back at a new high, it is marked resolved (it waits for you in the Inbox).
 The day's closed P&L of each deployment is kept in live_dep_days (inbox.day_pnl, the day summary's own sums)."""
+import json
 from datetime import date, datetime
 
 import numpy as np
@@ -141,6 +142,7 @@ def check_portfolio(c, pid, market, today, rng=None):
     # live profit since the start reached X × the worst fall at the current size, over ≥ 20 traded days at ≥ 70 % of the backtest's pace, with
     # the live curve above its 20-day average; a step down when the fall from the live high reaches Y × it. Advice only (lots never change here)
     n += _scale(c, p, uid, deps, by_day, cols)
+    n += compound(c, p, deps, market, today)
     # the portfolio together
     if limit > 0 and by_day:
         series = np.array([by_day[k] for k in sorted(by_day)])
@@ -199,6 +201,76 @@ def _scale(c, p, uid, deps, by_day, cols):
                                  f"The next rung: {lots_txt(rungs[k + 1])}. Change the lots on the Live page when you are ready.",
                          "rung": rungs[k + 1]}, {"pm": p["id"]}))
     return 0
+
+
+# ── auto-compounding (owner 2026-12-17): the SAME rule as the tested one (engine/pfcomp.step), one account = this live portfolio. After the
+# close of the portfolio's last market: each closed day's live profit steps the state; the size gives each deployment's lots; a lot change is
+# written only to a deployment that holds nothing overnight (lens-live rebuilds it from the next session) — one that holds a positional
+# trade keeps its lots until it is flat. At the floor: every deployment paused, an alert that rings. ──
+def compound(c, p, deps, market, today):
+    from ..engine import pfcomp as PC
+    cmp_ = (p["settings"] or {}).get("compound") or {}
+    if not cmp_.get("on") or not deps:
+        return 0
+    mks = {"MCX" if (ib.fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE" for d in deps}
+    if market != ("MCX" if "MCX" in mks else "NSE"):              # once a day, after the last of its markets has closed
+        return 0
+    prm = cmp_["params"]
+    st = {k: np.array(v) if isinstance(v, list) else v for k, v in cmp_["state"].items()}
+    st["stopped"] = st["stopped"].astype(bool)
+    st["braked"] = st["braked"].astype(bool)
+    last = cmp_.get("last_day")
+    rows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s "
+                     + ("AND day > %s " if last else "") + "GROUP BY day ORDER BY day",
+                     ([d["dep"] for d in deps], cmp_["start"], today) + ((last,) if last else ())).fetchall()
+    if not rows:
+        return 0
+    f_before = float(st["f"][0])
+    for r in rows:
+        st = PC.step(st, np.array([float(r["pnl"])]), prm)
+    f = float(st["f"][0])
+    lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
+    capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
+    n = 0
+    moved, waiting = [], []
+    for d in deps:
+        q = d.get("quant_id")
+        if q not in lots1:
+            continue
+        want = int(PC.lots_at(np.array([lots1[q]]), np.array([f]), np.array([capq.get(q, 1e9)]))[0][0])
+        if want == int(d.get("lot_mult") or 1) or want < 1:
+            continue
+        carry = bool((d.get("state") or {}).get("carry"))
+        if carry:
+            waiting.append(d["name"])
+            continue
+        c.execute("UPDATE live_deployments SET lot_mult = %s, updated_at = now() WHERE id = %s", (min(1000, want), d["dep"]))
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'lots', %s::jsonb)",
+                  (d["dep"], today, json.dumps({"from": int(d.get("lot_mult") or 1), "to": min(1000, want), "by": "auto-compound", "size": f})))
+        moved.append(f"{d['name']} {int(d.get('lot_mult') or 1)} → {want}")
+    uid = p["user_id"]
+    if bool(st["stopped"][0]):
+        c.execute("UPDATE live_deployments SET status = 'paused', updated_at = now() WHERE portfolio_id = %s AND status = 'running'", (p["id"],))
+        n += int(ib.post(c, uid, "safety", "pf_floor", f"Portfolio “{p['name']}” reached its protected floor — paused",
+                         {"text": f"The account is {_rs(round(float(st['eq'][0])))} against a floor of {_rs(round(prm['C0'] - prm['floor'] * prm['L']))} "
+                                  f"(the {cmp_['mode']} compounder protects the rest of your money). Every deployment of this portfolio is paused. "
+                                  "Look at it again before starting it."}, {"pm": p["id"]}, key=f"pf-floor-{p['id']}", sev="alert") is not None)
+    elif moved or abs(f - f_before) > 1e-9:
+        why = ("a new high — one step up" if f > f_before else "the brake (a fall from the high)" if bool(st["braked"][0])
+               else "the cushion above your protected floor got smaller")
+        n += int(ib.post(c, uid, "live", "pf_comp", f"Auto-compound: “{p['name']}” to {f:g}× — {why}",
+                         {"text": f"Account {_rs(round(float(st['eq'][0])))} (high {_rs(round(float(st['high'][0])))}). New lots from the next session: "
+                                  + ("; ".join(moved) if moved else "no change yet")
+                                  + (f". Waiting until flat (holding overnight): {', '.join(waiting)}." if waiting else "")},
+                         {"pm": p["id"]}, key=f"pf-comp-{p['id']}-{today}", sev="info") is not None)
+    elif waiting:
+        pass
+    cmp_["state"] = {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}
+    cmp_["last_day"] = str(rows[-1]["day"])
+    cmp_.setdefault("log", []).append({"day": str(rows[-1]["day"]), "eq": round(float(st["eq"][0]), 2), "f": f})
+    cmp_["log"] = cmp_["log"][-400:]
+    c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb) WHERE id = %s", (json.dumps(cmp_), p["id"]))
+    return n
 
 
 def check(c, market, today=None):

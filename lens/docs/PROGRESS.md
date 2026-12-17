@@ -23,6 +23,9 @@ _Last updated: 2026-12-17_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-17 **Portfolio manager round 5 — auto-compounding**: Deploy at the top (Paper / Live, the lots on the page, Auto-compound Safe /
+  Balanced / Aggressive); the compounder = one tested rule (profit only, a brake, a protected floor, up only at a new high) for the history,
+  1,000 made-up years and live; the live portfolio card (P&L, lots, the compounder's state). Tests: pfcomp_unit 29, pfcomp_live_unit 10.
 - 2026-12-17 **Portfolio manager round 4 — When to scale up**: what came after each state of the profit curve (more than luck or not), scaling
   rules tested on unseen days (earn your way up, the curve's trend, compounding, the hot-streak trap), today's step + the next, live steps in the
   Inbox only when live matches the backtest; slippage / shared capital follow at once (one "Find the best lots" button), a quant's own slippage,

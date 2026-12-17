@@ -4345,3 +4345,42 @@ slippage … the UI has too many buttons and the buttons are not good".
   preview = the engine's numbers, the shared capital at once then searched with the slippage kept at 1 %, When to scale up: 8 states / 5 rules /
   a rule's curve, recommends says how to scale); `pfscale_watch_unit.py` 4 (no step before 20 live days; step up at the pace + above the average;
   not posted twice; step down after the fall); `pf_unit` 43, `pfwatch_unit` 14 unchanged.
+
+## 2026-12-17 (round 5): Deploy at the top, auto-compounding (tested, live), the live portfolio
+Owner: "where is the deploy button for the portfolio — paper or live? … the best portfolio manager: it holds the data and the P&L … an auto
+compound in live: it tracks my amount in the account and the quants and compounds to the next level by itself with a proper drawdown …
+first proper testing: in any situation it never compounds the wrong way; compounding can bring a loss too … how did compounding work in the
+past, how much drawdown … safe, aggressive … all must be safe, never wipe my investment — the return OF investment matters most".
+- **Deploy** (`#pm-deploy`, top of the result; also "Deploy these lots" in the lots table): the dialog — Paper / Live (+ Shadow), the lots on
+  the page, and **Auto-compound** Off / Safe / Balanced / Aggressive (`PmLiveIn.compound`) with each mode's history + 1,000-year figures.
+- **The compounder** (`engine/pfcomp.py`) — ONE rule (`step`, numpy over any number of accounts) for the backtest, the made-up years and the
+  live account. Size f × the 1× lots (1× = the lots the capital supports — the saved goal's in the report, the deployed lots live):
+  compound only out of profit (base = (C0 + reinvest × profit) ÷ C0; under the start the size stays — a dip must not cut a 1-lot book to 0) ·
+  the brake (half once the fall from the high ≥ brake × the limit, the limit growing with the account) · the protected floor C0 − floor × L,
+  the REAL size (`eff`: whole lots, ≥ 1 a quant) capped so a bad 3 months at 1× (`unit_risk`, 1 in 100 of 2,000 made-up 3-month stretches)
+  can not cross it, at / under it STOP · up only at a new high, +¼ a step, every 5 trading days at most; down at once · ≤ F_MAX 20, ≤ 1,000
+  lots, the money (the busiest day at f ≤ the account), each quant within its market fill. Modes: Safe (reinvest ½, brake 30 %, floor ½ L) ·
+  Balanced (¾, 40 %, ¾ L) · Aggressive (all, 50 %, L). Compared with "No compounding" and "Compound everything (no protection)".
+  Report `compound` {C0, L, U, modes [{hist (end, return, worst fall ₹ / %, lowest vs the start, worst month, steps, stop), boot (1 year: ends
+  under the start, touches the floor; rougher × 1.5 the same; the 5th percentile end), safe, start_f, floor, curve}], recommended (the most
+  return among the safe), market_bound (the market can not fill 2× these lots — said on the page)}. Page `#pm-comp`.
+- **Found by the tests and fixed**: proportional shrinking under the start rounded a 1-lot book to 0 lots after a 0.01 % dip → frozen below
+  the start for ever (47 % of the made-up years on the owner's 1-lot portfolio). Now: under the start the size stays, each quant keeps ≥ 1 lot,
+  and the risk checks use the real size.
+- **Live auto-compounding** (`main._pm_compound`, `POST /api/portfolios/{id}/compound` {on, mode, capital}; `pfwatch.compound`): the state
+  in `settings.compound` {on, mode, start, C0, params, state, lots1, cap, last_day, log} — server-side only (pm_update keeps it; never from
+  the page). After the close of the portfolio's last market: each new closed day of `live_dep_days` steps the state; lots = `lots_at(lots1,
+  f)` written to a deployment only when it holds nothing overnight (`state.carry`; lens-live rebuilds it on `updated_at`), logged as a
+  live event `lots`, an Inbox note (live · `pf_comp`); at the floor every deployment paused + `safety:pf_floor` (rings).
+- **Live portfolio** (`#pm-livebox`, replaces the deployments strip): live profit / drawdown, each deployment's lots and live profit, the
+  compounder's state (size, account, high, floor) with Safe / Balanced / Aggressive, the money for the portfolio, Turn on / off, the last steps.
+  `GET /api/portfolios/{id}` adds `live` {days, by_dep}.
+- **Tests**: `pfcomp_unit.py` 29 — every rule on every day of 600 accounts × 500 days × 3 modes × normal / ×1.5 / ×3 rougher markets (up only
+  at a new high, ¼, 5 days apart · the real size within the floor's cushion · stopped stays stopped · the brake · the profit, the money, the
+  size cap, each quant's market · never frozen at 0 lots), a crash 5 × U (stop + stay stopped), gains then losses (compound-everything ends
+  under no compounding; the protected one does not, keeps the floor, steps down), a 1-lot book after a dip keeps trading, live (1 account) =
+  the batch; `pfcomp_live_unit.py` 10 (laptop DB, paused deployments: on, steps, = the tested rule, a held trade keeps its lots, no step under
+  the high, the floor pauses + rings, off keeps the lots, the state never from the page); `pf_ui.py` (+ Deploy at the top with Safe, the
+  compounder on, the live portfolio card, Turn off, the compounding table); `pfwatch_unit`, `pfscale_watch_unit`, `inbox_unit` unchanged.
+- **On the owner's portfolio 9**: the market already caps these Bank Nifty lots at 1× (`market_bound`) — compounding has no room there; the
+  test account's free lots: Safe +180 % (worst fall 2.4 %), Aggressive +231 % (3.6 %), never under the start, 0 % touched the floor.
