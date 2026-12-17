@@ -63,7 +63,7 @@ export function DeployDialog({ quant, name, positional, onClose }) {
           <label className="fld inl">Name<Info label="About the name">Each Deploy is its own live copy of this quant (its own account, lots and orders) — deploy it as many times as you like. Empty = the quant's name (+ #2, #3 … for more copies).</Info>
             <input id="dp-name" maxLength={80} value={dname} placeholder={name || "The quant's name"} onChange={e => setDname(e.target.value)}/></label>
           <label className="fld inl">Lot multiplier<Info label="About the lot multiplier">Every leg's lots × this number. 1 = the quant's own lots.</Info>
-            <input id="dp-lot" type="number" min={1} max={100} value={lot} onChange={e => setLot(Math.max(1, Math.min(100, +e.target.value || 1)))}/></label></div>
+            <input id="dp-lot" type="number" min={1} max={1000} value={lot} onChange={e => setLot(Math.max(1, Math.min(1000, +e.target.value || 1)))}/></label></div>
         <div className="dp-sec"><h4>Entry timing</h4>
           <label className="fld inl"><span className="dp-lab">Place entry orders<Info label="About entry timing" wide>When the orders that open a position are sent: the trade's legs, an adjustment's new legs and time-of-day entries.
             <table className="info-t" id="dp-entryat-info"><thead><tr><th>Choice</th><th>Decided on</th><th>Order sent</th><th>Same as the backtest?</th></tr></thead>

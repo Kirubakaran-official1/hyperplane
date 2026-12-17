@@ -4223,3 +4223,43 @@ genetic optimization fitness = the gain to the portfolio).
   use the room); `pf_real.py` (the owner's portfolio, read-only); `pf_ui.py` 30 (the test account's 6 quants: buttons, lots = the engine's,
   headline = the engine's profit, every goal within the limit and the capital, edit → follows / back, market switch, unseen, correlation,
   transactions, Make these my lots + reload, the list, phone 400 px, console).
+
+## 2026-12-17 (later): Portfolio intelligence steps 2 – 4 — the auto search, the losing map, Move to live + the live watch, research for the portfolio
+Owner: "continue with the other steps" (plan `~/.claude/plans/jazzy-chasing-wave.md`).
+- **Step 2 — the global auto search** (`pf.auto_search`, `extend`, `best_add`): the person's other finished quants (the analyse job's `others`,
+  now up to 500; loaded only when their backtest covers ≥ 70 % of the portfolio's period — `COVER`), each added to the saved goal's lots
+  (`settings.goal`, within the market's fill) at its best number of lots (1, 2, 3 … then 3 % apart until a rule breaks), kept when the goal's
+  number rises. Left out: quants that lost money, near-copies (correlation > 0.95, `COPY_RHO`) of a portfolio quant or of one already listed.
+  The market limit is read only for the 15 best (`caps_of` → `read_volumes`), which are then scored again within it. Up to 10 listed
+  (`ADD_SHOW`) with what each changes (profit, drawdown, losing months), `fills` (losing months turned positive), its correlation with the
+  portfolio and the kind of day it earns most on; the best set (`ADD_SET` 5) adds them one at a time, each checked with the ones before.
+  Report `auto` {scanned, eligible, goal, base, list, set}. Page `#pm-auto` (Add → the quant joins at its lots and a new analysis runs;
+  "Add all n" for the set).
+- **The losing map**: the market days of the portfolio's main index (its most common one) — `cells` {index, days} — and on the page
+  (`#pm-lose`, in the browser for any lots): profit by kind of day (rising / falling / sideways × calm / wild; the weakest first) and the
+  worst months with the quants that lost most and the month's main kind of day.
+- **Step 3 — Move to live** (`POST /api/portfolios/{id}/live` {mode paper|live, account_id, shadow}): one deployment per quant with lots,
+  named "<portfolio> · <quant>", at the saved lots (`Make these my lots`), `live_deployments.portfolio_id`; all or nothing (one refusal →
+  none made, the transaction rolls back); refused while the portfolio already runs (409). `_deploy_one` = the Deploy button's own checks
+  (`deploy` calls it). Lots per deployment 1 – 1,000 (was 100; DB check widened once in paper.SCHEMA; the Deploy dialog too) — orders are
+  sliced at the freeze quantity (orders.slices). Page: Move to live (`#pm-golive`, `LiveDialog` `#pm-live-modal`), "Running from this
+  portfolio" (`#pm-deps`, links to each deployment); `GET /api/portfolios/{id}` returns `deployments`.
+- **The live watch** (`live/pfwatch.py`, run by `inbox.tick` right after each market's day summary): each portfolio deployment's closed P&L
+  by day is kept in `live_dep_days` (row policy like live_events; `inbox.day_pnl` = the day summary's own sums, shared). Alerts (Inbox,
+  category safety, each its own row in the notification control centre): `pf_qdd` a quant's live fall from its high ≥ its backtest's worst
+  fall at its lots (warn; ≥ 1.5 × alert); `pf_fade` its last 20 traded days under half the backtest's pace on traded days and below 1 in 20
+  of 2,000 resampled stretches of its backtest days; `pf_dd` the portfolio together ≥ 50 % of the drawdown you accept (warn), ≥ 100 % (alert —
+  the only one that rings). A level is posted once (again only when it rises); back at a new high / its pace → resolved (stays until
+  reviewed). The words say what a multi-manager desk does there (halve the lots / stop and look again) — Lens never changes a lot or stops a
+  deployment by itself. Portfolio notices open the portfolio (inbox.jsx: kind `pf_*` → `/pm/<id>`).
+- **Step 4 — research for the portfolio** (`#pm-research`): starts the non-correlated finder (`method genmut` + `corr_refs`, corr target 0.3)
+  from a quant of the portfolio, against the portfolio's other quants on the same instrument (the finder's rule); the default start is a quant
+  whose instrument has another quant in the portfolio; the budget from the admin's search limit (10,000 … 10 lakh). Its result, run as a new
+  quant, is checked by the next analysis's auto search. (A portfolio-wide fitness inside the mutation itself is not built — the finder works
+  pair by pair against each reference.)
+- **Tests** (scratchpad): `pf_unit.py` 37 (+ the auto search: a perfect hedge of the portfolio first, it fills 10 losing months and lowers the
+  drawdown; a copy and a losing quant left out; the best set; the market limit caps the added lots); `pfwatch_unit.py` 14 (laptop DB, the
+  test account, paused deployments: past the backtest's fall warn → alert, no repeat, the portfolio at 50 % / 100 %, fading, resolved at a new
+  high, the control-centre switch, MCX close leaves NSE alone, row policy); `pf_ui.py` 42 (+ the losing map, the auto search on the account's
+  other quants, Add → joined + re-analysed, the finder started and cancelled, Move to live Paper → 4 deployments at their lots, a second one
+  refused, removed); `inbox_unit`, `ring_unit` unchanged.

@@ -490,7 +490,7 @@ class DeployIn(Model):
     name: str | None = Field(None, max_length=80)               # 2026-12-12: one quant, many live copies — each its own name
     mode: str = Field("paper", pattern="^(paper|live)$")
     account_id: int | None = None
-    lot_mult: int = Field(1, ge=1, le=100)
+    lot_mult: int = Field(1, ge=1, le=1000)                     # (2026-12-17: 100 → 1,000 — orders are sliced at the freeze quantity)
     settings: dict = Field(default_factory=dict)
 
 
@@ -580,8 +580,14 @@ def deployment(did: int, u=Depends(current)):
 def deploy(body: DeployIn, u=Depends(current)):
     _live_user(u)
     _rate("deploy", str(u["id"]), 60, 3600)
-    from .live import paper as _paper
     with udb(u) as c:
+        return {"ok": True, "id": _deploy_one(c, u, body)}
+
+
+def _deploy_one(c, u, body, portfolio_id=None):
+    """one deployment (the Live page's Deploy, and each quant of a portfolio's Move to live) → its id; every check of the Deploy button"""
+    from .live import paper as _paper
+    if True:
         q = c.execute("SELECT id, name, strategy FROM lens_quants WHERE id = %s AND user_id = %s", (body.quant_id, u["id"])).fetchone()
         if not q:
             raise HTTPException(404, "Quant not found")
@@ -612,13 +618,13 @@ def deploy(body: DeployIn, u=Depends(current)):
         # quant's settings with its own name, account, lots and orders (tags carry the deployment's id)
         n_copies = c.execute("SELECT count(*) AS n FROM live_deployments WHERE quant_id = %s", (q["id"],)).fetchone()["n"]
         name = (body.name or "").strip() or (q["name"] if not n_copies else f"{q['name']} #{n_copies + 1}")
-        r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings) "
-                      "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb) RETURNING id",
+        r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings, portfolio_id) "
+                      "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s) RETURNING id",
                       (u["id"], q["id"], name[:80], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
-                       body.lot_mult, json.dumps(settings))).fetchone()
+                       body.lot_mult, json.dumps(settings), portfolio_id)).fetchone()
         c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'deployed', %s::jsonb)",
-                  (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult})))
-    return {"ok": True, "id": r["id"]}
+                  (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult, "portfolio_id": portfolio_id})))
+    return r["id"]
 
 
 def _ist_day(ts):
@@ -3387,7 +3393,46 @@ def pm_get(pid: int, u=Depends(current)):
                                     "LEFT JOIN bt_runs r ON r.id = q.last_run_id WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()
         if p["last_run_id"]:
             p["run"] = c.execute(f"SELECT {RUN_COLS}, result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone()
+        p["deployments"] = c.execute("SELECT id, quant_id, name, mode, account_id, lot_mult, status, settings ->> 'shadow' AS shadow, started_at "
+                                     "FROM live_deployments WHERE portfolio_id = %s AND user_id = %s ORDER BY id", (pid, u["id"])).fetchall()
     return p
+
+
+class PmLiveIn(Model):
+    mode: str = Field("paper", pattern="^(paper|live)$")
+    account_id: int | None = None
+    shadow: bool = False                                         # live prices and the broker's checks, no real orders (as on the Live page)
+
+
+@app.post("/api/portfolios/{pid}/live")
+def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
+    """owner 2026-12-17: "save the portfolio, edit, then move the portfolio to live" — one deployment per quant with lots, at its lots, named
+    "<portfolio> · <quant>", carrying the portfolio's id (its alerts and its page read them). All or nothing: one refused quant → none made"""
+    _live_user(u)
+    _rate("deploy", str(u["id"]), 60, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        if c.execute("SELECT 1 FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused', 'stopping')",
+                     (pid, u["id"])).fetchone():
+            raise HTTPException(409, "This portfolio is already running — stop its deployments on the Live page first")
+        picks = [q for q in p["quants"] if int(q.get("size") or 0) > 0]
+        if not picks:
+            raise HTTPException(422, "No quant has lots — choose a goal and press “Make these my lots” first")
+        if any(int(q["size"]) > 1000 for q in picks):
+            raise HTTPException(422, "At most 1,000 lots a quant")
+        names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM lens_quants WHERE id = ANY(%s) AND user_id = %s",
+                                                        ([q["id"] for q in picks], u["id"])).fetchall()}
+        made = []
+        for q in picks:
+            if q["id"] not in names:
+                raise HTTPException(404, f"Q{q['id']} no longer exists — take it out of the portfolio")
+            body1 = DeployIn(quant_id=q["id"], name=f"{p['name']} · {names[q['id']]}"[:80], mode=body.mode, account_id=body.account_id,
+                             lot_mult=int(q["size"]), settings={"shadow": True} if body.shadow and body.mode == "live" else {})
+            try:
+                made.append(_deploy_one(c, u, body1, portfolio_id=pid))
+            except HTTPException as e:
+                raise HTTPException(e.status_code, f"Q{q['id']} {names[q['id']]}: {e.detail} — nothing was started")
+    return {"ok": True, "ids": made}
 
 
 @app.post("/api/portfolios/{pid}")
@@ -3429,7 +3474,7 @@ def pm_analyse(pid: int, u=Depends(current)):
             raise HTTPException(409, "Run these quants' backtests first: " + ", ".join(not_run[:4]))
         size = {q["id"]: q.get("size", 1) for q in p["quants"]}
         others = c.execute("SELECT q.id, q.name, q.last_run_id AS run_id FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id "
-                           "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 200",
+                           "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 500",
                            (u["id"], ids)).fetchall()
         job = {"portfolio_id": pid, **p["settings"],
                "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": size[i]} for i in ids],

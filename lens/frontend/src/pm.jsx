@@ -94,7 +94,16 @@ function PmPage({ id }) {
       setPicks(np); if (goal) setSet(s => ({ ...s, goal })); await load(); return true;
     } catch (e) { setErr(e.message); return false; }
   };
+  // the auto search's Add (step 2): the quants join at their lots, then a new analysis
+  const addQuants = async list => {
+    const np = [...picks, ...list.filter(a => !picks.some(x => x.id === a.id)).map(a => ({ id: a.id, size: a.lots }))];
+    setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${id}`, { method: "POST", json: body(np) }); setPicks(np); await api(`/api/portfolios/${id}/analyse`, { method: "POST", json: {} }); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const [live, setLive] = useState(false);
   if (!isNew && !p) return <p className="muted">{err || "Loading…"}</p>;
+  const deps = (p && p.deployments) || [], onLive = deps.filter(d => ["running", "paused", "stopping"].includes(d.status));
   const res = p && p.run && p.run.status === "done" ? p.run.result : null;
   const fresh = res && JSON.stringify(res.quants.map(q => q.id).sort()) === JSON.stringify(picks.map(q => q.id).sort())
     && res.settings.capital === p.settings.capital && res.settings.limit === p.settings.limit;
@@ -104,7 +113,15 @@ function PmPage({ id }) {
       <h3 id="pm-name">{name}</h3>
       {!isNew && !edit && <button type="button" className="sm" id="pm-edit" onClick={() => setEdit(true)}>Edit quants or settings</button>}
       {!isNew && !edit && <button type="button" className="primary sm" id="pm-again" disabled={busy || running} onClick={() => save(true)}>{running ? "Analysing…" : "Analyse again"}</button>}
+      {!isNew && !edit && <button type="button" className="sm" id="pm-golive" disabled={!!onLive.length || !picks.some(x => +x.size > 0)}
+        title={onLive.length ? "Already running — see below" : ""} onClick={() => setLive(true)}>Move to live</button>}
     </div>
+    {!!deps.length && <div className="card c-pad pm-deps" id="pm-deps"><div className="pm-sh"><h4>Running from this portfolio</h4><Info>The deployments made by
+      “Move to live” — one per quant, at its lots. Stop or pause each on the Live page. Lens watches them at each close and writes to your Inbox when a quant
+      fades, when it falls past its backtest's worst fall, and when the portfolio uses half (then all) of the drawdown you accept.</Info></div>
+      <div className="pm-dep-l">{deps.map(d => <a key={d.id} href={`/live/${d.id}`} data-dep={d.id} className={`pm-dep ${d.status}`} onClick={e => { e.preventDefault(); go(`/live/${d.id}`); }}>
+        <b>{d.name}</b><small>{d.mode === "live" ? (d.shadow ? "Shadow" : "Live") : "Paper"} · {d.lot_mult} lots · {d.status}</small></a>)}</div></div>}
+    {live && <LiveDialog pid={id} picks={picks} quants={quants} onClose={() => setLive(false)} onDone={async () => { setLive(false); await load(); }}/>}
     {err && <div className="err" id="pm-err">{err}</div>}
     {(edit || isNew) && <Setup quants={quants} name={name} setName={setName} picks={picks} setPicks={setPicks} set_={set_} setSet={setSet} limit={limit}
       busy={busy} onGo={() => save(true)} onCancel={isNew ? null : () => { setEdit(false); load(); }}/>}
@@ -112,7 +129,7 @@ function PmPage({ id }) {
       <div className="pm-prog"><i style={{ width: `${Math.round(100 * (p.run_progress || 0))}%` }}/></div></div>}
     {p && p.run_status === "failed" && <div className="err" id="pm-failed">The analysis stopped: {p.run_message}</div>}
     {res && !running && (res.version === 2
-      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} key={p.last_run_id}/>
+      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} onAdd={addQuants} busy={busy} key={p.last_run_id}/>
       : <div className="card c-pad" id="pm-old">This analysis was made by the older engine — press <b>Analyse again</b> for the new one.</div>)}
   </div>);
 }
@@ -205,7 +222,7 @@ function numbersOf(res, lots, risk) {
 }
 
 // ── the report ──
-function Report({ res, p, stale, onSave }) {
+function Report({ res, p, stale, onSave, onAdd, busy: pageBusy }) {
   const S = res.settings, cap = S.capital, lim = S.limit, Q = res.quants.length;
   const hasFree = !!res.goals_free;
   const [free, setFree] = useState(false);
@@ -289,6 +306,12 @@ function Report({ res, p, stale, onSave }) {
         try { if (await onSave(Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])), custom || !g ? null : g.key)) setSaved(`Saved: these are now your lots${g && !custom ? ` · ${g.name} opens first` : ""}.`); }
         finally { setBusy(false); } }}/>
 
+    <LoseMap res={res} lots={lots} label={label}/>
+
+    {res.auto && <AutoSearch res={res} onAdd={onAdd} busy={pageBusy}/>}
+
+    <Research res={res}/>
+
     <Unseen res={res} g={g} custom={!!custom}/>
 
     <details className="card c-pad" id="pm-corr"><summary><b>How the quants move together</b> <span className="muted">· {res.eff_bets} independent bets among {Q} quants</span></summary>
@@ -327,6 +350,136 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
           <td><span className={d[0]}>{d[1]}</span>{q.decay.pace != null && <small className="pm-what">recent pace {Math.round(100 * q.decay.pace)} % of before</small>}</td>
           <td><small>{q.best_cell ? <span className="up">{cellTxt(q.best_cell)}</span> : "—"}{q.worst_cell ? <> · <span className="down">{cellTxt(q.worst_cell)}</span></> : ""}</small></td></tr>; })}</tbody></table></div>
   </div>);
+}
+
+// ── where the portfolio loses (step 2): by the main index's market days, and the worst months with the quants that lost in them ──
+function LoseMap({ res, lots, label }) {
+  const M = res.matrix, cells = (res.cells && res.cells.days) || [], D = M.days.length, Q = lots.length;
+  const x = useMemo(() => {
+    const s = new Float64Array(D), by = {}, mon = new Map();
+    for (let t = 0; t < D; t++) {
+      let a = 0; const r = M.pnl[t], per = [];
+      for (let i = 0; i < Q; i++) { const v = lots[i] ? lots[i] * r[i] : 0; a += v; per.push(v); }
+      s[t] = a;
+      const k = cells[t];
+      if (k) { const o = by[k] || (by[k] = { days: 0, pnl: 0, lose: 0 }); o.days++; o.pnl += a; if (a < 0) o.lose++; }
+      const m = M.days[t].slice(0, 7), mo = mon.get(m) || { pnl: 0, q: new Array(Q).fill(0), cells: {} };
+      mo.pnl += a; per.forEach((v, i) => { mo.q[i] += v; }); if (k) mo.cells[k] = (mo.cells[k] || 0) + 1; mon.set(m, mo);
+    }
+    const rows = Object.entries(by).map(([k, o]) => ({ k, ...o, day: o.pnl / o.days })).sort((a, b) => a.day - b.day);
+    const losing = [...mon.entries()].filter(([, o]) => o.pnl < 0).sort((a, b) => a[1].pnl - b[1].pnl).slice(0, 8).map(([m, o]) => ({
+      m, pnl: o.pnl, who: o.q.map((v, i) => [v, i]).filter(([v]) => v < 0).sort((a, b) => a[0] - b[0]).slice(0, 3),
+      cell: Object.entries(o.cells).sort((a, b) => b[1] - a[1])[0]?.[0] }));
+    return { rows, losing, months: mon.size, nLose: [...mon.values()].filter(o => o.pnl < 0).length };
+  }, [res, lots.join(",")]);
+  const idx = res.cells && res.cells.index;
+  return (<div className="card c-pad" id="pm-lose">
+    <div className="pm-sh"><h4>Where it loses</h4><Info>At {label}: the portfolio's profit by the kind of market day of {idx} (its index rising / falling / sideways — the close
+      against its 20-day average and that average's slope — and calm or wild — the day's range against the 60 days before), and the months that ended in a loss with
+      the quants that lost most in them. A quant that earns on the weakest kind of day is what fills the losing months — the auto search below looks for it.</Info>
+      <span className="muted">{x.nLose} of {x.months} months lost</span></div>
+    <div className="pm-two-c">
+      <div className="tw"><table className="t" id="pm-lose-cells"><thead><tr><th>{idx} days</th><th className="num">Days</th><th className="num">Profit</th><th className="num">A day</th><th className="num">Losing days</th></tr></thead>
+        <tbody>{x.rows.map((r, i) => <tr key={r.k} data-cell={r.k} className={i === 0 && r.day < 0 ? "pm-weak" : ""}>
+          <td>{cellTxt(r.k)}{i === 0 ? <small className="pm-what">weakest</small> : null}</td><td className="num">{n0(r.days)}</td>
+          <td className={`num ${r.pnl >= 0 ? "up" : "down"}`}>{rs(r.pnl)}</td><td className={`num ${r.day >= 0 ? "up" : "down"}`}>{rs(r.day)}</td>
+          <td className="num">{pc(100 * r.lose / r.days, 0)}</td></tr>)}
+          {!x.rows.length && <tr><td colSpan={5} className="empty">No daily candles of {idx} for these days.</td></tr>}</tbody></table></div>
+      <div className="tw"><table className="t" id="pm-lose-months"><thead><tr><th>Losing month</th><th className="num">Loss</th><th>Lost most</th></tr></thead>
+        <tbody>{x.losing.map(r => <tr key={r.m} data-m={r.m}><td>{monTxt(r.m)}{r.cell ? <small className="pm-what">mostly {cellTxt(r.cell)} days</small> : null}</td>
+          <td className="num down">{rs(r.pnl)}</td><td><small>{r.who.map(([v, i]) => `Q${res.quants[i].id} ${rs(v)}`).join(" · ")}</small></td></tr>)}
+          {!x.losing.length && <tr><td colSpan={3} className="empty up">No losing month at these lots.</td></tr>}</tbody></table></div>
+    </div>
+  </div>);
+}
+
+// ── the global auto search (step 2): the person's other quants that make this portfolio better, each at its best lots ──
+function AutoSearch({ res, onAdd, busy }) {
+  const a = res.auto, goal = (res.goals.find(g => g.key === a.goal) || {}).name || a.goal, base = a.base;
+  const ask = list => window.confirm(`Add ${list.map(x => `Q${x.id} (${x.lots} lots)`).join(", ")} to this portfolio and analyse again?`) && onAdd(list);
+  const setIds = a.set ? a.set.add : [];
+  return (<div className="card c-pad" id="pm-auto">
+    <div className="pm-sh"><h4>Quants that would make it better</h4><Info>Lens read your other {a.scanned} finished quants; {a.eligible} cover most of this portfolio's days, make
+      money and are not near-copies of a quant in it. Each was added to the {goal} lots at its own best number of lots (within what the market can fill) and kept only
+      when it lifts the {goal} goal — the list shows what it changes. <b>Fills</b>: losing months it turns into profit. The best set adds them one at a time, each checked
+      with the ones before.</Info><span className="muted">{a.scanned} quants scanned · on {goal}</span></div>
+    {!a.list.length ? <p className="muted" id="pm-auto-none">{a.eligible ? `None of your other quants makes this portfolio better on ${goal}.` : `None of your other ${a.scanned} quants has a finished backtest over most of this portfolio's days (${fmtD(res.period.from)} → ${fmtD(res.period.to)}).`} New quants made by the research below are checked at the next analysis.</p> : <>
+      {a.set && setIds.length > 1 && <div className="pm-autoset" id="pm-auto-set"><span>Best together: {setIds.map(x => <b key={x.id}>Q{x.id} × {x.lots}</b>)}</span>
+        <span>profit <b className="up">{rs(base.profit)} → {rs(a.set.m.profit)}</b> · drawdown {rs(base.dd)} → {rs(a.set.m.dd)} · losing months {Math.round(base.losing_months)} → {Math.round(a.set.m.losing_months)}</span>
+        <button type="button" className="primary sm" id="pm-auto-addset" disabled={busy} onClick={() => ask(setIds)}>Add all {setIds.length}</button></div>}
+      <div className="tw"><table className="t pm-t" id="pm-auto-t"><thead><tr><th>Quant</th><th className="num">Lots</th><th className="num">Profit</th><th className="num">Drawdown</th>
+        <th className="num">Losing months</th><th className="num">Fills</th><th className="num">Moves with it <Info>Correlation of its daily profit with the portfolio's at these lots: below 0 it tends to win when the portfolio loses.</Info></th><th>Earns most on</th><th/></tr></thead>
+        <tbody>{a.list.map(x => <tr key={x.id} data-add={x.id}>
+          <td><a href={`/quants/${x.id}`} onClick={e => { e.preventDefault(); go(`/quants/${x.id}`); }}><b>Q{x.id}</b> {x.name}</a><span className="pm-what">{x.what}</span></td>
+          <td className="num">{x.lots}{x.capacity_med != null && <small className="pm-what">market {n0(x.capacity_med)}</small>}</td>
+          <td className="num up">+{rs(x.gain.profit)}</td><td className={`num ${x.gain.dd <= 0 ? "up" : "down"}`}>{x.gain.dd <= 0 ? "−" : "+"}{rs(Math.abs(x.gain.dd))}</td>
+          <td className={`num ${x.gain.losing_months <= 0 ? "up" : "down"}`}>{x.gain.losing_months > 0 ? "+" : ""}{x.gain.losing_months}</td>
+          <td className="num">{x.fills}</td><td className="num">{x.corr.toFixed(2)}</td><td><small>{cellTxt(x.best_cell) || "—"}</small></td>
+          <td><button type="button" className="sm" data-addq={x.id} disabled={busy} onClick={() => ask([{ id: x.id, lots: x.lots }])}>Add</button></td></tr>)}</tbody></table></div></>}
+  </div>);
+}
+
+// ── research for the portfolio (step 4): the non-correlated finder, started from one of its quants against the portfolio's quants of the same
+// instrument — its result is a new quant that the next analysis's auto search checks ──
+function Research({ res }) {
+  const [lim, setLim] = useState(null), [start, setStart] = useState(() => (res.quants.find(q => res.quants.some(o => o.id !== q.id && o.index === q.index)) || res.quants[0]).id), [budget, setBudget] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => { api("/api/bt/info").then(i => setLim(i.opt_limits || null)).catch(() => setLim(null)); }, []);
+  const q0 = res.quants.find(q => q.id === +start) || res.quants[0];
+  const refs = res.quants.filter(q => q.id !== q0.id && q.index === q0.index).slice(0, 10);
+  const max = lim ? lim.combos : 0, opts = [10000, 50000, 100000, 500000, 1000000].filter(v => v <= max);
+  const b = budget || (opts.includes(100000) ? 100000 : opts[opts.length - 1]);
+  const go_ = async () => {
+    setErr(""); setBusy(true);
+    try {
+      const r = await api(`/api/quants/${q0.id}/optimise`, { method: "POST", json: { method: "genmut", budget: b, corr_refs: refs.map(q => q.id), corr_target: 0.3 } });
+      go(`/quants/${q0.id}/optimise?job=${r.id}`);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (<div className="card c-pad" id="pm-research">
+    <div className="pm-sh"><h4>Find a quant this portfolio needs</h4><Info>Starts the non-correlated finder (the genetic mutation and optimization in stages) from one of the portfolio's
+      quants: it searches for a quant of the same kind (same instrument, same legs) whose daily profit does not move with the portfolio's other quants on that instrument
+      (correlation at most 0.3) and that is better in every way than its start. A quant like that is what fills the losing months. When it finishes, run its result as a new
+      quant — the next “Analyse again” checks it in “Quants that would make it better”.</Info></div>
+    <div className="pm-row" id="pm-res-row">
+      <label className="fld inl">Start from <select id="pm-res-start" value={q0.id} onChange={e => setStart(+e.target.value)}>
+        {res.quants.map(q => <option key={q.id} value={q.id}>Q{q.id} {q.name}</option>)}</select></label>
+      <label className="fld inl">Settings to test <select id="pm-res-budget" value={b || ""} onChange={e => setBudget(+e.target.value)} disabled={!opts.length}>
+        {opts.map(v => <option key={v} value={v}>{v.toLocaleString("en-IN")}</option>)}</select></label>
+      <button type="button" className="primary sm" id="pm-res-go" disabled={busy || !refs.length || !opts.length} onClick={go_}>Start the finder</button></div>
+    <small className="muted" id="pm-res-note">{!refs.length ? `No other quant of ${q0.index} in this portfolio — the finder needs at least one to stay away from.`
+      : `Stays away from ${refs.map(q => `Q${q.id}`).join(", ")} (${q0.index}).`}{lim && !opts.length ? " Your search limit is under 10,000 settings — the admin can raise it." : ""}</small>
+    {err && <div className="err">{err}</div>}
+  </div>);
+}
+
+// ── Move to live (step 3): one deployment per quant with lots, at its lots ──
+function LiveDialog({ pid, picks, quants, onClose, onDone }) {
+  const [acc, setAcc] = useState(null), [mode, setMode] = useState("paper"), [aid, setAid] = useState(""), [shadow, setShadow] = useState(false), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => { api("/api/brokers").then(r => { setAcc(r.accounts); if (r.accounts.length) setAid(String(r.accounts[0].id)); }).catch(e => setErr(e.message)); }, []);
+  const byId = Object.fromEntries((quants || []).map(x => [x.id, x]));
+  const on = picks.filter(x => +x.size > 0), a = (acc || []).find(x => String(x.id) === aid);
+  const start = async () => {
+    setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${pid}/live`, { method: "POST", json: { mode, account_id: mode === "live" ? +aid : null, shadow: mode === "live" && shadow } }); await onDone(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (<div className="modal-bg" onClick={onClose}><div className="modal" role="dialog" aria-label="Move to live" id="pm-live-modal" onClick={e => e.stopPropagation()}>
+    <div className="modal-h"><h3>Move this portfolio to live</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+    <div className="c-pad">
+      <p className="muted">One deployment per quant at the lots saved with the portfolio (“Make these my lots”). All start together, or none.</p>
+      <div className="seg" id="pm-live-mode">{[["paper", "Paper"], ["live", "Live"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</div>
+      {mode === "live" && <div className="pm-live-acc">
+        {acc && !acc.length ? <p className="dp-warn">No broker account yet — add one on the Brokers page.</p> :
+          <label className="fld inl">Broker account <select id="pm-live-acc" value={aid} onChange={e => setAid(e.target.value)}>
+            {(acc || []).map(x => <option key={x.id} value={x.id}>{x.name} {x.client_id}{x.connected ? "" : " · not signed in today"}</option>)}</select></label>}
+        <label className="chk" id="pm-live-shadow-l"><input type="checkbox" id="pm-live-shadow" checked={shadow} onChange={e => setShadow(e.target.checked)}/> Shadow — live prices and the broker's checks, no real orders</label>
+        {a && !shadow && <p className="dp-warn">Real orders on {a.name} {a.client_id} for every quant below.</p>}</div>}
+      <div className="tw"><table className="t" id="pm-live-t"><thead><tr><th>Quant</th><th className="num">Lots</th></tr></thead>
+        <tbody>{on.map(x => <tr key={x.id}><td><b>Q{x.id}</b> {byId[x.id] ? byId[x.id].name : ""}</td><td className="num">{x.size}</td></tr>)}</tbody></table></div>
+      {err && <div className="err" id="pm-live-err">{err}</div>}
+      <div className="pm-foot"><button type="button" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary" id="pm-live-go" disabled={busy || !on.length || (mode === "live" && !aid)} onClick={start}>{busy ? "Starting…" : `Start ${on.length} deployments`}</button></div>
+    </div></div></div>);
 }
 
 // ── tested on days it never saw: the goal's method run on the first 70 % only, then the last 30 % ──

@@ -460,8 +460,143 @@ def cell_words(k):
     return f"{CELL_TXT[a]}, {CELL_TXT[b]} days"
 
 
+# ── step 2 (owner 2026-12-17: "a global auto search — scan all the quants in the db and bring the best quant that really impacts the
+# portfolio"): every other finished quant of the person, each added at its best lots to the portfolio's lots of the chosen goal ──
+COVER = 0.7                    # a candidate must have traded over at least 70 % of the portfolio's days
+ADD_SHOW, ADD_SET = 10, 5      # the list · the best set added together (one by one, each re-checked with the ones before)
+COPY_RHO = 0.95                # a near-copy of a quant already in the portfolio (or of one listed)
+
+
+def extend(cx, cols):
+    """the context with extra quants: cols = [(P, LO, KM, KW, cap)] each one column; the correlation shrunk again; a new quant joins the
+    group of the quant it moves with most when that is ≥ 0.5, else its own group"""
+    P = np.hstack([cx.P] + [c_[0] for c_ in cols])
+    LO = np.hstack([cx.LO] + [c_[1] for c_ in cols])
+    KM = np.hstack([cx.KM] + [c_[2] for c_ in cols])
+    KW = np.concatenate([cx.KW] + [c_[3] for c_ in cols], axis=1)
+    cov, _ = shrunk(P)
+    raw = np.nan_to_num(np.corrcoef(P.T)) if P.shape[0] > 1 else np.eye(P.shape[1])
+    grp = list(cx.grp)
+    ng = cx.ng
+    for k in range(len(cols)):
+        j = cx.Q + k
+        r = raw[j, :j]
+        b = int(np.argmax(r)) if j else 0
+        if j and r[b] >= 0.5:
+            grp.append(grp[b])
+        else:
+            grp.append(ng)
+            ng += 1
+    cap = np.concatenate([cx.cap, [c_[4] for c_ in cols]])
+    return Ctx(P, LO, KM, KW, cx.mon, cov, np.array(grp, np.int32), cap, cx.par)
+
+
+def best_add(cx, base, cols, goal, fr=0.0):
+    """the last quant of cols added to `base` lots: its lots 1, 2, 3 … (3 % apart past 30) until a rule breaks — the lots with the goal's best
+    number → (lots, numbers) or (0, None) when no lots help"""
+    ex = extend(cx, cols)
+    n = np.concatenate([base, np.zeros(len(cols))])
+    j = len(n) - 1
+    m0 = evaluate(ex, n, goal, floor_rate=fr)
+    best_k, best_m, miss, k = 0, m0, 0, 1
+    while k <= min(ex.cap[j], 1e6) and miss < 6:
+        n[j] = k
+        m = evaluate(ex, n, goal, floor_rate=fr)
+        if m[16] > 0.5:
+            miss = 0
+            if m[15] > best_m[15]:
+                best_k, best_m = k, m
+        else:
+            miss += 1
+        k = k + 1 if k < 30 else int(math.ceil(k * 1.03))
+    return best_k, (best_m if best_k else None)
+
+
+def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
+    """→ the quants that make the portfolio better (one by one at their best lots) and the best set of them added together"""
+    D = len(days)
+    m_base = evaluate(cx, base, goal, floor_rate=fr)
+    s_base = cx.P @ base
+    ms_base = np.bincount(cx.mon, weights=s_base)
+    losing = ms_base < 0
+    own_cols = [cx.P[:, j] for j in range(cx.Q)]
+    cand = []
+    for o in others:
+        P1, LO1, KM1, KW1, _ = build([o], days)
+        cover = sum(1 for d in o["run_days"] if days[0] <= d <= days[-1]) / max(D, 1)
+        if cover < COVER or P1[:, 0].sum() <= 0 or P1[:, 0].std() == 0:
+            continue
+        x = P1[:, 0]
+        near = [quants[j]["id"] for j, col in enumerate(own_cols) if col.std() > 0 and np.corrcoef(col, x)[0, 1] > COPY_RHO]
+        if near:
+            continue
+        cand.append({"o": o, "col": (P1, LO1, KM1, KW1, INF)})
+    scored = []
+    for i, cd in enumerate(cand):
+        if i % 20 == 0:
+            tick(0.955 + 0.03 * i / max(len(cand), 1), f"The auto search — {i} of {len(cand)} of your other quants")
+        k, m = best_add(cx, base, [cd["col"]], goal, fr)
+        if k and m[15] > m_base[15]:
+            scored.append((m[15], cd, k, m))
+    scored.sort(key=lambda t: -t[0])
+    top = scored[:ADD_SHOW + 5]
+    # the market limit for the ones near the top (reading the volumes of every quant would take long): re-scored within it
+    caps = caps_of([t[1]["o"] for t in top]) if top else {}
+    out, kept_cols = [], []
+    for _j, cd, _k, _m in top:
+        capk = caps.get(cd["o"]["id"])
+        cap_v = INF if capk is None else max(1.0, float(math.floor(capk)))
+        col = cd["col"][:4] + (cap_v,)
+        k, m = best_add(cx, base, [col], goal, fr)
+        if not k or m[15] <= m_base[15]:
+            continue
+        x = col[0][:, 0]
+        if any(np.corrcoef(x, y)[0, 1] > COPY_RHO for y in kept_cols):
+            continue
+        kept_cols.append(x)
+        mx = np.bincount(cx.mon, weights=k * x, minlength=len(ms_base))
+        fills = int(((ms_base < 0) & (ms_base + mx >= 0)).sum())
+        helps = int((losing & (mx > 0)).sum())
+        rho = float(np.corrcoef(s_base, x)[0, 1]) if s_base.std() > 0 else 0.0
+        cl = defaultdict(lambda: [0.0, 0])
+        for i, dd in enumerate(days):
+            if cells.get(dd):
+                cl[cells[dd]][0] += float(x[i])
+                cl[cells[dd]][1] += 1
+        best_cell = max(((v[0] / v[1], kk) for kk, v in cl.items() if v[1] >= 20), default=(0, None))[1]
+        o = cd["o"]
+        out.append({"id": o["id"], "name": o["name"], "what": traits(o["strategy"], o["trades"])["text"], "lots": int(k), "capacity_med": capk,
+                    "m": named(m), "corr": round(rho, 2), "fills": fills, "helps": helps, "best_cell": best_cell,
+                    "gain": {"score_pct": round(100 * (m[15] - m_base[15]) / max(abs(m_base[15]), 1e-9), 1), "profit": round(m[0] - m_base[0], 0),
+                             "dd": round(m[1] - m_base[1], 0), "losing_months": int(m[4] - m_base[4])},
+                    "_col": col})
+        if len(out) == ADD_SHOW:
+            break
+    # the best set: added one at a time, each at its best lots with the ones before already in
+    chosen, cols, n_cur, m_cur = [], [], base.copy(), m_base
+    for _ in range(min(ADD_SET, len(out))):
+        best = None
+        for it in out:
+            if it["id"] in [c_["id"] for c_ in chosen]:
+                continue
+            ex = extend(cx, cols)
+            k, m = best_add(ex, n_cur, [it["_col"]], goal, fr)
+            if k and m[15] > m_cur[15] and (best is None or m[15] > best[2][15]):
+                best = (it, k, m)
+        if not best:
+            break
+        it, k, m = best
+        chosen.append({"id": it["id"], "lots": int(k)})
+        cols.append(it["_col"])
+        n_cur, m_cur = np.concatenate([n_cur, [k]]), m
+    for it in out:
+        it.pop("_col")
+    return {"scanned": len(others), "eligible": len(cand), "goal": goal, "base": named(m_base), "list": out,
+            "set": {"add": chosen, "m": named(m_cur)} if chosen else None}
+
+
 # ── the analysis ──
-def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None):
+def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, others=(), caps_of=None, scanned=None):
     t0 = t0 or time.monotonic()
     tick = (lambda f, msg: progress(f, msg)) if progress else (lambda f, msg: True)
     capital, limit = float(settings["capital"]), float(settings["limit"])
@@ -558,6 +693,18 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None):
         out.sort(key=lambda g: CODE[g["key"]])
         goal_sets[mode] = out
     now = np.array([max(0, int(q.get("size_now", 1))) for q in quants], float)
+    # the market days of the portfolio's main index (the most quants' index) — the losing map and the auto search read them
+    idx_main = max({q["strategy"].get("index") for q in quants}, key=lambda i: sum(1 for q in quants if q["strategy"].get("index") == i))
+    cells = reg_by_index.get(idx_main) or {}
+    # 3 · the auto search, on the saved goal's lots within the market's fill
+    goal0 = settings.get("goal") if settings.get("goal") in CODE else "balanced"
+    g0 = next(g for g in goal_sets["fill"] if g["key"] == goal0)
+    fr0 = FLOOR * next(g for g in goal_sets["fill"] if g["key"] == "balanced")["m"]["profit"] / D if goal0 in FLOOR_GOALS else 0.0
+    auto = None
+    if scanned is not None:                                       # (the person's other finished quants; those covering too few days are not loaded)
+        tick(0.955, f"The auto search — {len(others)} of your other quants")
+        auto = auto_search(cx, quants, others, days, np.array(g0["lots"], float), goal0, cells, fr0, tick, caps_of or (lambda os_: {}))
+        auto["scanned"] = int(scanned)
     m_now = evaluate(cx, now, "balanced")
     m_now_unseen = evaluate(cx, now, "balanced", first, D)
     tick(0.95, "The report")
@@ -585,7 +732,8 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None):
         "now": {"lots": [int(x) for x in now], "m": named(m_now), "unseen": named(m_now_unseen)},
         "order": order, "corr": [[round(float(corr[a, b]), 3) for b in order] for a in order], "groups": gcards, "eff_bets": round(neff, 2),
         "matrix": {"days": days, "pnl": np.round(P, 2).tolist(), "money": np.round(KM, 0).tolist()},
-        "n_trials": int(n_trials),
+        "n_trials": int(n_trials), "auto": auto,
+        "cells": {"index": idx_main, "days": [cells.get(d, "") for d in days]},
     }
 
 
@@ -614,5 +762,27 @@ def run(c, job, progress=None, user_id=None, threads=1):
     for q in quants:
         q["capacity"], q["capacity_med"], _ = capacity(q["trades"], q["strategy"].get("index"),
                                                        lambda s_, d_, ref, mi: vols.get((s_, d_, _rk(ref), int(mi))), fill)
-    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget") if k in job}
-    return analyse(c, quants, settings, int(job.get("n_trials") or len(quants)), threads, progress, t0)
+    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal") if k in job}
+    # the auto search's candidates: the person's other finished quants whose backtest covers most of the portfolio's period
+    first_d = max(q["run_days"][0] for q in quants)
+    last_d = min(q["run_days"][-1] for q in quants)
+    others = []
+    oj = {o["run_id"]: o for o in (job.get("others") or [])[:500]}
+    if oj:
+        tick(0.33, f"Reading your other {len(oj)} quants for the auto search")
+        span = (date.fromisoformat(last_d) - date.fromisoformat(first_d)).days
+        lo_ = (date.fromisoformat(first_d) + timedelta(days=int(span * (1 - COVER)))).isoformat()
+        hi_ = (date.fromisoformat(last_d) - timedelta(days=int(span * (1 - COVER)))).isoformat()
+        for r in c.execute("SELECT id, strategy, result -> 'run_days' AS run_days, trades FROM bt_runs WHERE id = ANY(%s) AND status = 'done' "
+                           "AND (result -> 'run_days' ->> 0) <= %s AND (result -> 'run_days' ->> -1) >= %s" + own,
+                           (list(oj), lo_, hi_) + ((user_id,) if own else ())).fetchall():
+            if r["trades"] and r["run_days"]:
+                o = oj[r["id"]]
+                others.append({"id": o["id"], "name": o["name"], "strategy": r["strategy"], "trades": r["trades"], "run_days": r["run_days"]})
+
+    def caps_of(qs):
+        """the market limit (typical fill) of a few candidates: their trades' volumes read like the portfolio's"""
+        v = read_volumes(qs, None, int(job.get("window", 3)))
+        return {q_["id"]: capacity(q_["trades"], q_["strategy"].get("index"), lambda s_, d_, ref, mi: v.get((s_, d_, _rk(ref), int(mi))), fill)[1]
+                for q_ in qs}
+    return analyse(c, quants, settings, int(job.get("n_trials") or len(quants)), threads, progress, t0, others, caps_of, scanned=len(oj))

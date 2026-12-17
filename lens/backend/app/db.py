@@ -37,6 +37,7 @@ OWN = {                                  # table → the condition that makes a 
     "opt_checkpoints": f"run_id IN (SELECT id FROM bt_runs WHERE user_id = {UID_SQL})",
     "live_events": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",
     "live_commands": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",
+    "live_dep_days": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",   # the portfolio watch's daily P&L (2026-12-17)
     "live_orders": f"(account_id IN (SELECT id FROM live_accounts WHERE user_id = {UID_SQL}) OR dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL}))",
     "live_checks": f"account_id IN (SELECT id FROM live_accounts WHERE user_id = {UID_SQL})",
 }
@@ -253,6 +254,8 @@ def init_db():
         _run(c, live_hub.SCHEMA)
         from .live import paper as live_paper             # Lens Live: deployments (Paper / Live) and their events (2026-12-11)
         _run(c, live_paper.SCHEMA)
+        from .live import pfwatch                         # the live portfolios' daily P&L (2026-12-17)
+        _run(c, pfwatch.SCHEMA)
         from .engine import kb as tpl_kb                  # the template agent's knowledge base (2026-12-10; per person since 2026-12-15)
         _run(c, tpl_kb.SCHEMA)
         _run(c, tpl_kb.SCHEMA_PER_USER)

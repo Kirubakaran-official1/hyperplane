@@ -199,6 +199,8 @@ function Detail({ x, go, onChange, onBack, onPrev, onNext, pos }) {
   };
   const help = x.cat === "broker" ? ["The broker's session ends every day (SEBI's daily sign-in). Sign in on the Brokers page; Lens also tries by itself.", "/brokers", "Open Brokers"]
     : x.cat === "data" ? ["Fyers and Dhan are connected in Hyperplane ⚙ Admin → Lens admin → Fyers login / Dhan login.", null, null]
+    : x.cat === "safety" && /^pf_/.test(x.kind || "") ? ["The portfolio's page shows every quant at its lots; the Live page each deployment's own trades.",
+      (x.ref || {}).pm ? `/pm/${x.ref.pm}` : "/pm", "Open the portfolio"]
     : x.cat === "safety" ? ["The run page shows its orders, positions and the broker's own words.", (x.ref || {}).dep ? `/live/${x.ref.dep}` : "/live", "Open Live"]
     : ["Every live and paper trade, sign-in reminder and research result comes here. What comes, and what reaches your phone, is set in the notification control centre.", "/notifications", "Open the control centre"];
   return (<>

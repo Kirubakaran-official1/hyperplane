@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS live_deployments (
 CREATE INDEX IF NOT EXISTS live_deployments_user ON live_deployments (user_id, id DESC);
 DROP INDEX IF EXISTS live_deployments_one;
 ALTER TABLE live_deployments ADD COLUMN IF NOT EXISTS ready_at timestamptz;
+-- 2026-12-17 the portfolio manager's Move to live: the deployments of one portfolio carry its id; lots up to 1,000 (orders are sliced at the freeze quantity)
+ALTER TABLE live_deployments ADD COLUMN IF NOT EXISTS portfolio_id bigint;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'live_deployments_lot_mult_check' AND pg_get_constraintdef(oid) LIKE '%100)%') THEN
+  ALTER TABLE live_deployments DROP CONSTRAINT live_deployments_lot_mult_check;
+  ALTER TABLE live_deployments ADD CONSTRAINT live_deployments_lot_mult_check CHECK (lot_mult BETWEEN 1 AND 1000); END IF; END $$;
 CREATE TABLE IF NOT EXISTS live_events (
   id bigserial PRIMARY KEY, dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now(),
   day date NOT NULL, kind text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'::jsonb);

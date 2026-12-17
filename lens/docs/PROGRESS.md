@@ -13,11 +13,8 @@ _Last updated: 2026-12-17_
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
 
 ## NEXT (owner 2026-12-15 — plan approved: `C:\Users\Kirubakaran S\.claude\plans\jazzy-chasing-wave.md`, 8 phases; phases 1 + 3–5 (first version) done)
-- **Portfolio intelligence — steps 2 – 4** (owner 2026-12-17, plan approved): 2 the global auto search (every finished quant → the ones that
-  improve the portfolio, fill its losing months) + the losing-month map; 3 Move to live (one deployment per quant with its lots, grouped;
-  lots above 100 with order slicing — check execute.py first) + Inbox alerts (a quant fading, past its backtest drawdown, the portfolio near
-  its limit) + pod-style risk budgets (half lots at 50 %, paper at 100 %, back at a new high); 4 portfolio-aware research (fitness = the gain
-  to the portfolio). Step 1 done (see Done).
+- **Portfolio intelligence — next ideas** (not asked yet): a portfolio-wide fitness inside the genetic mutation (today the finder works pair by
+  pair against each reference); automatic pod rules (halve / pause a quant on its own) only if the owner wants them — today alerts only.
 - **Adjustment research — next steps** (plan phases 3–5 first version DONE on the laptop, see Done): the playbook items (profit lock / partial
   booking, delta-neutral re-centre on an index move, volatility gate, time stop, hedge on gap — plan §3), the hedge-fund / prop-firm metrics
   (phase 2), the "Work on: Adjustments" switch inside the other searches (phase 7), the new metrics as goals (phase 8). Engine pieces not
@@ -26,6 +23,10 @@ _Last updated: 2026-12-17_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-17 **Portfolio intelligence steps 2 – 4**: the auto search over every other finished quant (best lots each, the best set, Add); where it
+  loses (kind of market day, worst months and who lost); Move to live (one deployment per quant at its lots, Paper / Live / Shadow; lots up to
+  1,000); the live watch in the Inbox at each close (a quant past its backtest's fall, fading, the portfolio at 50 % / 100 % of its drawdown);
+  "Find a quant this portfolio needs" (the non-correlated finder against the portfolio's quants). Tests: pf_unit 37, pfwatch_unit 14, pf_ui 42.
 - 2026-12-17 **Portfolio manager rebuilt — portfolio intelligence, step 1**: a Rust lot search (1 crore combinations in ~7 s per mode, core
   VERSION 25) for 7 goals (Balanced, Best Kelly, Steadiest, Lowest volatility, Least drawdown, Most diversified, Fewest losing months) on the
   real history + 48 made-up ones, the lots blended across them, tested on days they never saw; within / without the market's fill; each

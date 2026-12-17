@@ -70,6 +70,9 @@ FAILS = {
     "safety:exit_stopped": ("live", "An exit is waiting — a leg is out of control", "An exit order is on hold, so a leg is still open at the broker.", True, False),
     "safety:alert": ("live", "A position needs a look", "Your broker's positions do not match Lens, or a stop loss was cancelled at the broker.", True, False),
     "safety:halted": ("live", "Orders stopped for an account", "Lens stopped sending orders for a broker account for safety.", True, False),
+    "safety:pf_dd": ("live", "A live portfolio is near its drawdown limit", "All the live quants of a portfolio together fell half of the drawdown you accept — again at all of it.", True, False),
+    "safety:pf_qdd": ("live", "A portfolio's quant fell past its backtest", "A live quant of a portfolio fell more than its backtest ever did at its lots — again at 1.5 ×.", False, False),
+    "safety:pf_fade": ("live", "A portfolio's quant is fading", "A live quant of a portfolio earned well under its backtest's pace over its last 20 traded days.", False, False),
     "broker:login": ("live", "A broker is not signed in", "Reminders every 15 minutes, 08:00 – 09:30, until the account is signed in.", True, False),
     "broker:login_stop": ("live", "The automatic sign-in gave up", "Lens could not sign a broker in by itself — you need to sign in.", True, False),
     "research:optimise:failed": ("research", "An optimization failed", "An optimization, genetic search, adjustment research or finder stopped with an error.", False, False),
@@ -226,7 +229,7 @@ def _set_meta(c, key, val):
 
 
 # ── trades: live_events (Paper / Shadow decisions, not placed, by hand, start / stop) and live_orders (Live fills at the broker) ──
-DEP_COLS = "d.id AS dep, d.user_id, d.name, d.mode, d.settings, d.strategy ->> 'index' AS idx"
+DEP_COLS = "d.id AS dep, d.user_id, d.name, d.mode, d.settings, d.strategy ->> 'index' AS idx, d.lot_mult, d.quant_id, d.portfolio_id"
 
 
 def scan(c, limit=500):
@@ -369,6 +372,31 @@ def _order(c, r):
     return 0
 
 
+def day_pnl(c, d, day):
+    """a deployment's closed P&L on a day → (₹, closed legs): Live = the broker's fills (exit average − entry average × quantity),
+    Paper / Shadow = the engine's paper fills (the day summary and the portfolio watch, live/pfwatch.py)"""
+    pnl, trades = 0.0, 0
+    live_orders = d["mode"] == "live" and not (d.get("settings") or {}).get("shadow")
+    if live_orders:
+        for o in c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND day = %s AND kind IN ('exit', 'fill', 'squared')",
+                           (d["dep"], day)).fetchall():
+            det = o["detail"] or {}
+            key = det.get("key") or f"{d['dep']}:{det.get('tno')}:{det.get('k')}"
+            ent, p = _entry_avg(c, d["dep"], key), _placed(c, d["dep"], key)
+            q = det.get("closed") or det.get("qty")
+            if ent.get("avg") is not None and det.get("avg") is not None and q:
+                pnl += (float(det["avg"]) - float(ent["avg"])) * float(q) * (1 if p.get("side") != "S" else -1)
+                trades += 1
+    else:
+        for o in c.execute("SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'paper_out'", (d["dep"], day)).fetchall():
+            e = o["detail"].get("e") or []
+            ent = _paper_entry(c, d["dep"], e[1], e[2]) if len(e) >= 6 else None
+            if ent and len(ent) >= 8:
+                pnl += (float(e[4]) - float(ent[7])) * float(ent[6]) * (1 if str(ent[5]).lower() in ("buy", "b") else -1)
+                trades += 1
+    return pnl, trades
+
+
 def day_summary(c, market, day):
     """at the market's close: each deployment of that market with notices on that traded today → one summary (trades, P&L by its legs)"""
     n = 0
@@ -380,25 +408,7 @@ def day_summary(c, market, day):
         mk = "MCX" if (fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE"
         if mk != market or not notify_on(d):
             continue
-        pnl, trades = 0.0, 0
-        live_orders = d["mode"] == "live" and not (d.get("settings") or {}).get("shadow")
-        if live_orders:
-            for o in c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND day = %s AND kind IN ('exit', 'fill', 'squared')",
-                               (d["dep"], day)).fetchall():
-                det = o["detail"] or {}
-                key = det.get("key") or f"{d['dep']}:{det.get('tno')}:{det.get('k')}"
-                ent, p = _entry_avg(c, d["dep"], key), _placed(c, d["dep"], key)
-                q = det.get("closed") or det.get("qty")
-                if ent.get("avg") is not None and det.get("avg") is not None and q:
-                    pnl += (float(det["avg"]) - float(ent["avg"])) * float(q) * (1 if p.get("side") != "S" else -1)
-                    trades += 1
-        else:
-            for o in c.execute("SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'paper_out'", (d["dep"], day)).fetchall():
-                e = o["detail"].get("e") or []
-                ent = _paper_entry(c, d["dep"], e[1], e[2]) if len(e) >= 6 else None
-                if ent and len(ent) >= 8:
-                    pnl += (float(e[4]) - float(ent[7])) * float(ent[6]) * (1 if str(ent[5]).lower() in ("buy", "b") else -1)
-                    trades += 1
+        pnl, trades = day_pnl(c, d, day)
         name = d["name"] or f"Deployment {d['dep']}"
         post(c, d["user_id"], trade_cat(d), "day", f"{name}: today {rs(round(pnl, 2))} · {trades} exit{'s' if trades != 1 else ''}",
              {"pnl": round(pnl, 2), "exits": trades, "day": str(day), "text": f"Today's closed legs: {trades} · P&L {rs(round(pnl, 2))}"},
@@ -546,6 +556,8 @@ def tick(c, now=None):
         if now.weekday() < 5 and now.hour * 60 + now.minute >= at and _meta(c, f"day_summary:{mk}") != str(day):
             _set_meta(c, f"day_summary:{mk}", str(day))
             n += day_summary(c, mk, day)
+            from .live import pfwatch                    # the live portfolios' watch: fading, past the backtest's fall, near the limit (2026-12-17)
+            n += pfwatch.check(c, mk, day)
     if _meta(c, "inbox_cleanup") != str(day):
         _set_meta(c, "inbox_cleanup", str(day))
         cleanup(c)
