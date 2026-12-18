@@ -3522,7 +3522,78 @@ class PmStratIn(Model):
 def pm_comp_meta(u=Depends(current)):
     """what a compound strategy may use: the values, the comparisons, the ready-made strategies"""
     from .engine import pfcomp as _pc
-    return {"operands": _pc.OPERANDS, "ind": list(_pc.IND), "ops": list(_pc.OPS), "presets": _pc.PRESETS, "modes": {k: v["name"] for k, v in _pc.MODES.items()}}
+    from .engine import pfresearch as _pr
+    return {"operands": _pc.OPERANDS, "cat": _pc.CAT, "ind": list(_pc.IND), "ops": list(_pc.OPS), "presets": _pc.PRESETS,
+            "modes": {k: v["name"] for k, v in _pc.MODES.items()}, "aims": _pr.AIMS, "budgets": _pr.BUDGETS}
+
+
+class PmResIn(Model):
+    aim: str = Field("protect", pattern="^(protect|grow|steady)$")
+    budget: int = Field(1200, ge=200, le=20_000)
+
+
+def _pm_book(c, p, uid):
+    """the last analysis of a portfolio and its compounder book — 409 in plain words when there is none"""
+    from .engine import pfcomp as _pc
+    run = c.execute("SELECT id, result FROM bt_runs WHERE id = %s AND user_id = %s AND status = 'done'", (p["last_run_id"], uid)).fetchone() if p["last_run_id"] else None
+    res = (run or {}).get("result") or {}
+    if res.get("version") != 2 or not res.get("compound"):
+        raise HTTPException(409, "Analyse the portfolio again first")
+    return run["id"], res, _pc.book_of(res)
+
+
+@app.post("/api/portfolios/{pid}/compound/research")
+def pm_comp_research(pid: int, body: PmResIn, u=Depends(current)):
+    """owner 2026-12-18: "the deep research, mutation and optimization for the compound itself" — a job on the engine (engine/pfresearch.py) on
+    the book of the last analysis; every research is kept with the P&L it was made on"""
+    _rate("pfres", str(u["id"]), 30, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        aid, res, b = _pm_book(c, p, u["id"])
+        run = c.execute("SELECT id FROM bt_runs WHERE kind = 'compres' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
+                        "AND status IN ('queued', 'running')", (u["id"], pid)).fetchone()
+        if run:
+            return {"ok": True, "id": run["id"], "running": True}
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+            raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+        job = {"portfolio_id": pid, "analysis": aid, "aim": body.aim, "budget": body.budget, "fp": b["fp"]}
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('compres', %s, %s, %s) RETURNING id",
+                        (f"{p['name']} · compound research", json.dumps(job), u["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+@app.get("/api/portfolios/{pid}/compound/research")
+def pm_comp_researches(pid: int, u=Depends(current)):
+    """every compound research of the portfolio, newest first — each marked when the P&L changed since (another fingerprint)"""
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        try:
+            aid, res, b = _pm_book(c, p, u["id"])
+            fp = b["fp"]
+        except HTTPException:
+            aid, fp = None, None
+        rows = c.execute("SELECT id, status, progress, message, created_at, ended_at, ms, strategy, result -> 'verdict' AS verdict, "
+                         "result -> 'tested' AS tested, result #> '{rows,0,words}' AS words, result #> '{rows,0,hist}' AS hist, "
+                         "result #> '{rows,0,boot}' AS boot, result #> '{rows,0,safe}' AS safe FROM bt_runs WHERE kind = 'compres' AND user_id = %s "
+                         "AND (strategy ->> 'portfolio_id')::bigint = %s ORDER BY id DESC LIMIT 40", (u["id"], pid)).fetchall()
+    return {"fp": fp, "analysis": aid, "items": [{"id": r["id"], "status": r["status"], "progress": r["progress"], "message": r["message"],
+                                                  "created_at": r["created_at"], "ended_at": r["ended_at"], "ms": r["ms"], "aim": r["strategy"].get("aim"),
+                                                  "budget": r["strategy"].get("budget"), "fp": r["strategy"].get("fp"),
+                                                  "stale": bool(fp and r["strategy"].get("fp") != fp), "verdict": r["verdict"], "tested": r["tested"],
+                                                  "words": r["words"], "hist": r["hist"], "boot": r["boot"], "safe": r["safe"]} for r in rows]}
+
+
+@app.get("/api/portfolios/{pid}/compound/research/{rid}")
+def pm_comp_research_one(pid: int, rid: int, u=Depends(current)):
+    with udb(u) as c:
+        _pm(c, pid, u["id"])
+        r = c.execute("SELECT id, status, progress, message, created_at, ended_at, strategy, result FROM bt_runs WHERE id = %s AND kind = 'compres' "
+                      "AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (rid, u["id"], pid)).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return {**{k: r[k] for k in ("id", "status", "progress", "message", "created_at", "ended_at")}, "job": r["strategy"], "result": r["result"]}
 
 
 @app.post("/api/portfolios/{pid}/compound/test")
@@ -3542,15 +3613,9 @@ def pm_comp_test(pid: int, body: PmStratIn, u=Depends(current)):
             S = _pc.check_strategy(body.strategy)
         except _pc.Bad as e:
             raise HTTPException(422, str(e))
-        cmp_ = res["compound"]
-        P = _np.array(res["matrix"]["pnl"], float)
-        K = _np.array(res["matrix"]["money"], float)
-        cap = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else _np.inf for q_ in res["quants"]], float)
-        cap = _np.where(_np.isfinite(cap), _np.maximum(cap, 1.0), 1e15)
-        days = res["matrix"]["days"]
-        ym = [int(d[:4]) * 12 + int(d[5:7]) for d in days]
-        mon = _np.array([m_ - ym[0] for m_ in ym], int)
-        row = _pc.run_custom(P, _np.array(cmp_["lots1"], float), days, mon, float(cmp_["C0"]), float(cmp_["L"]), cap, K, S)
+        b = _pc.book_of(res)
+        row = _pc.run_custom(b["P"], b["lots1"], b["days"], b["mon"], b["C0"], b["L"], b["cap"], b["K"], S, threads=2)
+        row["fp"] = b["fp"]
         if body.save:
             c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound_rules}', %s::jsonb), updated_at = now() "
                       "WHERE id = %s AND user_id = %s", (json.dumps(S), pid, u["id"]))
@@ -3589,10 +3654,10 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
 def pm_delete(pid: int, u=Depends(current)):
     with udb(u) as c:
         _pm(c, pid, u["id"])
-        if c.execute("SELECT 1 FROM bt_runs WHERE kind = 'portfolio' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
+        if c.execute("SELECT 1 FROM bt_runs WHERE kind IN ('portfolio', 'compres') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
                      "AND status IN ('queued', 'running')", (u["id"], pid)).fetchone():
             raise HTTPException(409, "It is being analysed — wait for it to finish")
-        c.execute("DELETE FROM bt_runs WHERE kind = 'portfolio' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (u["id"], pid))
+        c.execute("DELETE FROM bt_runs WHERE kind IN ('portfolio', 'compres') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (u["id"], pid))
         c.execute("DELETE FROM lens_portfolios WHERE id = %s AND user_id = %s", (pid, u["id"]))
     return {"ok": True}
 

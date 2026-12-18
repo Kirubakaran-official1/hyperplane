@@ -243,30 +243,72 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
                              ("The starting lots all the way — the profit is not reinvested." if key == "fixed" else
                               "The lots follow the account every day, no brake and no floor — shown to see what compounding without protection does."),
                              "hist": h, "boot": b, "safe": bool(safe), "floor": round(C0 - (MODES[key]["floor"] if key in MODES else 1.0) * L, 0) if key != "fixed" else None,
-                             "start_f": float(start(1, prm)["f"][0]) if kind == "rule" else 1.0, "curve": curves[key]})
+                             "start_f": float(start(1, prm)["f"][0]) if kind == "rule" else 1.0, "curve": curves[key],
+                             "months": months_of(days, pnl), "lots": lots_line(lots1, cap, fs)})
     rule = [m for m in out["modes"] if m["key"] in MODES and m["safe"]]
     out["recommended"] = max(rule, key=lambda m: m["hist"]["ret_pct"])["key"] if rule else "safe"
     return out
 
 
 # ── the compound STRATEGY (owner 2026-12-18: "the compounding itself as a strategy — apply the indicators on top of the P&L, EMA, SMA, RSI,
-# ADX, ATR … whenever the condition is met it compounds some points"): rules on the account's own daily curve decide the steps; the protected
-# floor, the cushion cap (a bad 3 months can not cross the floor), the money and the size cap stay on whatever the rules say.
-# The account is a daily candle: open = yesterday's account, close = today's, low = open + the day's loss (if any), high = max(open, close).
-# Every indicator is worked out step by step over any number of accounts at once (the same code for the history, the made-up years and live,
-# where the live account replays its whole live curve each close) ──
+# ADX, ATR … whenever the condition is met it compounds some points"; then "not only those — any indicator that needs only the close price … the
+# deep research, mutation and optimization for the compound itself, on the same Rust engines"): rules on the account's own daily curve decide
+# the steps; the protected floor, the cushion cap (a bad 3 months can not cross the floor), the money and the size cap stay on whatever the
+# rules say. The account is a daily candle: open = yesterday's account, close = today's, low = open + the day's loss (if any), high =
+# max(open, close) — only ATR / ADX read the high / low; every other indicator reads the close alone.
+#
+# EXACT: the Rust core (core/src/comp.rs, lc_comp) runs the same steps per account, so every sum here is written out in a fixed order (oldest
+# first, from 0.0) — no numpy reduction, no BLAS — and the day's profit of the lots is added quant by quant. The Python below is the reference
+# and the backup (no library / LENS_CORE=0); the scratchpad's pfcomp_rust_unit.py checks the two give the same numbers bit for bit. ──
+import os
+
 OPERANDS = {"equity": "Account (₹)", "profit": "Profit since the start (₹)", "fall": "Fall from the high (% of your limit)",
             "since_step": "Profit since the last step (% of the capital)", "days_since": "Trading days since the last step",
-            "new_high": "At a new high (1 = yes)", "ema": "EMA of the account", "sma": "SMA of the account", "rsi": "RSI of the account",
-            "atr": "ATR of the account (₹)", "adx": "ADX of the account"}
-IND = ("ema", "sma", "rsi", "atr", "adx")
+            "new_high": "At a new high (1 = yes)"}
+BASE = ("equity", "profit", "fall", "since_step", "days_since", "new_high")
+# the indicators: kind → name, settings [key, label, lowest, highest, standard, step], outputs (the first is the standard one), unit
+# ("rs" = in rupees like the account — compare it with the account or another ₹ line; "pct" / "osc" = a number to compare with a level)
+CAT = {
+    "sma": {"name": "SMA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "SMA"}, "unit": "rs"},
+    "ema": {"name": "EMA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "EMA"}, "unit": "rs"},
+    "wma": {"name": "WMA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "WMA"}, "unit": "rs"},
+    "hma": {"name": "Hull MA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "Hull MA"}, "unit": "rs"},
+    "dema": {"name": "DEMA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "DEMA"}, "unit": "rs"},
+    "tema": {"name": "TEMA", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "TEMA"}, "unit": "rs"},
+    "bb": {"name": "Bollinger Bands", "p": [["n", "Length", 2, 250, 20, 1], ["k", "Std devs", 0.5, 5, 2, 0.5]],
+           "outs": {"upper": "Upper band", "middle": "Middle", "lower": "Lower band", "pctb": "%B (0 – 100)", "width": "Width (%)"}, "unit": "rs"},
+    "hh": {"name": "Highest close", "p": [["n", "Days", 2, 250, 20, 1]], "outs": {"v": "Highest close"}, "unit": "rs"},
+    "ll": {"name": "Lowest close", "p": [["n", "Days", 2, 250, 20, 1]], "outs": {"v": "Lowest close"}, "unit": "rs"},
+    "rsi": {"name": "RSI", "p": [["n", "Length", 2, 250, 14, 1]], "outs": {"v": "RSI (0 – 100)"}, "unit": "osc"},
+    "stochrsi": {"name": "Stochastic RSI", "p": [["n", "Length", 2, 250, 14, 1]], "outs": {"v": "Stoch RSI (0 – 100)"}, "unit": "osc"},
+    "cmo": {"name": "Chande Momentum", "p": [["n", "Length", 2, 250, 14, 1]], "outs": {"v": "CMO (−100 – 100)"}, "unit": "osc"},
+    "roc": {"name": "Rate of change", "p": [["n", "Days", 1, 250, 10, 1]], "outs": {"v": "ROC (%)"}, "unit": "pct"},
+    "mom": {"name": "Momentum", "p": [["n", "Days", 1, 250, 10, 1]], "outs": {"v": "Momentum (₹)"}, "unit": "rs_diff"},
+    "trix": {"name": "TRIX", "p": [["n", "Length", 2, 250, 15, 1]], "outs": {"v": "TRIX (%)"}, "unit": "pct"},
+    "zscore": {"name": "Z-score", "p": [["n", "Length", 2, 250, 20, 1]], "outs": {"v": "Z-score"}, "unit": "osc"},
+    "macd": {"name": "MACD", "p": [["fast", "Fast", 2, 100, 12, 1], ["slow", "Slow", 3, 250, 26, 1], ["sig", "Signal", 2, 100, 9, 1]],
+             "outs": {"line": "MACD line", "signal": "Signal line", "hist": "Histogram"}, "unit": "rs_diff"},
+    "ppo": {"name": "PPO (MACD in %)", "p": [["fast", "Fast", 2, 100, 12, 1], ["slow", "Slow", 3, 250, 26, 1], ["sig", "Signal", 2, 100, 9, 1]],
+            "outs": {"line": "PPO line", "signal": "Signal line", "hist": "Histogram"}, "unit": "pct"},
+    "atr": {"name": "ATR (uses the day's loss)", "p": [["n", "Length", 2, 250, 14, 1]], "outs": {"v": "ATR (₹)"}, "unit": "rs_diff"},
+    "adx": {"name": "ADX (uses the day's loss)", "p": [["n", "Length", 2, 250, 14, 1]], "outs": {"v": "ADX (0 – 100)"}, "unit": "osc"},
+}
+IND = tuple(CAT)
+KIND_ID = {k: i + 1 for i, k in enumerate(CAT)}                  # the Rust core's numbers (comp.rs KIND_*) — never reorder, only append
 OPS = (">", "<", ">=", "<=", "crosses_above", "crosses_below")
+OP_ID = {o: i for i, o in enumerate(OPS)}
 PRESETS = {
     "trend": {"name": "Trend — above its EMA", "up": [{"left": "equity", "op": ">", "right": "ema:20"}, {"left": "rsi:14", "op": ">", "right": 50}],
               "down": [{"left": "equity", "op": "<", "right": "ema:50"}, {"left": "fall", "op": ">=", "right": 30}],
               "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
     "momentum": {"name": "Momentum — RSI", "up": [{"left": "rsi:14", "op": ">", "right": 60}], "down": [{"left": "rsi:14", "op": "<", "right": 40}],
                  "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
+    "macd": {"name": "MACD on the account", "up": [{"left": "macd:12:26:9@hist", "op": ">", "right": 0}, {"left": "new_high", "op": ">=", "right": 1}],
+             "down": [{"left": "macd:12:26:9@hist", "op": "<", "right": 0}, {"left": "fall", "op": ">=", "right": 30}],
+             "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
+    "bands": {"name": "Bollinger — strength", "up": [{"left": "bb:20:2@pctb", "op": ">", "right": 60}],
+              "down": [{"left": "equity", "op": "<", "right": "bb:20:2@middle"}], "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25,
+              "protect": "balanced"},
     "adx": {"name": "Strong trend — ADX", "up": [{"left": "adx:14", "op": ">", "right": 25}, {"left": "equity", "op": ">", "right": "sma:20"}],
             "down": [{"left": "equity", "op": "<", "right": "sma:20"}], "up_by": 0.25, "down_by": 0.25, "every": 10, "max": 3.0, "min": 0.25,
             "protect": "balanced"},
@@ -281,21 +323,50 @@ class Bad(ValueError):
 
 
 def _opnd(x):
-    """'ema:20' → ('ema', 20); 'equity' → ('equity', 0); a number → ('num', value)"""
+    """an operand → ('num', value) · (base, ) · ('ind', kind, params tuple, output). Text: 'equity' · 'ema:20' · 'macd:12:26:9@hist' ·
+    'bb:20:2.5@upper' (settings after ':', the output after '@'; no output = the indicator's first)"""
     if isinstance(x, (int, float)) and not isinstance(x, bool):
+        if not math.isfinite(float(x)):
+            raise Bad("A number must be finite")
         return ("num", float(x))
-    k, _, n = str(x).partition(":")
-    if k not in OPERANDS:
+    s = str(x)
+    if s in BASE:
+        return (s,)
+    head, _, out = s.partition("@")
+    k, *ps = head.split(":")
+    if k not in CAT:
         raise Bad(f"Unknown value “{x}”")
-    if k in IND:
+    c = CAT[k]
+    if len(ps) > len(c["p"]):
+        raise Bad(f"{c['name']} takes {len(c['p'])} setting(s)")
+    vals = []
+    for i, (key, lab, lo, hi, std, stp) in enumerate(c["p"]):
+        raw = ps[i] if i < len(ps) and ps[i] != "" else std
         try:
-            n = int(n)
+            v = float(raw)
         except ValueError:
-            raise Bad(f"{OPERANDS[k]} needs a length, e.g. {k}:20")
-        if not 2 <= n <= 250:
-            raise Bad(f"{OPERANDS[k]}: the length is 2 – 250 days")
-        return (k, n)
-    return (k, 0)
+            raise Bad(f"{c['name']}: “{raw}” is not a number")
+        if not lo <= v <= hi or abs(v / stp - round(v / stp)) > 1e-9:
+            raise Bad(f"{c['name']}: {lab.lower()} is {lo} – {hi}" + ("" if stp == 1 else f", in steps of {stp}"))
+        vals.append(int(v) if stp == 1 else v)
+    if k in ("macd", "ppo") and vals[0] >= vals[1]:
+        raise Bad(f"{c['name']}: the fast length must be shorter than the slow one")
+    out = out or next(iter(c["outs"]))
+    if out not in c["outs"]:
+        raise Bad(f"{c['name']} has no output “{out}” — {', '.join(c['outs'])}")
+    return ("ind", k, tuple(vals), out)
+
+
+def opnd_text(x):
+    """the canonical text of an operand (what is saved)"""
+    o = _opnd(x)
+    if o[0] == "num":
+        return o[1]
+    if o[0] != "ind":
+        return o[0]
+    _, k, ps, out = o
+    t = k + "".join(f":{(int(p) if float(p).is_integer() else p)}" for p in ps)
+    return t if out == next(iter(CAT[k]["outs"])) else f"{t}@{out}"
 
 
 def check_strategy(S):
@@ -309,20 +380,24 @@ def check_strategy(S):
             raise Bad(f"“Step {side} when” takes at most 6 conditions")
         clean = []
         for r in rules:
-            if r.get("op") not in OPS:
-                raise Bad(f"Unknown comparison “{r.get('op')}”")
-            _opnd(r.get("left"))
-            _opnd(r.get("right"))
-            clean.append({"left": r["left"], "op": r["op"], "right": r["right"]})
+            if not isinstance(r, dict) or r.get("op") not in OPS:
+                raise Bad(f"Unknown comparison “{(r or {}).get('op') if isinstance(r, dict) else r}”")
+            clean.append({"left": opnd_text(r.get("left")), "op": r["op"], "right": opnd_text(r.get("right"))})
         out[side] = clean
     if not out["up"]:
         raise Bad("Give at least one condition to step up")
     for k, lo, hi in (("up_by", 0.25, 2.0), ("down_by", 0.25, 2.0), ("max", 0.5, F_MAX), ("min", 0.25, 1.0)):
-        v = float(S.get(k, PRESETS["trend"][k]))
+        try:
+            v = float(S.get(k, PRESETS["trend"][k]))
+        except (TypeError, ValueError):
+            raise Bad(f"{k.replace('_', ' ')} must be a number")
         if not lo <= v <= hi or abs(v / STEP - round(v / STEP)) > 1e-9:
             raise Bad(f"{k.replace('_', ' ')} is {lo} – {hi}, in steps of ¼")
         out[k] = v
-    out["every"] = int(S.get("every", 5))
+    try:
+        out["every"] = int(S.get("every", 5))
+    except (TypeError, ValueError):
+        raise Bad("“at most every” must be a whole number of days")
     if not 1 <= out["every"] <= 60:
         raise Bad("At most one step up every 1 – 60 trading days")
     out["protect"] = S.get("protect") if S.get("protect") in MODES else "balanced"
@@ -331,80 +406,293 @@ def check_strategy(S):
     return out
 
 
-class Ind:
-    """one indicator over n accounts, a day at a time (Wilder's smoothing for RSI / ATR / ADX; seeded with the plain average of the first n)"""
-    def __init__(self, kind, k, n):
-        self.kind, self.k, self.n, self.t = kind, k, n, 0
-        self.v = np.full(n, np.nan)
-        self.buf = np.zeros((n, k)) if kind == "sma" else None
-        self.prev_c = self.prev_h = self.prev_l = None
-        self.a = self.b = self.c = self.dx = None
-        self.seed = []
+def strategy_words(S):
+    """a strategy in one plain sentence (the research's picks, the saved strategy)"""
+    def o(x):
+        p = _opnd(x)
+        if p[0] == "num":
+            v = p[1]
+            return f"{int(v) if float(v).is_integer() else v}"
+        if p[0] != "ind":
+            return OPERANDS[p[0]].split(" (")[0].lower()
+        _, k, ps, out = p
+        c = CAT[k]
+        nm = c["name"].split(" (")[0]
+        lab = "" if len(c["outs"]) == 1 else " " + c["outs"][out].split(" (")[0].lower()
+        return f"{nm} {'·'.join(str(int(v) if float(v).is_integer() else v) for v in ps)}{lab}"
+    w = {">": "above", "<": "below", ">=": "at least", "<=": "at most", "crosses_above": "crosses above", "crosses_below": "crosses below"}
+    unit = {"fall": " % of your limit", "since_step": " % of the capital", "days_since": " days"}
 
-    def update(self, o, h, l, c):
-        k = self.k
-        if self.kind == "ema":
-            self.v = np.where(np.isnan(self.v), c, self.v + 2.0 / (k + 1) * (c - self.v))
-        elif self.kind == "sma":
-            self.buf[:, self.t % k] = c
-            self.v = self.buf.mean(axis=1) if self.t + 1 >= k else np.full(self.n, np.nan)
-        elif self.kind == "rsi":
-            if self.prev_c is not None:
-                ch = c - self.prev_c
-                g, ls = np.maximum(ch, 0), np.maximum(-ch, 0)
-                if self.a is None:
-                    self.seed.append((g, ls))
-                    if len(self.seed) == k:
-                        self.a = np.mean([x[0] for x in self.seed], axis=0)
-                        self.b = np.mean([x[1] for x in self.seed], axis=0)
-                else:
-                    self.a = (self.a * (k - 1) + g) / k
-                    self.b = (self.b * (k - 1) + ls) / k
-                if self.a is not None:
-                    self.v = np.where(self.b > 0, 100 - 100 / (1 + self.a / np.where(self.b > 0, self.b, 1)), 100.0)
-        elif self.kind == "atr":
-            tr = h - l if self.prev_c is None else np.maximum.reduce([h - l, np.abs(h - self.prev_c), np.abs(l - self.prev_c)])
+    def one(r):
+        if r["left"] == "new_high" and r["op"] in (">=", ">") and isinstance(r["right"], (int, float)) and 0 <= r["right"] <= 1:
+            return "at a new high"
+        u = unit.get(r["left"], "") if isinstance(r["right"], (int, float)) else ""
+        return f"{o(r['left'])} {w[r['op']]} {o(r['right'])}{u}"
+    up = " and ".join(one(r) for r in S["up"])
+    dn = " or ".join(one(r) for r in S["down"])
+    return (f"Step up ×{S['up_by']:g} when {up}" + (f" (at most every {S['every']} trading days); " if S["every"] > 1 else "; ") + (f"step down ×{S['down_by']:g} when {dn}; " if dn else "")
+            + f"size {S['min']:g}× – {S['max']:g}×, {MODES[S['protect']]['name']} floor.")
+
+
+# ── the indicators, a day at a time over n accounts. Small building blocks (an EMA, a window …) fed only once their input is ready — the
+# readiness depends on the day count alone, so it is one flag for every account ──
+def _sumw(buf, k, f=None):
+    """Σ of the last k entries of buf (a list of n-vectors), oldest first from 0.0 — with weights f(j) when given"""
+    s = np.zeros_like(buf[-1])
+    m = len(buf)
+    for j in range(k):
+        x = buf[m - k + j]
+        s = s + (float(j + 1) * x if f else x)
+    return s
+
+
+class _Ema:
+    def __init__(self, k):
+        self.a, self.v, self.ok = 2.0 / (k + 1), None, False
+
+    def put(self, x):
+        self.v = x.copy() if not self.ok else self.v + self.a * (x - self.v)
+        self.ok = True
+
+
+class _Win:
+    """the last k inputs — their mean / weighted mean / max / min / population std (around a given mean)"""
+    def __init__(self, k):
+        self.k, self.buf, self.ok = k, [], False
+
+    def put(self, x):
+        self.buf.append(x)
+        self.ok = len(self.buf) >= self.k
+
+    def mean(self):
+        return _sumw(self.buf, self.k) / self.k
+
+    def wmean(self):
+        return _sumw(self.buf, self.k, True) / (self.k * (self.k + 1) / 2)
+
+    def hi(self):
+        m = len(self.buf)
+        h = self.buf[m - self.k]
+        for j in range(1, self.k):
+            x = self.buf[m - self.k + j]
+            h = np.where(x > h, x, h)
+        return h
+
+    def lo(self):
+        m = len(self.buf)
+        h = self.buf[m - self.k]
+        for j in range(1, self.k):
+            x = self.buf[m - self.k + j]
+            h = np.where(x < h, x, h)
+        return h
+
+    def std(self, mu):
+        m = len(self.buf)
+        s = np.zeros_like(mu)
+        for j in range(self.k):
+            d = self.buf[m - self.k + j] - mu
+            s = s + d * d
+        return np.sqrt(s / self.k)
+
+
+class _Rsi:
+    def __init__(self, k):
+        self.k, self.prev, self.g, self.l, self.cnt, self.a, self.b, self.ok, self.v = k, None, None, None, 0, None, None, False, None
+
+    def put(self, x):
+        if self.prev is not None:
+            ch = x - self.prev
+            g, ls = np.where(ch >= 0, ch, 0.0), np.where(-ch >= 0, -ch, 0.0)
             if self.a is None:
-                self.seed.append(tr)
-                if len(self.seed) == k:
-                    self.a = np.mean(self.seed, axis=0)
+                self.g = g if self.g is None else self.g + g
+                self.l = ls if self.l is None else self.l + ls
+                self.cnt += 1
+                if self.cnt == self.k:
+                    self.a, self.b = self.g / self.k, self.l / self.k
+            else:
+                self.a = (self.a * (self.k - 1) + g) / self.k
+                self.b = (self.b * (self.k - 1) + ls) / self.k
+            if self.a is not None:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    self.v = np.where(self.b > 0, 100.0 - 100.0 / (1.0 + self.a / np.where(self.b > 0, self.b, 1.0)), 100.0)
+                self.ok = True
+        self.prev = x
+
+
+class Ind:
+    """one indicator (kind, settings) over n accounts: put(o, h, l, c) after each close; out[name] = its outputs (NaN until ready)"""
+    def __init__(self, kind, ps, n):
+        self.kind, self.ps, self.n = kind, ps, n
+        self.out = {o: np.full(n, np.nan) for o in CAT[kind]["outs"]}
+        k = int(ps[0]) if ps else 0
+        self.k, self.t = k, 0
+        K = kind
+        if K == "sma" or K == "bb" or K == "zscore":
+            self.w = _Win(k)
+        elif K == "ema":
+            self.e = _Ema(k)
+        elif K == "wma":
+            self.w = _Win(k)
+        elif K == "hma":
+            self.w1, self.w2, self.w3 = _Win(max(k // 2, 1)), _Win(k), _Win(max(int(math.sqrt(k)), 1))
+        elif K in ("dema", "tema", "trix"):
+            self.e1, self.e2, self.e3 = _Ema(k), _Ema(k), _Ema(k)
+            self.p3 = None
+        elif K == "hh" or K == "ll":
+            self.w = _Win(k)
+        elif K == "rsi":
+            self.r = _Rsi(k)
+        elif K == "stochrsi":
+            self.r, self.w = _Rsi(k), _Win(k)
+        elif K in ("roc", "mom", "cmo"):
+            self.hist = []
+        elif K in ("macd", "ppo"):
+            self.ef, self.es, self.sg = _Ema(int(ps[0])), _Ema(int(ps[1])), _Ema(int(ps[2]))
+        elif K in ("atr", "adx"):
+            self.prev_c = self.prev_h = self.prev_l = None
+            self.cnt, self.a, self.b, self.c, self.dxs, self.dxn, self.dx = 0, None, None, None, None, 0, None
+            self.sa = self.sb = self.sc = None
+
+    def put(self, o, h, l, c):
+        K, k, out = self.kind, self.k, self.out
+        if K == "sma":
+            self.w.put(c)
+            if self.w.ok:
+                out["v"] = self.w.mean()
+        elif K == "ema":
+            self.e.put(c)
+            out["v"] = self.e.v
+        elif K == "wma":
+            self.w.put(c)
+            if self.w.ok:
+                out["v"] = self.w.wmean()
+        elif K == "hma":
+            self.w1.put(c)
+            self.w2.put(c)
+            if self.w1.ok and self.w2.ok:
+                self.w3.put(2.0 * self.w1.wmean() - self.w2.wmean())
+                if self.w3.ok:
+                    out["v"] = self.w3.wmean()
+        elif K in ("dema", "tema", "trix"):
+            self.e1.put(c)
+            self.e2.put(self.e1.v)
+            if K == "dema":
+                out["v"] = 2.0 * self.e1.v - self.e2.v
+            else:
+                self.e3.put(self.e2.v)
+                if K == "tema":
+                    out["v"] = 3.0 * self.e1.v - 3.0 * self.e2.v + self.e3.v
+                else:
+                    if self.p3 is not None:
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            out["v"] = np.where(self.p3 != 0, 100.0 * (self.e3.v - self.p3) / self.p3, np.nan)
+                    self.p3 = self.e3.v
+        elif K == "bb" or K == "zscore":
+            self.w.put(c)
+            if self.w.ok:
+                mu = self.w.mean()
+                sd = self.w.std(mu)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    if K == "zscore":
+                        out["v"] = np.where(sd > 0, (c - mu) / sd, 0.0)
+                    else:
+                        kk = float(self.ps[1])
+                        up, lo = mu + kk * sd, mu - kk * sd
+                        out["upper"], out["middle"], out["lower"] = up, mu, lo
+                        out["pctb"] = np.where(up > lo, 100.0 * (c - lo) / (up - lo), 50.0)
+                        out["width"] = np.where(mu != 0, 100.0 * (up - lo) / mu, 0.0)
+        elif K == "hh" or K == "ll":
+            self.w.put(c)
+            if self.w.ok:
+                out["v"] = self.w.hi() if K == "hh" else self.w.lo()
+        elif K == "rsi":
+            self.r.put(c)
+            if self.r.ok:
+                out["v"] = self.r.v
+        elif K == "stochrsi":
+            self.r.put(c)
+            if self.r.ok:
+                self.w.put(self.r.v)
+                if self.w.ok:
+                    hi, lo = self.w.hi(), self.w.lo()
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        out["v"] = np.where(hi > lo, 100.0 * (self.r.v - lo) / (hi - lo), 50.0)
+        elif K in ("roc", "mom", "cmo"):
+            self.hist.append(c)
+            t = len(self.hist) - 1
+            if t >= k:
+                if K == "roc":
+                    p = self.hist[t - k]
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        out["v"] = np.where(p != 0, 100.0 * (c - p) / p, np.nan)
+                elif K == "mom":
+                    out["v"] = c - self.hist[t - k]
+                else:
+                    su, sd = np.zeros(self.n), np.zeros(self.n)
+                    for j in range(k):
+                        ch = self.hist[t - k + 1 + j] - self.hist[t - k + j]
+                        su = su + np.where(ch >= 0, ch, 0.0)
+                        sd = sd + np.where(-ch >= 0, -ch, 0.0)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        out["v"] = np.where(su + sd > 0, 100.0 * (su - sd) / (su + sd), 0.0)
+        elif K in ("macd", "ppo"):
+            self.ef.put(c)
+            self.es.put(c)
+            if K == "macd":
+                line = self.ef.v - self.es.v
+            else:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    line = np.where(self.es.v != 0, 100.0 * (self.ef.v - self.es.v) / self.es.v, 0.0)
+            self.sg.put(line)
+            out["line"], out["signal"], out["hist"] = line, self.sg.v, line - self.sg.v
+        elif K == "atr":
+            pc = self.prev_c
+            tr = h - l if pc is None else np.maximum(np.maximum(h - l, np.abs(h - pc)), np.abs(l - pc))
+            if self.a is None:
+                self.sa = tr if self.sa is None else self.sa + tr
+                self.cnt += 1
+                if self.cnt == k:
+                    self.a = self.sa / k
             else:
                 self.a = (self.a * (k - 1) + tr) / k
             if self.a is not None:
-                self.v = self.a
-        elif self.kind == "adx":
+                out["v"] = self.a
+            self.prev_c, self.prev_h, self.prev_l = c, h, l
+        elif K == "adx":
             if self.prev_c is not None:
-                tr = np.maximum.reduce([h - l, np.abs(h - self.prev_c), np.abs(l - self.prev_c)])
+                pc = self.prev_c
+                tr = np.maximum(np.maximum(h - l, np.abs(h - pc)), np.abs(l - pc))
                 up, dn = h - self.prev_h, self.prev_l - l
                 pdm = np.where((up > dn) & (up > 0), up, 0.0)
                 mdm = np.where((dn > up) & (dn > 0), dn, 0.0)
                 if self.a is None:
-                    self.seed.append((tr, pdm, mdm))
-                    if len(self.seed) == k:
-                        self.a = np.sum([x[0] for x in self.seed], axis=0)
-                        self.b = np.sum([x[1] for x in self.seed], axis=0)
-                        self.c = np.sum([x[2] for x in self.seed], axis=0)
-                        self.dxs = []
+                    self.sa = tr if self.sa is None else self.sa + tr
+                    self.sb = pdm if self.sb is None else self.sb + pdm
+                    self.sc = mdm if self.sc is None else self.sc + mdm
+                    self.cnt += 1
+                    if self.cnt == k:
+                        self.a, self.b, self.c = self.sa, self.sb, self.sc
                 else:
                     self.a = self.a - self.a / k + tr
                     self.b = self.b - self.b / k + pdm
                     self.c = self.c - self.c / k + mdm
                 if self.a is not None:
-                    pdi = 100 * np.where(self.a > 0, self.b / np.where(self.a > 0, self.a, 1), 0.0)
-                    mdi = 100 * np.where(self.a > 0, self.c / np.where(self.a > 0, self.a, 1), 0.0)
-                    s = pdi + mdi
-                    dx = np.where(s > 0, 100 * np.abs(pdi - mdi) / np.where(s > 0, s, 1), 0.0)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        pdi = 100.0 * np.where(self.a > 0, self.b / np.where(self.a > 0, self.a, 1.0), 0.0)
+                        mdi = 100.0 * np.where(self.a > 0, self.c / np.where(self.a > 0, self.a, 1.0), 0.0)
+                        s = pdi + mdi
+                        dx = np.where(s > 0, 100.0 * np.abs(pdi - mdi) / np.where(s > 0, s, 1.0), 0.0)
                     if self.dx is None:
-                        self.dxs.append(dx)
-                        if len(self.dxs) == k:
-                            self.dx = np.mean(self.dxs, axis=0)
-                            self.v = self.dx
+                        self.dxs = dx if self.dxs is None else self.dxs + dx
+                        self.dxn += 1
+                        if self.dxn == k:
+                            self.dx = self.dxs / k
+                            out["v"] = self.dx
                     else:
                         self.dx = (self.dx * (k - 1) + dx) / k
-                        self.v = self.dx
-        self.prev_c, self.prev_h, self.prev_l = c, h, l
+                        out["v"] = self.dx
+            self.prev_c, self.prev_h, self.prev_l = c, h, l
         self.t += 1
-        return self.v
 
 
 class Custom:
@@ -415,23 +703,22 @@ class Custom:
         for side in ("up", "down"):
             for r in S[side]:
                 for x in (r["left"], r["right"]):
-                    kk = _opnd(x)
-                    if kk[0] in IND:
-                        self.ind.setdefault(kk, Ind(kk[0], kk[1], n))
+                    o = _opnd(x)
+                    if o[0] == "ind":
+                        self.ind.setdefault((o[1], o[2]), Ind(o[1], o[2], n))
         self.prev = {}
         self.st = start(n, prm)
         self.st["f"] = np.minimum(self.st["f"], S["max"])
-        self.st["f"] = np.where(self.st["f"] > 0, np.maximum(self.st["f"], np.minimum(S["min"], self.st["f"])), 0.0)
         self.anchor = self.st["eq"].copy()
         self.last = np.zeros(n)
 
     def _val(self, x, vals):
-        kk = _opnd(x)
-        if kk[0] == "num":
-            return np.full(self.n, kk[1])
-        if kk[0] in IND:
-            return self.ind[kk].v
-        return vals[kk[0]]
+        o = _opnd(x)
+        if o[0] == "num":
+            return np.full(self.n, o[1])
+        if o[0] == "ind":
+            return self.ind[(o[1], o[2])].out[o[3]]
+        return vals[o[0]]
 
     def _cond(self, r, vals, key):
         a, b = self._val(r["left"], vals), self._val(r["right"], vals)
@@ -450,15 +737,15 @@ class Custom:
         P, S, st = self.P, self.S, self.st
         o = st["eq"]
         c = o + pnl
-        lo = o + np.minimum(pnl, 0.0)
-        hi = np.maximum(o, c)
+        lo = o + np.where(pnl <= 0, pnl, 0.0)
+        hi = np.where(o >= c, o, c)
         for ind in self.ind.values():
-            ind.update(o, hi, lo, c)
-        high = np.maximum(st["high"], c)
+            ind.put(o, hi, lo, c)
+        high = np.where(st["high"] >= c, st["high"], c)
         d = st["day"] + 1
         floor = P["C0"] - P["floor"] * P["L"]
-        Lt = P["L"] * np.maximum(c, P["C0"]) / P["C0"]
-        vals = {"equity": c, "profit": c - P["C0"], "fall": 100 * (high - c) / Lt, "since_step": 100 * (c - self.anchor) / P["C0"],
+        Lt = P["L"] * np.where(c >= P["C0"], c, P["C0"]) / P["C0"]
+        vals = {"equity": c, "profit": c - P["C0"], "fall": 100.0 * (high - c) / Lt, "since_step": 100.0 * (c - self.anchor) / P["C0"],
                 "days_since": d - self.last, "new_high": (c >= high - 1e-9).astype(float)}
         up = np.ones(self.n, bool)
         for i, r in enumerate(S["up"]):
@@ -470,12 +757,14 @@ class Custom:
         f0 = st["f"]
         up &= (d - self.last >= S["every"]) & ~down & ~stopped & (f0 > 0)
         f = np.where(down, f0 - S["down_by"], np.where(up, f0 + S["up_by"], f0))
-        f = np.clip(f, S["min"], S["max"])
+        f = np.minimum(np.maximum(f, S["min"]), S["max"])
         # the safety rails, whatever the rules said: the cushion over the floor (the REAL size), the money, the size cap
         U = max(P["U"], 1e-9)
-        cap = np.minimum.reduce([(c - floor) / U, (c / P["money1"]) if P.get("money1") else np.full(self.n, F_MAX),
-                                 np.full(self.n, float(P.get("fmax", F_MAX)))])
-        f = np.floor(np.minimum(f, np.maximum(cap, 0)) / STEP + 1e-9) * STEP
+        cap = (c - floor) / U
+        if P.get("money1"):
+            cap = np.minimum(cap, c / P["money1"])
+        cap = np.minimum(cap, float(P.get("fmax", F_MAX)))
+        f = np.floor(np.minimum(f, np.maximum(cap, 0.0)) / STEP + 1e-9) * STEP
         if P.get("lots1") is not None:
             for _ in range(int(F_MAX / STEP) + 1):
                 e = eff(f, P["lots1"])
@@ -495,52 +784,187 @@ def custom_params(S, C0, L, U, fmax, money1, lots1):
     return params(S["protect"], C0, L, U, min(fmax, S["max"]), money1, lots1)
 
 
-def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7):
+def lots_q(lots1, f, cap):
+    """lots_at for one quant column at a time — the same numbers, used where the day's profit is added quant by quant"""
+    return lots_at(lots1, f, cap)
+
+
+def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
+    """the Python reference: one strategy over the paths ix (npath × days, rows of P) → end, low, floor hit, worst fall % (+ the curve of
+    path 0: the day profit, the size traded, the account)"""
+    npath, days = ix.shape
+    Pd = P if rough == 1.0 else np.where(P < 0, P * rough, P)
+    cu = Custom(S, prm, npath)
+    low = cu.st["eq"].copy()
+    hit = np.zeros(npath, bool)
+    flo = prm["C0"] - prm["floor"] * prm["L"]
+    dd = np.zeros(npath)
+    Q = len(lots1)
+    cv = (np.zeros(days), np.zeros(days), np.zeros(days)) if curve else None
+    for d in range(days):
+        f = cu.st["f"]
+        L = lots_at(lots1, f, cap)
+        v = np.zeros(npath)
+        rows = Pd[ix[:, d]]
+        for q in range(Q):
+            v = v + rows[:, q] * L[:, q]
+        if curve:
+            cv[0][d], cv[1][d] = v[0], f[0]
+        s = cu.day(v)
+        if curve:
+            cv[2][d] = s["eq"][0]
+        low = np.where(s["eq"] < low, s["eq"], low)
+        hit |= s["eq"] <= flo
+        dd = np.maximum(dd, (s["high"] - s["eq"]) / s["high"])
+    return {"end": cu.st["eq"].copy(), "low": low, "hit": hit, "dd": dd, "curve": cv}
+
+
+# ── the Rust core: the strategy as numbers (comp.rs reads them in this order) ──
+def encode(S):
+    """a checked strategy → a float64 array: [n_ind, (kind, p1, p2, p3) × n_ind, n_up, (L3, op, R3) × n_up, n_down, … , up_by, down_by, every,
+    min, max]; an operand = (type, a, b): 0 – 5 the base values, 6 a number (a), 7 an indicator (a = its index, b = its output's index)"""
+    inds = []
+    for side in ("up", "down"):
+        for r in S[side]:
+            for x in (r["left"], r["right"]):
+                o = _opnd(x)
+                if o[0] == "ind" and (o[1], o[2]) not in inds:
+                    inds.append((o[1], o[2]))
+    a = [float(len(inds))]
+    for k, ps in inds:
+        a += [float(KIND_ID[k])] + [float(v) for v in ps] + [0.0] * (3 - len(ps))
+
+    def op_(x):
+        o = _opnd(x)
+        if o[0] == "num":
+            return [6.0, o[1], 0.0]
+        if o[0] == "ind":
+            return [7.0, float(inds.index((o[1], o[2]))), float(list(CAT[o[1]]["outs"]).index(o[3]))]
+        return [float(BASE.index(o[0])), 0.0, 0.0]
+    for side in ("up", "down"):
+        a.append(float(len(S[side])))
+        for r in S[side]:
+            a += op_(r["left"]) + [float(OP_ID[r["op"]])] + op_(r["right"])
+    a += [S["up_by"], S["down_by"], float(S["every"]), S["min"], S["max"]]
+    return np.array(a, float)
+
+
+def _rust():
+    if os.environ.get("LENS_CORE") == "0" or os.environ.get("LENS_COMP_RUST") == "0":
+        return None
+    try:
+        from . import core
+    except Exception:                                            # noqa: BLE001
+        return None
+    return core if getattr(core, "LIB", None) is not None and hasattr(core, "comp_eval") else None
+
+
+def evaluate(Ss, prms, P, lots1, cap, ix, rough=1.0, curve=False, threads=1, engine=None):
+    """many strategies over the same paths → per strategy {end, low, hit, dd, curve} — the Rust core when it is there (the same numbers), else
+    the Python reference. Ss checked strategies, prms their params (custom_params), P (D × Q day profit at 1 lot), ix (npath × days)"""
+    P = np.ascontiguousarray(P, float)
+    lots1 = np.ascontiguousarray(lots1, float)
+    cap = np.ascontiguousarray(cap if cap is not None else np.full(len(lots1), 1e15), float)
+    ix = np.ascontiguousarray(ix, np.int64)
+    core = _rust() if engine != "python" else None
+    if core is not None:
+        f0 = np.array([float(Custom(S, prm, 1).st["f"][0]) for S, prm in zip(Ss, prms)], float)
+        out = core.comp_eval([encode(S) for S in Ss], prms, f0, P, lots1, cap, ix, float(rough), curve, threads)
+        if out is not None:
+            return out
+    return [_sim_py(S, prm, P, lots1, cap, ix, rough, curve) for S, prm in zip(Ss, prms)]
+
+
+def boot_ix(D, n=PATHS, days=YEAR, seed=7, lo=0, hi=None):
+    """the made-up years' rows: blocks of 10 real days (from the rows lo … hi) in a new order"""
+    hi = D if hi is None else hi
+    rng = np.random.default_rng(seed)
+    st_ = lo + rng.integers(0, max(1, hi - lo - BLOCK + 1), (n, -(-days // BLOCK)))
+    return np.minimum((st_[:, :, None] + np.arange(BLOCK)[None, None, :]).reshape(n, -1)[:, :days], hi - 1)
+
+
+def boot_stats(r1, r2, C0):
+    return {"p_loss": round(100 * float((r1["end"] < C0).mean()), 2), "p_floor": round(100 * float(r1["hit"].mean()), 2),
+            "end_p5": round(float(np.quantile(r1["end"], 0.05)), 0), "end_med": round(float(np.median(r1["end"])), 0),
+            "dd95": round(100 * float(np.quantile(r1["dd"], 0.95)), 2), "low_p1": round(float(np.quantile(r1["low"], 0.01)), 0),
+            "rough_p_loss": round(100 * float((r2["end"] < C0).mean()), 2), "rough_p_floor": round(100 * float(r2["hit"].mean()), 2),
+            "rough_low_p1": round(float(np.quantile(r2["low"], 0.01)), 0)}
+
+
+def is_safe(b):
+    return bool(b["p_loss"] <= 2 and b["p_floor"] <= 1 and b["rough_p_floor"] <= 5)
+
+
+def setup(P_days, lots1, C0, L, money_days):
+    """U, fmax, money1 for a book (shared by the modes, your strategy and the research)"""
+    lots1 = np.asarray(lots1, float)
+    U = unit_risk(P_days @ lots1)
+    fmax = min(F_MAX, 1000.0 / max(1.0, float(lots1.max())))
+    money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
+    return U, fmax, money1
+
+
+def months_of(days, pnl):
+    """the profit of each calendar month [YYYY-MM, ₹]"""
+    out = {}
+    for d, v in zip(days, pnl):
+        out[d[:7]] = out.get(d[:7], 0.0) + float(v)
+    return [[m, round(v, 0)] for m, v in out.items()]
+
+
+def lots_line(lots1, cap, fs):
+    """the lots of each quant at the starting size, the largest and the last — whole lots of each quant's own lot size"""
+    lots1 = np.asarray(lots1, float)
+    pick = {"start": float(fs[0]) if len(fs) else 1.0, "max": float(np.max(fs)) if len(fs) else 1.0, "end": float(fs[-1]) if len(fs) else 1.0}
+    return {k: {"f": v, "lots": [int(x) for x in lots_at(lots1, np.array([v]), cap)[0]]} for k, v in pick.items()}
+
+
+def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, threads=1, engine=None):
     """a compound strategy on the real history and on 1,000 made-up years → a row like the modes'"""
     S = check_strategy(S)
     lots1 = np.asarray(lots1, float)
-    s1 = P_days @ lots1
-    U = unit_risk(s1)
-    fmax = min(F_MAX, 1000.0 / max(1.0, float(lots1.max())))
-    money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
+    U, fmax, money1 = setup(P_days, lots1, C0, L, money_days)
     prm = custom_params(S, C0, L, U, fmax, money1, lots1)
     D = len(P_days)
-    cu = Custom(S, prm, 1)
-    pnl, fs, eqs = np.zeros(D), np.zeros(D), np.zeros(D)
-    for d in range(D):
-        f = cu.st["f"]
-        v = float(P_days[d] @ lots_at(lots1, f, cap)[0])
-        pnl[d], fs[d] = v, f[0]
-        cu.day(np.array([v]))
-        eqs[d] = cu.st["eq"][0]
+    capv = cap if cap is not None else np.full(len(lots1), 1e15)
+    h_ = evaluate([S], [prm], P_days, lots1, capv, np.arange(D)[None, :], curve=True, threads=threads, engine=engine)[0]
+    pnl, fs, eqs = h_["curve"]
     h = _hist_stats(days, mon, pnl, eqs, fs, C0)
-
-    def boot(rough, sd):
-        n, dd_ = PATHS, YEAR
-        rng = np.random.default_rng(sd)
-        st_ = rng.integers(0, max(1, D - BLOCK + 1), (n, -(-dd_ // BLOCK)))
-        ix = np.minimum((st_[:, :, None] + np.arange(BLOCK)[None, None, :]).reshape(n, -1)[:, :dd_], D - 1)
-        Pd = P_days if rough == 1.0 else np.where(P_days < 0, P_days * rough, P_days)
-        cb = Custom(S, prm, n)
-        low = cb.st["eq"].copy()
-        hit = np.zeros(n, bool)
-        flo = prm["C0"] - prm["floor"] * prm["L"]
-        dd = np.zeros(n)
-        for d in range(dd_):
-            v = (Pd[ix[:, d]] * lots_at(lots1, cb.st["f"], cap)).sum(axis=1)
-            s = cb.day(v)
-            low = np.minimum(low, s["eq"])
-            hit |= s["eq"] <= flo
-            dd = np.maximum(dd, (s["high"] - s["eq"]) / s["high"])
-        return s["eq"], low, hit, dd
-    e1, l1, h1, d1 = boot(1.0, seed)
-    e2, l2, h2, _ = boot(1.5, seed + 1)
-    b = {"p_loss": round(100 * float((e1 < C0).mean()), 2), "p_floor": round(100 * float(h1.mean()), 2), "end_p5": round(float(np.quantile(e1, 0.05)), 0),
-         "end_med": round(float(np.median(e1)), 0), "dd95": round(100 * float(np.quantile(d1, 0.95)), 2), "low_p1": round(float(np.quantile(l1, 0.01)), 0),
-         "rough_p_loss": round(100 * float((e2 < C0).mean()), 2), "rough_p_floor": round(100 * float(h2.mean()), 2), "rough_low_p1": round(float(np.quantile(l2, 0.01)), 0)}
+    r1 = evaluate([S], [prm], P_days, lots1, capv, boot_ix(D, seed=seed), threads=threads, engine=engine)[0]
+    r2 = evaluate([S], [prm], P_days, lots1, capv, boot_ix(D, seed=seed + 1), rough=1.5, threads=threads, engine=engine)[0]
+    b = boot_stats(r1, r2, C0)
     th = max(1, math.ceil(len(days) / 300))
     return {"key": "custom", "name": S["name"], "say": f"Your rules, with the {MODES[S['protect']]['name']} floor and the cushion cap always on.", "strategy": S,
-            "hist": h, "boot": b, "safe": bool(b["p_loss"] <= 2 and b["p_floor"] <= 1 and b["rough_p_floor"] <= 5),
-            "floor": round(C0 - MODES[S["protect"]]["floor"] * L, 0), "start_f": float(Custom(S, prm, 1).st["f"][0]),
+            "words": strategy_words(S), "hist": h, "boot": b, "safe": is_safe(b), "floor": round(C0 - MODES[S["protect"]]["floor"] * L, 0),
+            "start_f": float(Custom(S, prm, 1).st["f"][0]), "months": months_of(days, pnl), "lots": lots_line(lots1, capv, fs),
             "curve": [[days[i], round(float(eqs[i]), 0), round(float(fs[i]), 2)] for i in range(0, len(days), th)] + [[days[-1], round(float(eqs[-1]), 0), round(float(fs[-1]), 2)]],
             "U": round(U, 0)}
+
+
+def fingerprint(P, lots1, C0, L, cap):
+    """what a compound research was made on: the day profits at 1 lot, the 1× lots, the capital, the limit, the market caps — a new analysis
+    with other quants / lots / days gives another one ("if I change the P&L, ask to run it again")"""
+    import hashlib
+    h = hashlib.sha256()
+    for a in (np.round(np.asarray(P, float), 2), np.asarray(lots1, float), np.asarray(cap, float) if cap is not None else np.zeros(1),
+              np.array([float(C0), float(L)])):
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()[:16]
+
+
+def book_of(res):
+    """the book of a portfolio analysis (bt_runs result, version 2) for the compounder: the day profits at 1 lot (D × Q), the money tied up,
+    each quant's market cap (whole lots it can fill), the 1× lots (the goal's lots — whole lots of each quant's own lot size), the capital,
+    the limit and the fingerprint"""
+    cmp_ = res["compound"]
+    P = np.array(res["matrix"]["pnl"], float)
+    K = np.array(res["matrix"]["money"], float)
+    cap = np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else np.inf for q_ in res["quants"]], float)
+    cap = np.where(np.isfinite(cap), np.maximum(cap, 1.0), 1e15)
+    lots1 = np.array(cmp_["lots1"], float)
+    days = res["matrix"]["days"]
+    ym = [int(d[:4]) * 12 + int(d[5:7]) for d in days]
+    return {"P": P, "K": K, "cap": cap, "lots1": lots1, "days": days, "mon": np.array([m - ym[0] for m in ym], int), "C0": float(cmp_["C0"]),
+            "L": float(cmp_["L"]), "fp": fingerprint(P, lots1, float(cmp_["C0"]), float(cmp_["L"]), cap),
+            "names": [f"Q{q_['id']}" for q_ in res["quants"]]}
+

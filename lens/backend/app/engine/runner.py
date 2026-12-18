@@ -135,7 +135,8 @@ def execute(run_id, kind=""):
         try:                                                      # the Inbox (2026-12-15): research finished / failed → its owner
             from .. import inbox
             with connect() as c:
-                r = c.execute("SELECT r.id, r.kind, r.status, r.message, r.user_id, r.quant_id, coalesce(q.name, r.name) AS name "
+                r = c.execute("SELECT r.id, r.kind, r.status, r.message, r.user_id, r.quant_id, coalesce(q.name, r.name) AS name, "
+                              "CASE WHEN r.kind IN ('portfolio', 'compres') THEN r.strategy ->> 'portfolio_id' END AS pm "
                               "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.id = %s", (run_id,)).fetchone()
                 if r and r["user_id"]:
                     inbox.research_done(c, r)
@@ -250,6 +251,9 @@ def _execute(run_id):
                 return
             if r["kind"] == "optimise":
                 optimise_job(c, r, t0)
+                return
+            if r["kind"] == "compres":                             # the compound research (engine/pfresearch.py, owner 2026-12-18)
+                compres_job(c, r, run_id, t0)
                 return
             if r["kind"] == "portfolio":                           # the portfolio manager (engine/pf.py — round 2026-12-17; pm.py's helpers)
                 from . import pf
@@ -769,6 +773,36 @@ def safe(m):
     cores = max(1, min(int(m["cores"]), int((use - keep - SEARCH_GB - BT_GB) / CORE_GB)))
     search = keep + SEARCH_GB + cores * CORE_GB
     return {"workers": max(1, min(POOL_MAX, int((use - search) / BT_GB) + 1)), "search_cores": cores, "keep_gb": round(keep, 2)}
+
+
+def compres_job(c, r, run_id, t0):
+    """the compound research on the book of one portfolio analysis (the job names it; the analysis row stays, so the research can always be
+    shown next to the P&L it was made on)"""
+    from . import pfcomp, pfresearch
+    job = r["strategy"]
+    an = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (job["analysis"], r["user_id"])).fetchone()
+    res = (an or {}).get("result") or {}
+    if res.get("version") != 2 or not res.get("compound"):
+        c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", ("Analyse the portfolio again first", run_id))
+        return
+    b = pfcomp.book_of(res)
+
+    def prog(f, msg):
+        st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
+        return st["status"] != "cancelled"
+    try:
+        rep = pfresearch.research(b["P"], b["lots1"], b["days"], b["C0"], b["L"], b["cap"], b["K"], job.get("aim", "protect"), int(job.get("budget", 1200)),
+                                  threads=speed(c)[1], progress=prog, seed=int(job["fp"][:8], 16) % (2 ** 31), modes=res["compound"].get("modes"))
+    except pfresearch.Stop:
+        c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
+        return
+    except pfcomp.Bad as e:
+        c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
+        return
+    rep.update(fp=job["fp"], analysis=job["analysis"], portfolio_id=job["portfolio_id"])
+    ms = int((time.monotonic() - t0) * 1000)
+    c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
+              (json.dumps(rep), f"{rep['tested']:,} compound strategies tested in {ms / 1000:.0f} s — {rep['verdict']}"[:400], ms, run_id))
 
 
 def speed(c):

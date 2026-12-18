@@ -4441,3 +4441,48 @@ apply indicators on top of the P&L — EMA, SMA, RSI, ADX, ATR — whenever the 
   no safety rail broken on 300 accounts × 400 days; the presets run; RSI rules fire the right way; live replay = the batch; refusals);
   `pfcomp_live_unit.py` 13 (+ "My strategy" on, live = the tested strategy on the same days, the lots follow); `pf_ui.py` (+ the money you need
   adds up, the strategy builder tests and saves a ready-made one, "My strategy" offered and deployed).
+
+## 2026-12-18 (round 8): the compound strategy on Rust — any close-price indicator, the research (mutation + optimization), every way compared
+Owner: "where to do the compounding strategy … not only the mentioned indicators — any indicator that only needs the close price … it must use the
+deep research, mutation and optimization for the compound itself, reuse the same Rust engines … if I change the P&L ask for the re-run, but store
+the previous research against the portfolio"; then "I want to see the result for compounding like the quant output — without compound and with
+compound, multiple compound comparisons in the chart itself"; "compound must follow the proper lot size of the quants?".
+- **The engine** (`engine/pfcomp.py`): the indicator catalogue `CAT` (20 kinds, `KIND_ID` = the Rust numbers — never reorder, only append):
+  SMA · EMA · WMA · Hull · DEMA · TEMA · Bollinger (upper / middle / lower / %B / width) · highest / lowest close · RSI · Stochastic RSI · CMO ·
+  ROC · momentum · TRIX · Z-score · MACD and PPO (line / signal / histogram) — the close only — plus ATR and ADX (the day's loss as the low).
+  Operand text `kind:p1:p2@out` (`ema:20`, `bb:20:2.5@upper`, `macd:12:26:9@hist`; no settings = the standard ones; `opnd_text` = the saved
+  form); `strategy_words` = one plain sentence. `Ind` is small building blocks (`_Ema`, `_Win`, `_Rsi`) fed once their input is ready; every
+  sum is written out oldest first from 0.0 and the day's profit is added quant by quant (no numpy reduction, no BLAS) so that…
+- **Rust** (`core/src/comp.rs`, `lc_comp`, core VERSION 27): one account per (strategy, path) on threads — the lots (whole lots, ≥ 1 a quant,
+  the market cap, 1,000), the candle, the indicators, the rules, the rails — line for line `_sim_py`. `pfcomp.evaluate(Ss, prms, P, lots1, cap, ix,
+  rough, curve, threads)` = the Rust core when loaded, else the Python reference (`LENS_COMP_RUST=0`); `run_custom` / the research / the test
+  route all go through it (live replays one account through `Custom`, the same rules). `boot_ix` = the made-up years' rows (old draws kept),
+  `setup` (U, fmax, money1), `book_of(res)` (a portfolio analysis → the compounder's book + `fingerprint`), `months_of`, `lots_line`. The modes'
+  rows (`run`) now carry `months` and `lots` too.
+- **The research** (`engine/pfresearch.py`, bt_runs kind `compres`, `runner.compres_job`): building blocks `UP` / `DOWN` (any indicator above,
+  levels, the account's own values) + step settings `STEPS`; 1 research (30 % of the budget, random) → 2 mutation (genetic: tournament,
+  crossover of each side's conditions, mutation of a setting / a block / a condition more or less / a step; elite 8, population 48, stops after
+  12 generations without a better one) → 3 optimize (the best 3, one setting a step either way while it helps) → 4 the check (the finalists
+  on the whole history with 1,000 made-up years + the 1.5× market, and the last 30 % real days fresh from the capital vs a fixed 1×; ten that end
+  differently). It chooses on made-up years cut from the FIRST 70 % only (300 normal + 300 rough a test, common random numbers seeded by the
+  fingerprint — the same book gives the same research). Aims `AIMS`: protect (the 5th-percentile year end — the return OF the investment),
+  grow (the median), steady (growth per % of the 95th-percentile fall); only safe ones count. Depth `BUDGETS` quick 1,200 · deep 5,000 ·
+  deepest 20,000. Measured (laptop, the test account's book, 4 quants × ~640 days): 1,069 strategies in 2 – 8 s; Rust ~140× the Python reference.
+- **API**: `GET /api/portfolios/compound/meta` (+ `cat`, `aims`, `budgets`); `POST /api/portfolios/{id}/compound/research` {aim, budget ≤ 20,000}
+  (one at a time a portfolio, the usual job limits, 30 an hour); `GET …/compound/research` (every research newest first, `stale` = made on
+  another fingerprint than the last analysis'); `GET …/compound/research/{rid}`; Stop = `/api/bt/runs/{id}` cancel; deleting the portfolio
+  deletes its researches. Inbox: "Compound research finished" opens the portfolio (`ref.pm`).
+- **Page** (`pm.jsx`): "Grow the size — compounding" has tabs **Compare** (every way in one table and on one chart — `charts.CompChart`: the
+  account for each way, no compounding dashed, the starting money, the chosen way's size × below; legend chips show / hide; a row or a line →
+  `WayResult`: the numbers like a quant's, the lots of each quant at the start / the largest size / the end ("market limit" where its market
+  fills fewer), the fall from the best with its cycles, the months) · **Research** (`CompResearch`, ids `pm-cres-*` — `pm-res-*` belong to the
+  "build a quant" card) · **Build your own** (`StrategyBuilder`, every indicator with its settings and output) · **Better moment?** (the curve
+  states). A tested strategy and the research's top 3 join Compare. "Save as mine" on a research row = the portfolio's compound strategy
+  ("My strategy" when deploying).
+- **Lots** (owner's question): every way always trades whole lots of each quant's own lot size — 1× = the analysis' lots; f × those, rounded
+  down, ≥ 1 lot a quant while the size is above 0, never above what that quant's market fills or 1,000.
+- **Tests**: `pfcomp_rust_unit.py` (48: every indicator = a plain working; Rust = Python bit for bit on 336 random strategy runs over every
+  kind / output / comparison, 1 / 4 / 8 threads, rough markets; the presets' whole rows; refusals) · `pfcomp_custom_unit.py` 18 · `pfcomp_unit.py`
+  29 · `pfcomp_live_unit.py` · `pfwatch_unit.py` · `pf_ui.py` (+ Compare chart / result / whole lots / legend; the catalogue offered; research
+  → mutation → optimize → check on Rust; research #1 on the chart; save a research pick; Edit it; the P&L changed → "run it again" and the
+  earlier research kept, marked older; phone 400 px).

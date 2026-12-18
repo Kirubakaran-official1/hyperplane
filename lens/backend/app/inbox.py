@@ -525,10 +525,10 @@ def research_done(c, run):
     kind, st = run.get("kind"), run.get("status")
     if st not in ("done", "failed") or (kind == "backtest" and st != "failed") or kind == "blocks":
         return 0
-    words = {"optimise": "Optimization", "tpl": "Templates", "agent": "LENS Agent", "portfolio": "Portfolio analysis", "backtest": "Backtest"}
+    words = {"optimise": "Optimization", "tpl": "Templates", "agent": "LENS Agent", "portfolio": "Portfolio analysis", "compres": "Compound research", "backtest": "Backtest"}
     nm = words.get(kind, kind.title())
     title = f"{nm} {'finished' if st == 'done' else 'failed'}: {run.get('name') or ''}".strip().rstrip(":")
-    post(c, run["user_id"], "research", kind, title, {"text": run.get("message") or "", "status": st}, {"run": run["id"], "quant": run.get("quant_id")},
+    post(c, run["user_id"], "research", kind, title, {"text": run.get("message") or "", "status": st}, {"run": run["id"], "quant": run.get("quant_id"), **({"pm": int(run["pm"])} if run.get("pm") else {})},
          sev="info" if st == "done" else "warn")
     return 1
 

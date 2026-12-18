@@ -9,6 +9,7 @@
 //!   · logarithms come from the same C library as Python's math.log (glibc in the image).
 //! Every function is a plain C function; the caller (core.py) owns all memory. A panic never crosses the boundary (status −9).
 
+mod comp;
 mod cond;
 mod gm;
 mod gmsearch;
@@ -26,6 +27,7 @@ mod stats;
 mod sweep;
 mod tpl;
 
+pub use comp::lc_comp;
 pub use cond::{lc_combine, lc_term};
 pub use gm::*;
 pub use gmsearch::*;
@@ -44,7 +46,7 @@ pub use tpl::*;
 /// the version core.py expects (it refuses another one and keeps the Python engine)
 #[no_mangle]
 pub extern "C" fn lc_version() -> i32 {
-    26
+    27
 }
 
 /// Python's round(x, n) — exposed for the tests

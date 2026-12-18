@@ -27,7 +27,7 @@ const TABS = [["action", "Action"], ["trades", "Trades"], ["info", "Updates"], [
 const TAB_WORD = { action: "Action", trades: "Trade", info: "Update", done: "Reviewed" };
 const KIND = { entry: "TRADE ENTRY", exit: "TRADE EXIT", day: "DAY SUMMARY", status: "DEPLOYMENT", not_placed: "NOT PLACED", by_hand: "CLOSED BY HAND",
   alert: "ALERT", halted: "ORDERS STOPPED", step: "STEP FAILED", exit_stopped: "EXIT WAITING", login: "SIGN-IN NEEDED", login_stop: "SIGN-IN NEEDED",
-  fyers_15d: "SIGN-IN ENDING", optimise: "OPTIMIZATION", tpl: "TEMPLATES", agent: "LENS AGENT", portfolio: "PORTFOLIO ANALYSIS", backtest: "BACKTEST",
+  fyers_15d: "SIGN-IN ENDING", optimise: "OPTIMIZATION", tpl: "TEMPLATES", agent: "LENS AGENT", portfolio: "PORTFOLIO ANALYSIS", compres: "COMPOUND RESEARCH", backtest: "BACKTEST",
   feeds: "LIVE PRICES", disk: "DISK SPACE", test: "TEST", test_ring: "TEST RING" };
 const tabOf = x => x.done_at ? "done" : x.cat === "research" ? "info" : x.cat === "live" || x.cat === "paper" ? "trades" : "action";
 const age = iso => {
@@ -55,6 +55,7 @@ function openOf(x) {
   if (r.acc || x.cat === "broker") return ["/brokers", "Open Brokers"];
   if (r.run && r.quant && x.kind === "optimise") return [`/quants/${r.quant}/optimise?job=${r.run}`, "Open the optimization"];
   if (r.run && r.quant) return [`/quants/${r.quant}`, "Open the quant"];
+  if (r.pm) return [`/pm/${r.pm}`, "Open the portfolio"];
   if (r.run) return [`/runs/${r.run}`, "Open the result"];
   return null;
 }

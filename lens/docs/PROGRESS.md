@@ -23,6 +23,9 @@ _Last updated: 2026-12-18_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-18 **Portfolio manager round 8**: the compound strategy on Rust (comp.rs, bit for bit = Python, ~140× faster) with any close-price
+  indicator (20 kinds); the compound research (research → mutation → optimize → checked on unseen days), kept against the P&L it was made on
+  (a changed P&L asks for a new one); Compare tab — every way on one chart and each way's result like a quant's, lots of each quant in whole lots.
 - 2026-12-18 **Portfolio manager round 7**: the order manager 10 orders a second per broker account (one queue each, multi-tenant); "Money you
   need" (in trades + drawdown money + buffer, each quant's money and fall); your compound STRATEGY — EMA / SMA / RSI / ATR / ADX and more on the
   account's own curve decide the steps, the floor and cushion always on; tested, saved, "My strategy" live. Needs `deploy.sh --live`.

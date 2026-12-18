@@ -150,12 +150,12 @@ export function ddCycles(series) {
 }
 
 // below the curve: how far it fell from its best (cumulative, the default) or each traded day's profit as bars (owner 2026-11-21)
-export function DrawdownChart({ drawdown, daily }) {
+export function DrawdownChart({ drawdown, daily, noDaily }) {
   const [ref, W] = useWidth(), [hov, setHov] = useState(null), [mode, setMode] = useState("cum"), id = useUid("dd");
   const H = 170, T = 10, B = 26;
   const series = mode === "cum" ? drawdown : daily;
   const head = <div className="c-h sub"><h4>{mode === "cum" ? "Drawdown — how far below its best" : "Profit and loss by day"}</h4>
-    <span className="seg" id="r-dd-mode">{[["cum", "Cumulative"], ["day", "Daily"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</span></div>;
+    {!noDaily && <span className="seg" id="r-dd-mode">{[["cum", "Cumulative"], ["day", "Daily"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</span>}</div>;
   if (!series || !series.length) return <div ref={ref}>{head}</div>;
   const vals = series.map(s => s[1]), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
   const ticks = niceTicks(lo, hi, 3), y0 = Math.min(lo, ticks[0]), y1 = Math.max(hi, ticks[ticks.length - 1]);
@@ -209,7 +209,7 @@ export function SplitRow({ label, v }) {
 // months, green for profit and red for loss, deeper = bigger (diverging, neutral at zero). Pointing at a month shows its profit only; a
 // click opens its details under the grid.
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function MonthlyPnl({ months }) {
+export function MonthlyPnl({ months, lite }) {
   const [sel, setSel] = useState(null), [hov, setHov] = useState(null);
   if (!months.length) return <div className="empty">No trades.</div>;
   const by = new Map(months.map(m => [m.key, m])), max = Math.max(...months.map(m => Math.abs(m.pnl))) || 1;
@@ -223,13 +223,13 @@ export function MonthlyPnl({ months }) {
           {MON.map((mn, k) => { const key = `${y}-${String(k + 1).padStart(2, "0")}`, m = by.get(key);
             return <button key={key} type="button" className={`heat-c ${sel === key ? "on" : ""}`} data-month={key} disabled={!m} style={{ background: color(m) }}
               aria-label={`${mn} ${y}: ${m ? inr(m.pnl) : "no trades"}`} onMouseEnter={() => setHov(m ? key : null)} onMouseLeave={() => setHov(null)}
-              onClick={() => setSel(sel === key ? null : key)}>
+              onClick={() => !lite && setSel(sel === key ? null : key)}>
               {hov === key && <span className="heat-tip"><b>{fmtMon(key, true)}</b><span className={m.pnl >= 0 ? "up" : "down"}>{inr(m.pnl)}</span></span>}</button>; })}
         </React.Fragment>)}
         <span/>{MON.map(m => <span key={m} className="heat-m">{m}</span>)}
       </div>
       <div className="heat-k"><span className="down">Loss</span><i style={{ background: "linear-gradient(90deg, var(--short), var(--s2), var(--long))" }}/><span className="up">Profit</span>
-        <span className="muted">Point at a month for its profit · click it for the details</span></div>
+        <span className="muted">Point at a month for its profit{lite ? "" : " · click it for the details"}</span></div>
       {s && <div className="mp-detail" id="r-month-detail">
         <div className="c-h"><h4>{fmtMon(s.key, true)}</h4><button type="button" className="x" aria-label="Close" onClick={() => setSel(null)}>×</button></div>
         <div className="kvg">
@@ -355,4 +355,49 @@ export function VsChart({ days, now, opt, mark, optName = "Researched", nowName 
         <span>{optName} <b>{inr(Math.round(hv[1]))}</b></span>
         <span className={hv[1] - hv[0] >= 0 ? "up" : "down"}>{optName} {hv[1] - hv[0] >= 0 ? "ahead by " : "behind by "}{inr(Math.abs(Math.round(hv[1] - hv[0])))}</span></Tip>}
     </div></div>);
+}
+
+// every way to grow the size on one chart (owner 2026-12-18: "I need to see without compound and with compound … multiple compound comparisons
+// in the chart itself"): the account over the real history for each way (no compounding = the grey dashed line), the starting money dashed,
+// one crosshair reading every line; below it the size (× the starting lots) of the chosen way. A click on a line chooses it. Points are
+// [i, account, size] — every way's curve is thinned the same way, so the i line up.
+export function CompChart({ days, series, sel, onSel, base }) {
+  const [ref, W] = useWidth(), [hov, setHov] = useState(null);
+  const H = 320, HS = 96, T = 14, B = 26, D = days.length;
+  if (!D || !series.length) return <div ref={ref} className="empty">Nothing to draw.</div>;
+  const vals = series.flatMap(s => s.pts.map(p => p[1])).concat([base]), lo = Math.min(...vals), hi = Math.max(...vals);
+  const ticks = niceTicks(lo, hi), y0 = Math.min(lo, ticks[0]), y1 = Math.max(hi, ticks[ticks.length - 1]);
+  const x = xOf(D, W), y = v => T + (H - T - B) * (1 - (v - y0) / (y1 - y0 || 1));
+  const path = s => s.pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const S = series.find(s => s.key === sel) || series[0];
+  const fmax = Math.max(1, ...S.pts.map(p => p[2] || 0)), fy = v => 8 + (HS - 8 - 20) * (1 - v / (fmax || 1));
+  const fstep = S.pts.map((p, i) => `${i ? `L${x(p[0]).toFixed(1)},${fy(S.pts[i - 1][2] || 0).toFixed(1)}L` : "M"}${x(p[0]).toFixed(1)},${fy(p[2] || 0).toFixed(1)}`).join("");
+  const order = series.map((_, i) => i).sort((a, b) => (series[a].key === S.key) - (series[b].key === S.key));
+  const move = e => setHov(idxAt(e, D, W));
+  const at = (s, i) => s.pts[Math.min(i, s.pts.length - 1)] || [i, base, 0];
+  return (
+    <div ref={ref} className="chart" style={{ position: "relative" }} id="cmp-chart">
+      <svg width={W} height={H} role="img" aria-label="The account over the history for each way to grow the size" onMouseMove={move} onMouseLeave={() => setHov(null)} style={{ display: "block" }}>
+        <YGrid ticks={ticks} y={y} W={W}/>
+        <MonthAxis series={days.map(d => [d])} x={x} W={W} H={H}/>
+        <line x1={L} x2={W - R} y1={y(base)} y2={y(base)} stroke="var(--t3)" strokeDasharray="2 4"/>
+        <text x={W - R - 4} y={y(base) - 5} textAnchor="end" fontSize="10.5" fill="var(--t2)">the money you start with</text>
+        {order.map(i => { const s = series[i], on = s.key === S.key;
+          return <path key={s.key} d={path(s)} fill="none" stroke={s.color} strokeWidth={on ? 2.8 : 1.6} strokeDasharray={s.dash || ""} strokeLinejoin="round"
+            opacity={on || hov != null ? 1 : 0.78} data-line={s.key}/>; })}
+        {series.map(s => <path key={`h${s.key}`} d={path(s)} fill="none" stroke="transparent" strokeWidth="12" style={{ cursor: "pointer" }} onClick={() => onSel(s.key)}/>)}
+        {hov != null && <g><line x1={x(hov)} x2={x(hov)} y1={T} y2={H - B} stroke="var(--t3)" strokeDasharray="2 3"/>
+          {series.map(s => <circle key={s.key} cx={x(hov)} cy={y(at(s, hov)[1])} r={s.key === S.key ? 4.5 : 3.2} fill={s.color} stroke="var(--s1)" strokeWidth="1.5"/>)}</g>}
+      </svg>
+      <div className="cmp-size"><small className="muted">Size of <b>{S.name}</b> — × the starting lots (whole lots of each quant)</small>
+        <svg width={W} height={HS} role="img" aria-label={`The size of ${S.name} over the history`} onMouseMove={move} onMouseLeave={() => setHov(null)} style={{ display: "block" }}>
+          {[0, fmax / 2, fmax].map(v => <g key={v}><line x1={L} x2={W - R} y1={fy(v)} y2={fy(v)} stroke="var(--b1)" strokeDasharray={v ? "3 4" : ""}/>
+            <text x={L - 8} y={fy(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">{Math.round(v * 100) / 100}×</text></g>)}
+          <path d={fstep} fill="none" stroke={S.color} strokeWidth="2" data-line="size"/>
+          {hov != null && <line x1={x(hov)} x2={x(hov)} y1={4} y2={HS - 20} stroke="var(--t3)" strokeDasharray="2 3"/>}
+        </svg></div>
+      {hov != null && <Tip x={x(hov)} W={W}><b>{fmtDay(days[hov])}</b>
+        {[...series].sort((a, b) => at(b, hov)[1] - at(a, hov)[1]).map(s => <span key={s.key} className="cmp-tip"><i style={{ background: s.color }}/>{s.name} <b>{inr(Math.round(at(s, hov)[1]))}</b>
+          {s.key === S.key ? <small className="muted"> · {at(s, hov)[2]}×</small> : null}</span>)}</Tip>}
+    </div>);
 }

@@ -9,7 +9,7 @@ import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart, MonthlyPnl } from "./charts.jsx";
 import { Metrics, Trades } from "./results.jsx";
 import { summarize, withSlippage } from "./stats.js";
-import { VsChart } from "./charts.jsx";
+import { CompChart } from "./charts.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const n0 = v => v == null ? "—" : Math.round(v).toLocaleString("en-IN");
@@ -357,7 +357,7 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
 
     <LoseMap res={resP} lots={lots} label={label}/>
 
-    {(res.compound || res.scale) && <Grow res={res} pid={p.id}/>}
+    {(res.compound || res.scale) && <Grow res={res} pid={p.id} onSaved={onLive}/>}
 
 
 
@@ -616,39 +616,67 @@ function Advice({ res, onGoal, onAdd, busy }) {
 }
 
 // ── growing the size (owner 2026-12-17: "what is the difference between scaling and compounding — combine both"; "auto-compound … all must be safe,
-// never wipe my investment … how much drawdown would I have faced"): one card — HOW to add size (the compounding modes, engine/pfcomp.py — the
-// same rule that runs live), what NOT to do (compound everything with no protection; full size after a hot streak), and WHEN the evidence says a
-// step is better or worse (the curve's states, engine/pfscale.py) ──
+// never wipe my investment"; 2026-12-18: "where to do the compounding strategy … any indicator that only needs the close price … the deep research,
+// mutation and optimization for the compound itself … I want to see the result for compounding like the quant output, without compound and with
+// compound, multiple compound comparisons in the chart itself … compound must follow the proper lot size of the quants"): ONE card with tabs —
+// Compare (every way on one chart + the chosen way's result like a quant's), Research (engine/pfresearch.py on the Rust core), Build your own
+// (engine/pfcomp.py Custom, any close-price indicator), Better moment? (engine/pfscale.py). The same rules run live. ──
 const MODE_KEYS = { safe: 1, balanced: 1, aggressive: 1 };
-function Grow({ res, pid }) {
+const WAY_COL = { fixed: "var(--t2)", safe: "var(--c1)", balanced: "var(--c7)", aggressive: "var(--c2)", naive: "var(--c8)", custom: "var(--c4)", r1: "var(--c5)", r2: "var(--c3)", r3: "var(--c6)" };
+function Grow({ res, pid, onSaved }) {
   const C = res.compound, S = res.scale;
-  const [pick, setPick] = useState(C ? C.recommended : null);
-  const m = C && (C.modes.find(x => x.key === pick) || C.modes[0]), fixed = C && C.modes.find(x => x.key === "fixed");
-  const hot = S && S.rules.find(r => r.key === "hot"), full = S && S.rules.find(r => r.key === "full");
-  const lotsTxt = C ? res.quants.map((q, i) => (C.lots1[i] ? `Q${q.id} × ${C.lots1[i]}` : null)).filter(Boolean).join(" · ") : "";
-  const st = S && S.states, pctOf = x => (st && st.base ? Math.round(100 * (x.mean - st.base) / Math.abs(st.base)) : 0);
-  const sure = st ? st.states.filter(x => x.sure) : [];
-  const cant = x => MODE_KEYS[x.key] && !(x.start_f > 0);
+  const [tab, setTab] = useState("compare"), [mine, setMine] = useState(C && C.custom ? C.custom : null), [found, setFound] = useState(null), [load, setLoad] = useState(null);
+  const tabs = [["compare", "Compare"], ["research", "Research"], ["build", "Build your own"], ...(S && S.states ? [["when", "Better moment?"]] : [])];
   return (<div className="card c-pad" id="pm-grow">
-    <div className="pm-sh"><h4>Grow the size</h4><Info>Scaling and compounding are one question — when and how much to add. Lens answers it with one rule that grows the lots out of profit
-      only, halves them after a fall, steps up only at a new high (a quarter at a time, at most every 5 trading days, down at once) and keeps a protected floor under your money:
-      the size is capped so that a bad 3 months (1 in 100{C ? `, ${rs(C.U)} at 1×` : ""}) can not take the account below it, and at the floor it stops. The same rule runs live
-      (“Auto-compound” when you deploy). {C ? `1× = ${lotsTxt} on ${rs(C.C0)}.` : ""}</Info>
-      {C && <span className="muted">recommended: {(C.modes.find(x => x.key === C.recommended) || {}).name}</span>}</div>
-    {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each mode would have gone.</p>}
+    <div className="pm-sh"><h4>Grow the size — compounding</h4><Info>Scaling and compounding are one question — when and how much to add. Every way here grows the lots out of profit only,
+      keeps a protected floor under your money (the size is capped so that a bad 3 months{C ? `, ${rs(C.U)} at 1×,` : ""} can not take the account below it, and at the floor it stops),
+      never uses more money than the account and never more lots than the market fills. The size is always whole lots of each quant's own lot size — rounded down, at least 1 lot of
+      each quant while it trades, at most 1,000. The same rules run live (“Auto-compound” when you deploy).</Info>
+      <span className="seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
+        onClick={() => setTab(k)}>{l}</button>)}</span></div>
+    {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
     {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">The market can not fill more lots of these quants than 1× — the size has no room to grow here. Profit to put back in
       needs more quants or other instruments (“Quants that would make it better”), or a bigger market share per order.</p>}
-    {C && <><div className="tw"><table className="t" id="pm-comp-t"><thead><tr><th>Way to grow</th><th className="num">End</th><th className="num">Worst fall</th>
+    {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
+    {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
+      onShow={() => setTab("compare")}/></div>}
+    {C && <div hidden={tab !== "build"}><StrategyBuilder res={res} pid={pid} load={load} onRow={r => setMine(r)} onSaved={onSaved} onShow={() => setTab("compare")}/></div>}
+    {S && S.states && <div hidden={tab !== "when"}><BetterMoment S={S}/></div>}
+    <small className="muted">Safe = in 1,000 made-up years at most 2 % ended under the starting money and at most 1 % touched the floor (at most 5 % in a market where every loss is 1.5 × bigger).
+      Backtest results, not a promise.</small>
+  </div>);
+}
+
+// every way side by side: the table (click = choose), the chart with all of them, then the chosen way like a quant's result
+function Compare({ res, mine, found, onTab }) {
+  const C = res.compound, S = res.scale;
+  const hot = S && S.rules.find(r => r.key === "hot"), full = S && S.rules.find(r => r.key === "full");
+  const ways = [...C.modes, ...(mine ? [{ ...mine, key: "custom", name: mine.name || "My strategy" }] : []), ...((found && found.rows) || []).slice(0, 3)];
+  const [vis, setVis] = useState(() => new Set(["fixed", "safe", "balanced", "aggressive", "custom", "r1"]));
+  const [sel, setSel] = useState(C.recommended);
+  useEffect(() => { if (mine) { setVis(v => new Set([...v, "custom"])); setSel("custom"); } }, [mine]);
+  useEffect(() => { if (found && found.rows && found.rows.length) { setVis(v => new Set([...v, "r1"])); setSel("r1"); } }, [found]);
+  const cant = x => MODE_KEYS[x.key] && !(x.start_f > 0);
+  const w = ways.find(x => x.key === sel) || ways.find(x => x.key === C.recommended) || ways[0], fixed = C.modes.find(x => x.key === "fixed");
+  const days = fixed.curve.map(c => c[0]);
+  const series = ways.filter(x => vis.has(x.key) && x.curve && !cant(x)).map(x => ({ key: x.key, name: x.name, color: WAY_COL[x.key] || "var(--t3)",
+    dash: x.key === "fixed" ? "6 4" : x.key === "naive" ? "2 3" : "", pts: x.curve.map((c, i) => [i, c[1], c[2]]) }));
+  const toggle = k => setVis(v => { const n = new Set(v); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const vsFixed = x => x.hist && fixed.hist ? x.hist.end - fixed.hist.end : null;
+  return (<>
+    <div className="tw"><table className="t" id="pm-comp-t"><thead><tr><th>Way to grow</th><th className="num">End</th><th className="num">vs no compounding</th><th className="num">Worst fall</th>
       <th className="num">Lowest <Info>The return OF your investment: how far under the money you started with the account ever went.</Info></th>
-      <th className="num">Year ends below start <Info>Of 1,000 made-up years (blocks of 10 real days in a new order), the share that ended with less than the starting money.</Info></th>
+      <th className="num">Years ending below start <Info>Of 1,000 made-up years (blocks of 10 real days in a new order), the share that ended with less than the starting money.</Info></th>
       <th className="num">Floor hit <Info>Of 1,000 made-up years, the share that reached the protected floor — normal · a rougher market (every loss 1.5 × bigger).</Info></th><th>Safe?</th></tr></thead>
-      <tbody>{C.modes.map(x => <tr key={x.key} data-mode={x.key} className={`click ${pick === x.key ? "on" : ""} ${x.key === "naive" ? "pm-trap" : ""} ${cant(x) ? "pm-cant" : ""}`} onClick={() => setPick(x.key)}>
-        <td><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null} <Info>{x.say}</Info>
+      <tbody>{ways.map(x => <tr key={x.key} data-mode={x.key} className={`click ${w.key === x.key ? "on" : ""} ${x.key === "naive" ? "pm-trap" : ""} ${cant(x) ? "pm-cant" : ""}`} onClick={() => setSel(x.key)}>
+        <td><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null} <Info>{x.words || x.say}</Info>
           {MODE_KEYS[x.key] && (cant(x)
             ? <span className="pm-what down">can't start: even one lot of each quant risks more than its cushion ({rs(C.C0 - (x.floor || 0))} above the floor) — lower the lots, raise the limit or use a bolder mode</span>
-            : <span className="pm-what">starts at {x.start_f}× · floor {rs(x.floor)} · up to {x.hist.f_max}×</span>)}</td>
-        {cant(x) ? <td className="num muted" colSpan={5}>—</td> : <>
+            : <span className="pm-what">starts at {x.start_f}× · floor {rs(x.floor)} · up to {x.hist.f_max}×</span>)}
+          {(x.key === "custom" || /^r\d/.test(x.key)) && <span className="pm-what">{x.key === "custom" ? "your strategy" : "found by the research"} · up to {x.hist.f_max}× · floor {rs(x.floor)}</span>}</td>
+        {cant(x) ? <td className="num muted" colSpan={6}>—</td> : <>
           <td className={`num ${x.hist.profit >= 0 ? "up" : "down"}`}>{rs(x.hist.end)}<small className="pm-what">{x.hist.ret_pct >= 0 ? "+" : ""}{x.hist.ret_pct} %</small></td>
+          <td className={`num ${vsFixed(x) >= 0 ? "up" : "down"}`}>{x.key === "fixed" ? "—" : `${vsFixed(x) >= 0 ? "+" : "−"}${rs(Math.abs(vsFixed(x)))}`}</td>
           <td className="num down">{x.hist.dd_pct} %<small className="pm-what">{rs(x.hist.dd)}</small></td>
           <td className={`num ${x.hist.low_pct < 0 ? "down" : "up"}`}>{x.hist.low_pct} %</td>
           <td className={`num ${x.boot.p_loss > 2 ? "down" : ""}`}>{x.boot.p_loss} %</td>
@@ -656,43 +684,155 @@ function Grow({ res, pid }) {
         <td>{cant(x) ? <span className="muted">—</span> : x.safe ? <span className="up">✓ yes</span> : <span className="down">✗ no</span>}</td></tr>)}
         {hot && full && <tr className="pm-trap" data-mode="hot"><td><b>Full size after a hot streak</b> <Info>What most traders do: a quarter size, then full size after 10 winning days in a row or a
           month earning twice the average. Shown as a warning — the bigger lots tend to arrive just before the drawdown.</Info><span className="pm-what">the usual trap</span></td>
-          <td className={`num ${hot.whole.profit >= 0 ? "up" : "down"}`}>{rs(C.C0 + hot.whole.profit)}<small className="pm-what">steady size {rs(C.C0 + full.whole.profit)}</small></td>
+          <td className={`num ${hot.whole.profit >= 0 ? "up" : "down"}`}>{rs(C.C0 + hot.whole.profit)}<small className="pm-what">steady size {rs(C.C0 + full.whole.profit)}</small></td><td/>
           <td className="num down">{rs(hot.whole.dd)}<small className="pm-what">steady {rs(full.whole.dd)}</small></td><td className="num muted" colSpan={3}>(the target lots)</td>
           <td><span className="down">✗ avoid</span></td></tr>}</tbody></table></div>
-      {m && !cant(m) && <VsChart days={fixed.curve.map(c => c[0])} now={fixed.curve.map((c, i) => [i, c[1] - C.C0])} opt={m.curve.map((c, i) => [i, c[1] - C.C0])}
-        nowName="No compounding (profit)" optName={`${m.name} (profit)`}/>}</>}
-    {st && <details className="pm-when" id="pm-when"><summary><b>Is there a better moment to add size?</b> <span className="muted">{sure.length ? `${sure.length} pattern${sure.length > 1 ? "s" : ""} stronger than luck`
-      : "no pattern stronger than luck — grow by the rule, not by feel"}</span></summary>
-      <div className="tw"><table className="t" id="pm-states"><thead><tr><th>State of the profit curve at a close</th><th className="num">Times</th><th className="num">Next {st.h} days</th>
-        <th className="num">vs any {st.h} days</th><th>More than luck?</th></tr></thead>
-        <tbody>{st.states.map(x => <tr key={x.key} data-state={x.key} className={x.sure ? (x.vs === "better" ? "pm-good" : "pm-weak") : ""}><td>{x.name}</td><td className="num">{n0(x.n)}</td>
-          <td className="num">{x.mean == null ? "—" : rs(x.mean)}</td><td className={`num ${x.mean == null ? "" : x.vs === "better" ? "up" : "down"}`}>{x.mean == null ? "too few" : `${pctOf(x) > 0 ? "+" : ""}${pctOf(x)} %`}</td>
-          <td>{x.mean == null ? "" : x.sure ? <b className={x.vs === "better" ? "up" : "down"}>Yes — {x.vs === "better" ? "a good time to step up" : "hold, don't step up"}</b> : <span className="muted">no</span>}</td></tr>)}</tbody></table></div>
-      <small className="muted">What the next {st.h} trading days earned after each state (at full size), against any {st.h} days ({rs(st.base)}); “more than luck” = 2,000 random sets of the same size
-        earned this differently less than 1 time in 20. A bad 3 months at full size: {rs(S.bad_3m)}.</small></details>}
-    {C && <StrategyBuilder res={res} pid={pid}/>}
-    <small className="muted">Safe = in 1,000 made-up years at most 2 % ended under the starting money and at most 1 % touched the floor (at most 5 % in the rougher market). Backtest results, not a promise.</small>
+    {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
+      {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join this table and the chart.</p>}
+    <div className="pm-legend" id="pm-cmp-legend">{ways.filter(x => x.curve && !cant(x)).map(x => <button key={x.key} type="button" data-leg={x.key}
+      className={`pm-leg ${vis.has(x.key) ? "on" : ""} ${w.key === x.key ? "sel" : ""}`} onClick={() => toggle(x.key)} onDoubleClick={() => setSel(x.key)}>
+      <svg width="22" height="10" aria-hidden="true"><line x1="1" x2="21" y1="5" y2="5" stroke={WAY_COL[x.key] || "var(--t3)"} strokeWidth="2.6" strokeDasharray={x.key === "fixed" ? "6 4" : x.key === "naive" ? "2 3" : ""}/></svg>
+      {x.name}</button>)}<small className="muted">click a name to show or hide it · click a line or a table row to see its result below</small></div>
+    <CompChart days={days} series={series} sel={w.key} onSel={setSel} base={C.C0}/>
+    {!cant(w) && <WayResult w={w} res={res} fixed={fixed}/>}
+  </>);
+}
+
+// the chosen way's result, like a quant's: the numbers, the lots of each quant (whole lots of its own lot size), the fall from the best, the months
+function WayResult({ w, res, fixed }) {
+  const C = res.compound, h = w.hist, b = w.boot;
+  const dd = useMemo(() => { let hi = -Infinity; return w.curve.map(c => { hi = Math.max(hi, c[1]); return [c[0], c[1] - hi]; }); }, [w]);
+  const months = (w.months || []).map(([k, v]) => ({ key: k, pnl: v }));
+  const lotsAt = f => (C.lots1 || []).map((l, i) => (l > 0 && f > 0 ? Math.min(1000, Math.max(1, Math.floor(f * l + 1e-9)), res.quants[i].capacity_med != null ? Math.max(1, res.quants[i].capacity_med) : 1e15) : 0));
+  const L_ = w.lots || { start: { f: w.start_f, lots: lotsAt(w.start_f) }, max: { f: h.f_max, lots: lotsAt(h.f_max) }, end: { f: h.f_end, lots: lotsAt(h.f_end) } };
+  return (<div className="pm-way" id="pm-way" data-way={w.key}>
+    <div className="pm-sh"><h4><i className="pm-dot" style={{ background: WAY_COL[w.key] || "var(--t3)" }}/>{w.name}</h4>
+      {w.words && <span className="muted pm-words" id="pm-way-words">{w.words}</span>}</div>
+    <div className="pm-kpis" id="pm-way-kpis">
+      <span><small>End</small><b className={h.profit >= 0 ? "up" : "down"}>{rs(h.end)}</b><small>{h.ret_pct >= 0 ? "+" : ""}{h.ret_pct} % on {rs(C.C0)}</small></span>
+      <span><small>vs no compounding</small><b className={h.end - fixed.hist.end >= 0 ? "up" : "down"}>{w.key === "fixed" ? "—" : `${h.end - fixed.hist.end >= 0 ? "+" : "−"}${rs(Math.abs(h.end - fixed.hist.end))}`}</b>
+        <small>no compounding ends at {rs(fixed.hist.end)}</small></span>
+      <span><small>Worst fall</small><b className="down">{rs(h.dd)}</b><small>{h.dd_pct} % of the high</small></span>
+      <span><small>Lowest vs the start</small><b className={h.low_pct < 0 ? "down" : "up"}>{h.low_pct} %</b><small>{h.under_days} trading days under water at most</small></span>
+      <span><small>Size</small><b>{w.start_f}× → {h.f_max}×</b><small>{h.ups} steps up · {h.downs} down · ends at {h.f_end}×</small></span>
+      <span><small>A bad year (1 in 20)</small><b className={b.end_p5 >= C.C0 ? "up" : "down"}>{rs(b.end_p5)}</b><small>typical year {rs(b.end_med)}</small></span>
+      <span><small>Years ending below the start</small><b className={b.p_loss > 2 ? "down" : ""}>{b.p_loss} %</b><small>floor touched {b.p_floor} % · rougher {b.rough_p_floor} %</small></span>
+      {w.unseen && w.unseen.days > 0 && <span><small>Days the research never saw</small><b className={w.unseen.holds ? "up" : "down"}>{w.unseen.holds ? "✓ held up" : "✗ did not beat a fixed size"}</b>
+        <small>{rs(w.unseen.profit)} vs {rs(w.unseen.fixed_profit)} fixed · from {w.unseen.from}</small></span>}
+    </div>
+    <div className="pm-lots" id="pm-way-lots"><h5 className="pm-h5">Lots of each quant <Info>Always whole lots of each quant's own lot size: the starting lots × the size, rounded down, at least 1 lot of
+      each quant while it trades, never above what its market fills or 1,000.</Info></h5>
+      <div className="tw"><table className="t"><thead><tr><th>Quant</th>{[["start", "At the start"], ["max", "At the largest size"], ["end", "At the end"]].map(([k, l]) => <th key={k} className="num">{l} · {L_[k].f}×</th>)}</tr></thead>
+        <tbody>{res.quants.map((q, i) => (C.lots1[i] > 0 ? <tr key={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td>
+          {["start", "max", "end"].map(k => { const want = L_[k].f > 0 ? Math.min(1000, Math.max(1, Math.floor(L_[k].f * C.lots1[i] + 1e-9))) : 0, capd = L_[k].lots[i] < want;
+            return <td key={k} className="num">{L_[k].lots[i]} lot{L_[k].lots[i] === 1 ? "" : "s"}{capd && <small className="pm-what" title={`${want} lots wanted — the market fills ${L_[k].lots[i]}`}>market limit</small>}</td>; })}</tr> : null))}</tbody></table></div></div>
+    <DrawdownChart drawdown={dd} daily={[]} noDaily/>
+    {months.length > 0 && <><h5 className="pm-h5">Profit and loss by month · {w.name}</h5><MonthlyPnl months={months} lite/></>}
   </div>);
 }
 
-// ── your compound strategy (owner 2026-12-18: "the compounding itself as a strategy — indicators on the P&L, EMA, SMA, RSI, ADX, ATR … when the
-// condition is met it compounds some points"): engine/pfcomp.py Custom — the floor and the cushion cap stay on whatever the rules say ──
-const IND_K = { ema: 1, sma: 1, rsi: 1, atr: 1, adx: 1 };
+// the compound research (engine/pfresearch.py): an aim, a depth, Run — every research is kept with the P&L it was made on; a changed P&L asks for a new one
+const AIM_SAY = { protect: "The best year-end in a bad year (1 in 20) — your money back first.", grow: "The best typical year-end.", steady: "The most growth for each % of a bad year's fall." };
+function CompResearch({ res, pid, onFound, onUse, onShow }) {
+  const [meta, setMeta] = useState(null), [list, setList] = useState(null), [aim, setAim] = useState("protect"), [depth, setDepth] = useState("quick"), [cur, setCur] = useState(null);
+  const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const loadList = () => api(`/api/portfolios/${pid}/compound/research`).then(r => { setList(r); return r; });
+  useEffect(() => { api("/api/portfolios/compound/meta").then(setMeta).catch(e => setErr(e.message)); loadList().then(r => { const d = r.items.find(x => x.status === "done" && !x.stale); if (d) open_(d.id); }).catch(e => setErr(e.message)); }, []);
+  const running = list && list.items.find(x => ["queued", "running"].includes(x.status));
+  useEffect(() => { if (!running) return; const t = setInterval(() => loadList().then(r => { const x = r.items.find(i => i.id === running.id); if (x && x.status === "done") open_(x.id); }).catch(() => {}), 2000);
+    return () => clearInterval(t); }, [running && running.id]);
+  const open_ = async rid => { try { const r = await api(`/api/portfolios/${pid}/compound/research/${rid}`); setCur(r); if (r.result) { const old = list && list.fp && r.job.fp !== list.fp; onFound({ ...r.result, id: r.id, stale: old, rows: r.result.rows.map(x => ({ ...x, name: old ? `${x.name} (older P&L)` : x.name })) }); } } catch (e) { setErr(e.message); } };
+  const start = async () => {
+    setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${pid}/compound/research`, { method: "POST", json: { aim, budget: meta.budgets[depth] } }); await loadList(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const stop = async () => { try { await api(`/api/bt/runs/${running.id}`, { method: "POST", json: { action: "cancel" } }); await loadList(); } catch (e) { setErr(e.message); } };
+  const save = async (S, name) => {
+    setMsg(""); setErr("");
+    try { await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: { ...S, name }, save: true } }); setMsg(`Saved “${name}” as your compound strategy — choose “My strategy” when you deploy.`); }
+    catch (e) { setErr(e.message); }
+  };
+  if (!meta || !list) return err ? <div className="err">{err}</div> : <p className="muted">Loading…</p>;
+  const last = list.items.find(x => x.status === "done");
+  const R = cur && cur.result, stale = cur && list.fp && cur.job.fp !== list.fp;
+  return (<div id="pm-cres">
+    <p className="muted pm-res-say">Lens finds the compound strategy for your aim — research, mutation, then optimization on the Rust engine, checked on days it never saw.{" "}
+      <Info>A wide research over the building blocks (any close-price indicator on your account's curve — moving averages, Bollinger, RSI, Stochastic RSI, CMO, ROC, momentum, TRIX,
+      Z-score, MACD, PPO, highest / lowest close), then a genetic mutation of the best, then each setting of the best few tuned one step at a time — every strategy tested on the same
+      made-up years. It chooses on the first 70 % of your days only, then checks the finalists on the whole history (1,000 made-up years and a rougher market) and on the last 30 %,
+      which it never saw. The floor, the cushion and whole lots of each quant stay on for every strategy.</Info></p>
+    {last && last.stale && <p className="pm-say warn" id="pm-cres-stale">Your portfolio's P&L has changed since the last research ({new Date(last.created_at).toLocaleDateString("en-IN")}) — run it again
+      for the new P&L. The earlier research stays below.</p>}
+    <div className="pm-row">
+      <label className="pm-opt">Aim <span className="seg" id="pm-cres-aim">{Object.entries(meta.aims).map(([k, l]) => <button key={k} type="button" className={aim === k ? "on" : ""} data-aim={k} onClick={() => setAim(k)}>{l}</button>)}</span>
+        <Info>{AIM_SAY[aim]} Only strategies that are safe by the rule count.</Info></label>
+      <label className="pm-opt">Depth <span className="seg" id="pm-cres-depth">{Object.entries(meta.budgets).map(([k, v]) => <button key={k} type="button" className={depth === k ? "on" : ""} data-depth={k}
+        onClick={() => setDepth(k)}>{k[0].toUpperCase() + k.slice(1)} · {n0(v)}</button>)}</span><Info>How many compound strategies it tests in all.</Info></label>
+      {running ? <button type="button" className="sm" id="pm-cres-stop" onClick={stop}>Stop</button>
+        : <button type="button" className="primary sm" id="pm-cres-go" disabled={busy} onClick={start}>{busy ? "Starting…" : "Run the research"}</button>}
+    </div>
+    {running && <div className="pm-rprog" id="pm-cres-prog"><div className="pm-prog"><i style={{ width: `${Math.round(100 * (running.progress || 0))}%` }}/></div><small className="muted">{running.message || "Waiting for the engine…"}</small></div>}
+    {err && <div className="err" id="pm-cres-err">{err}</div>}{msg && <p className="up" id="pm-cres-msg">{msg}</p>}
+    {list.items.length > 0 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-cres-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
+      <option value="">…</option>{list.items.map(x => <option key={x.id} value={x.id} disabled={x.status !== "done"}>{new Date(x.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} ·
+        {" "}{meta.aims[x.aim] || x.aim} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
+    {R && <div id="pm-cres-out">
+      {stale && <p className="pm-say warn" id="pm-cres-old">Made on an older P&L of this portfolio — kept for reference; run it again for today's.</p>}
+      <p className={`pm-say ${R.rows[0] && R.rows[0].safe ? "" : "down"}`} id="pm-cres-verdict"><b>{R.verdict}</b></p>
+      <div className="pm-journey" id="pm-cres-journey">{R.journey.map(j => <span key={j.step}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}</b>
+        {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Check</b>{R.rows.length} finalists on the whole history + the {R.unseen_from ? `days from ${R.unseen_from}` : "last days"}</span>
+        <small className="muted">{n0(R.tested)} strategies in {R.seconds} s on the {R.engine === "rust" ? "Rust" : "Python"} engine</small></div>
+      <div className="tw"><table className="t" id="pm-cres-t"><thead><tr><th>#</th><th>The strategy</th><th className="num">End</th><th className="num">Worst fall</th><th className="num">Bad year (1 in 20)</th>
+        <th className="num">Never-seen days</th><th>Safe?</th><th/></tr></thead>
+        <tbody>{R.rows.map((r, i) => <tr key={r.key} data-row={r.key}><td>{i + 1}</td><td className="pm-words">{r.words}</td>
+          <td className={`num ${r.hist.profit >= 0 ? "up" : "down"}`}>{rs(r.hist.end)}<small className="pm-what">{r.hist.ret_pct >= 0 ? "+" : ""}{r.hist.ret_pct} %</small></td>
+          <td className="num down">{r.hist.dd_pct} %</td><td className="num">{rs(r.boot.end_p5)}</td>
+          <td className={`num ${r.unseen.holds ? "up" : "down"}`}>{r.unseen.days ? (r.unseen.holds ? "✓ held up" : "✗") : "—"}{r.unseen.days ? <small className="pm-what">{rs(r.unseen.profit)} vs {rs(r.unseen.fixed_profit)} fixed</small> : null}</td>
+          <td>{r.safe ? <span className="up">✓</span> : <span className="down">✗</span>}</td>
+          <td className="pm-acts">{i < 3 && <button type="button" className="lnk" onClick={onShow}>On the chart</button>}
+            <button type="button" className="lnk" data-use={r.key} onClick={() => onUse(r.strategy)}>Edit it</button>
+            {r.safe && <button type="button" className="lnk" data-save={r.key} onClick={() => save(r.strategy, `Research #${i + 1}`)}>Save as mine</button>}</td></tr>)}</tbody></table></div>
+    </div>}
+  </div>);
+}
+
+// your compound strategy (engine/pfcomp.py Custom): conditions on the account's own curve — any close-price indicator of the catalogue
 const OP_TXT = { ">": "is above", "<": "is below", ">=": "is at least", "<=": "is at most", crosses_above: "crosses above", crosses_below: "crosses below" };
+const IND_GROUPS = [["Moving averages", ["sma", "ema", "wma", "hma", "dema", "tema"]], ["Bands and channels", ["bb", "hh", "ll"]],
+  ["Momentum", ["rsi", "stochrsi", "cmo", "roc", "mom", "trix", "zscore", "macd", "ppo"]], ["Use the day's loss too", ["atr", "adx"]]];
+const parseOp = (v, cat) => {
+  if (typeof v === "number") return { k: "num", n: v };
+  const [head, out] = String(v).split("@"), [k, ...ps] = head.split(":");
+  if (!cat[k]) return { k };
+  return { k, ps: cat[k].p.map((d, i) => (ps[i] != null && ps[i] !== "" ? +ps[i] : d[4])), out: out || Object.keys(cat[k].outs)[0] };
+};
+const textOp = (o, cat) => {
+  if (o.k === "num") return o.n;
+  if (!cat[o.k]) return o.k;
+  const first = Object.keys(cat[o.k].outs)[0];
+  return o.k + o.ps.map(p => `:${p}`).join("") + (o.out && o.out !== first ? `@${o.out}` : "");
+};
 function Operand({ meta, v, onChange, allowNum }) {
-  const isNum = typeof v === "number", [k, n] = isNum ? ["num", ""] : String(v).split(":");
+  const cat = meta.cat, o = parseOp(v, cat);
+  const pick = t => onChange(t === "num" ? 0 : cat[t] ? textOp({ k: t, ps: cat[t].p.map(d => d[4]), out: Object.keys(cat[t].outs)[0] }, cat) : t);
   return (<span className="pm-opnd">
-    <select value={k} onChange={e => { const t = e.target.value; onChange(t === "num" ? 0 : IND_K[t] ? `${t}:${n || 14}` : t); }}>
+    <select value={o.k} onChange={e => pick(e.target.value)} data-opnd="kind">
       {allowNum && <option value="num">a number</option>}
-      {Object.entries(meta.operands).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</select>
-    {IND_K[k] && <input className="pm-n" inputMode="numeric" value={n} title="days" onChange={e => onChange(`${k}:${e.target.value.replace(/\D/g, "") || 2}`)}/>}
-    {isNum && <input className="pm-n2" inputMode="decimal" value={v} onChange={e => onChange(+e.target.value.replace(/[^\d.-]/g, "") || 0)}/>}
+      <optgroup label="The account">{Object.entries(meta.operands).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</optgroup>
+      {IND_GROUPS.map(([g, ks]) => <optgroup key={g} label={g}>{ks.filter(k => cat[k]).map(k => <option key={k} value={k}>{cat[k].name}</option>)}</optgroup>)}</select>
+    {cat[o.k] && cat[o.k].p.map((d, i) => <input key={d[0]} className="pm-n" inputMode="decimal" value={o.ps[i]} title={`${d[1]} (${d[2]} – ${d[3]})`} aria-label={d[1]}
+      onChange={e => { const ps = [...o.ps]; ps[i] = e.target.value.replace(/[^\d.]/g, ""); onChange(textOp({ ...o, ps }, cat)); }}/>)}
+    {cat[o.k] && Object.keys(cat[o.k].outs).length > 1 && <select value={o.out} onChange={e => onChange(textOp({ ...o, out: e.target.value }, cat))} data-opnd="out">
+      {Object.entries(cat[o.k].outs).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</select>}
+    {o.k === "num" && <input className="pm-n2" inputMode="decimal" value={v} onChange={e => onChange(+e.target.value.replace(/[^\d.-]/g, "") || 0)}/>}
   </span>);
 }
-function StrategyBuilder({ res, pid }) {
+function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
   const [meta, setMeta] = useState(null), [S, setS] = useState(null), [row, setRow] = useState(res.compound.custom || null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState("");
   useEffect(() => { api("/api/portfolios/compound/meta").then(m => { setMeta(m); setS((res.compound.custom && res.compound.custom.strategy) || m.presets.trend); }).catch(e => setErr(e.message)); }, []);
-  if (!meta || !S) return null;
+  useEffect(() => { if (load) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setRow(null); setSaved(""); } }, [load && load.n]);
+  if (!meta || !S) return err ? <div className="err">{err}</div> : null;
   const setRule = (side, i, r) => setS({ ...S, [side]: S[side].map((x, k) => (k === i ? r : x)) });
   const rules = side => (<div className="pm-rules">{S[side].map((r, i) => <div key={i} className="pm-rule" data-rule={`${side}-${i}`}>
     {i > 0 && <span className="pm-join">{side === "up" ? "and" : "or"}</span>}
@@ -701,19 +841,22 @@ function StrategyBuilder({ res, pid }) {
     <Operand meta={meta} v={r.right} allowNum onChange={v => setRule(side, i, { ...r, right: v })}/>
     <button type="button" className="lnk" aria-label="Remove" onClick={() => setS({ ...S, [side]: S[side].filter((_, k) => k !== i) })}>Remove</button></div>)}
     {S[side].length < 6 && <button type="button" className="lnk" onClick={() => setS({ ...S, [side]: [...S[side], { left: "equity", op: ">", right: "ema:20" }] })}>+ Add a condition</button>}</div>);
-  const num = (k, lab, step = 0.25) => <label className="pm-opt">{lab}<input className="pm-n2" inputMode="decimal" value={S[k]} onChange={e => setS({ ...S, [k]: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/></label>;
+  const num = (k, lab) => <label className="pm-opt">{lab}<input className="pm-n2" inputMode="decimal" value={S[k]} onChange={e => setS({ ...S, [k]: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/></label>;
   const go_ = async save => {
     setErr(""); setBusy(true); setSaved("");
-    try { const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: S, save } }); setRow(r); if (save) setSaved("Saved — choose “My strategy” when you deploy or in the Live portfolio card."); }
-    catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try {
+      const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: S, save } }); setRow(r); onRow(r);
+      if (save) { setSaved("Saved — choose “My strategy” when you deploy or in the Live portfolio card."); onSaved && onSaved(); }
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  return (<details className="pm-strat" id="pm-strat" open={!!res.compound.custom}><summary><b>Your compound strategy</b> <span className="muted">indicators on the account's own curve decide the steps</span></summary>
+  return (<div className="pm-strat" id="pm-strat">
+    <p className="muted pm-res-say">Your own rules on the account's curve (a daily candle: open = yesterday's account, close = today's). Every indicator reads the close only — except ATR and
+      ADX, which also use the day's loss. Test it, and it joins the Compare tab next to the other ways.</p>
     <div className="pm-row"><label className="pm-opt">Start from <select id="pm-strat-preset" value="" onChange={e => e.target.value && setS({ ...meta.presets[e.target.value] })}>
       <option value="">a ready-made one…</option>{Object.entries(meta.presets).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}</select></label>
       <label className="pm-opt">Name <input value={S.name || ""} maxLength={60} onChange={e => setS({ ...S, name: e.target.value })}/></label></div>
     <div className="pm-strat-g">
-      <div><h5 className="pm-h5">Step UP when — all of these <Info>Checked after each day's close on the account's curve (a daily candle: open = yesterday, close = today, low = the day's loss).
-        Indicators: EMA / SMA of the account, RSI, ATR (₹), ADX — the classic definitions (Wilder's smoothing). A step up is also never more than the safety allows.</Info></h5>{rules("up")}
+      <div><h5 className="pm-h5">Step UP when — all of these <Info>Checked after each day's close. A step up is also never more than the safety allows, and at most every “every” days.</Info></h5>{rules("up")}
         <div className="pm-row">{num("up_by", "by ×")}<label className="pm-opt">at most every<input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> days</label></div></div>
       <div><h5 className="pm-h5">Step DOWN when — any of these</h5>{rules("down")}<div className="pm-row">{num("down_by", "by ×")}</div></div>
     </div>
@@ -726,9 +869,22 @@ function StrategyBuilder({ res, pid }) {
     {row && <div className="pm-strat-res" id="pm-strat-res"><b>{row.name}</b>: {rs(row.hist.end)} at the end ({row.hist.ret_pct >= 0 ? "+" : ""}{row.hist.ret_pct} %), worst fall {row.hist.dd_pct} %,
       lowest {row.hist.low_pct} % vs the start, {row.hist.ups} steps up · {row.hist.downs} down, up to {row.hist.f_max}× · 1,000 years: {row.boot.p_loss} % ended under the start,
       {" "}{row.boot.p_floor} % touched the floor · {row.safe ? <span className="up">✓ safe</span> : <span className="down">✗ not safe by the rule</span>}
-      <VsChart days={row.curve.map(c => c[0])} now={(res.compound.modes.find(x => x.key === "fixed").curve).map((c, i) => [i, c[1] - res.compound.C0])}
-        opt={row.curve.map((c, i) => [i, c[1] - res.compound.C0])} nowName="No compounding (profit)" optName={`${row.name} (profit)`}/></div>}
-  </details>);
+      {" "}<button type="button" className="lnk" id="pm-strat-show" onClick={onShow}>See it next to the other ways</button></div>}
+  </div>);
+}
+
+function BetterMoment({ S }) {
+  const st = S.states, pctOf = x => (st && st.base ? Math.round(100 * (x.mean - st.base) / Math.abs(st.base)) : 0);
+  const sure = st.states.filter(x => x.sure);
+  return (<div className="pm-when" id="pm-when"><p className="muted"><b>Is there a better moment to add size?</b> {sure.length ? `${sure.length} pattern${sure.length > 1 ? "s" : ""} stronger than luck`
+    : "No pattern stronger than luck — grow by the rule, not by feel."}</p>
+    <div className="tw"><table className="t" id="pm-states"><thead><tr><th>State of the profit curve at a close</th><th className="num">Times</th><th className="num">Next {st.h} days</th>
+      <th className="num">vs any {st.h} days</th><th>More than luck?</th></tr></thead>
+      <tbody>{st.states.map(x => <tr key={x.key} data-state={x.key} className={x.sure ? (x.vs === "better" ? "pm-good" : "pm-weak") : ""}><td>{x.name}</td><td className="num">{n0(x.n)}</td>
+        <td className="num">{x.mean == null ? "—" : rs(x.mean)}</td><td className={`num ${x.mean == null ? "" : x.vs === "better" ? "up" : "down"}`}>{x.mean == null ? "too few" : `${pctOf(x) > 0 ? "+" : ""}${pctOf(x)} %`}</td>
+        <td>{x.mean == null ? "" : x.sure ? <b className={x.vs === "better" ? "up" : "down"}>Yes — {x.vs === "better" ? "a good time to step up" : "hold, don't step up"}</b> : <span className="muted">no</span>}</td></tr>)}</tbody></table></div>
+    <small className="muted">What the next {st.h} trading days earned after each state (at full size), against any {st.h} days ({rs(st.base)}); “more than luck” = 2,000 random sets of the same size
+      earned this differently less than 1 time in 20. A bad 3 months at full size: {rs(S.bad_3m)}.</small></div>);
 }
 
 // ── the live portfolio (owner 2026-12-17: "it can hold the data, the P&L … track all my quants … auto-compound to the next level with a proper drawdown") ──
