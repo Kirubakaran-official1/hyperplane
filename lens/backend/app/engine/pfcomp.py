@@ -148,8 +148,8 @@ def simulate(P_days, lots1, prm, cap=None, f_fixed=None, naive=False):
     pnl, fs, eqs = np.zeros(D), np.zeros(D), np.zeros(D)
     for d in range(D):
         f = np.array([1.0 if f_fixed else (st["eq"][0] / prm["C0"] if naive else st["f"][0])])
-        if naive:
-            f = np.maximum(np.floor(np.maximum(f, 0) / STEP + 1e-9) * STEP, STEP)
+        if naive:                                                # (it keeps the mix too: never past the size where the first quant stops)
+            f = np.minimum(np.maximum(np.floor(np.maximum(f, 0) / STEP + 1e-9) * STEP, STEP), float(prm.get("fmax", F_MAX)))
         n = lots_at(lots1, f, cap)[0]
         v = float(P_days[d] @ n)
         pnl[d], fs[d] = v, f[0]
@@ -177,7 +177,7 @@ def paths(P_days, lots1, prm, cap=None, n=PATHS, days=YEAR, rough=1.0, seed=7, m
         if mode == "fixed":
             f = np.ones(n)
         elif mode == "naive":
-            f = np.maximum(np.floor(np.maximum(st["eq"] / prm["C0"], 0) / STEP + 1e-9) * STEP, STEP)
+            f = np.minimum(np.maximum(np.floor(np.maximum(st["eq"] / prm["C0"], 0) / STEP + 1e-9) * STEP, STEP), float(prm.get("fmax", F_MAX)))
         else:
             f = st["f"]
         L = lots_at(lots1, f, cap)                               # n × Q

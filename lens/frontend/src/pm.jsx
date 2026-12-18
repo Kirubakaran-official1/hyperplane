@@ -718,6 +718,8 @@ function Grow({ res, pid, onSaved }) {
     {C && !C.market_bound && C.bound_by && <p className="muted pm-say" id="pm-comp-room">Every quant grows together, so the mix (CE / PE, strategies, correlation) stays as built — the size
       stops at {C.fmax}×, where Q{C.bound_by.id} reaches what its market fills ({C.bound_by.cap} lots).</p>}
     {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
+    {C && C.market_bound && tab === "research" && <p className="pm-say warn" id="pm-cres-bound">This mix can not grow past 1× (see above), so every compound strategy ends the same as no
+      compounding here — give it room first, then research.</p>}
     {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
       onShow={() => setTab("compare")}/></div>}
     {C && <div hidden={tab !== "build"}><StrategyBuilder res={res} pid={pid} load={load} onRow={r => setMine(r)} onSaved={onSaved} onShow={() => setTab("compare")}/></div>}
