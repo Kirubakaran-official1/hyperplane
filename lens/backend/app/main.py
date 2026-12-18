@@ -3505,7 +3505,18 @@ def _pm_compound(c, pid, uid, mode, capital):
     if float(st["f"][0]) <= 0:
         raise HTTPException(422, "At these lots a bad 3 months could already cross the protected floor — lower the lots or raise the capital")
     cap = {str(q_["id"]): q_.get("capacity_med") for q_ in res["quants"] if q_.get("capacity_med") is not None}
-    cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm,
+    # what its test expects (the fade monitor's yardstick): the bad year's fall (1 in 20 of the made-up years) of this compounding
+    try:
+        if strat:
+            days_ = res["matrix"]["days"]
+            ym_ = [int(d_[:4]) * 12 + int(d_[5:7]) for d_ in days_]
+            capv = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float)
+            exp_ = _pc.run_custom(P, vec, days_, _np.array([m_ - ym_[0] for m_ in ym_]), C0, L, capv, K, strat)["boot"]["dd95"]
+        else:
+            exp_ = next((m_["boot"]["dd95"] for m_ in (res.get("compound") or {}).get("modes", []) if m_["key"] == mode), None)
+    except Exception:                                            # noqa: BLE001 — the yardstick is a help, never a reason to refuse
+        exp_ = None
+    cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm, "expect_dd95": exp_,
             "state": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}, "lots1": {str(k): v for k, v in lots1.items()},
             "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"], **({"strategy": strat} if strat else {})}
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb), updated_at = now() WHERE id = %s AND user_id = %s",
@@ -3523,13 +3534,14 @@ def pm_comp_meta(u=Depends(current)):
     """what a compound strategy may use: the values, the comparisons, the ready-made strategies"""
     from .engine import pfcomp as _pc
     from .engine import pfresearch as _pr
-    return {"operands": _pc.OPERANDS, "cat": _pc.CAT, "ind": list(_pc.IND), "ops": list(_pc.OPS), "presets": _pc.PRESETS,
+    return {"operands": _pc.OPERANDS, "cat": _pc.CAT, "ind": list(_pc.IND), "ops": list(_pc.OPS), "presets": _pc.PRESETS, "sources": _pc.SOURCES,
             "modes": {k: v["name"] for k, v in _pc.MODES.items()}, "aims": _pr.AIMS, "budgets": _pr.BUDGETS}
 
 
 class PmResIn(Model):
-    aim: str = Field("protect", pattern="^(protect|grow|steady)$")
-    budget: int = Field(1200, ge=200, le=20_000)
+    aim: str = Field("safest", pattern="^(safest|protect|grow|steady)$")
+    budget: int = Field(100_000, ge=1_000, le=1_00_00_000)                # up to 1 crore genomes (engine/pfresearch.py on the Rust core)
+    improve: bool = False                                                # start from your saved compound strategy (its own conditions join)
 
 
 def _pm_book(c, p, uid):
@@ -3559,6 +3571,11 @@ def pm_comp_research(pid: int, body: PmResIn, u=Depends(current)):
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
             raise HTTPException(429, "Lens is busy right now — please try again in a minute")
         job = {"portfolio_id": pid, "analysis": aid, "aim": body.aim, "budget": body.budget, "fp": b["fp"]}
+        if body.improve:
+            saved = (p["settings"] or {}).get("compound_rules")
+            if not saved:
+                raise HTTPException(409, "Save a compound strategy first — “Improve it” starts from your saved one")
+            job["seed_strategy"] = saved
         rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('compres', %s, %s, %s) RETURNING id",
                         (f"{p['name']} · compound research", json.dumps(job), u["id"])).fetchone()["id"]
     return {"ok": True, "id": rid}
@@ -3578,9 +3595,15 @@ def pm_comp_researches(pid: int, u=Depends(current)):
                          "result -> 'tested' AS tested, result #> '{rows,0,words}' AS words, result #> '{rows,0,hist}' AS hist, "
                          "result #> '{rows,0,boot}' AS boot, result #> '{rows,0,safe}' AS safe FROM bt_runs WHERE kind = 'compres' AND user_id = %s "
                          "AND (strategy ->> 'portfolio_id')::bigint = %s ORDER BY id DESC LIMIT 40", (u["id"], pid)).fetchall()
-    return {"fp": fp, "analysis": aid, "items": [{"id": r["id"], "status": r["status"], "progress": r["progress"], "message": r["message"],
+        # the research speed of this machine (genomes a second, the newest finished ones) — the page's time estimate
+        sp = c.execute("SELECT (result ->> 'tested')::float / greatest((result ->> 'seconds')::float, 0.1) AS rate FROM bt_runs WHERE kind = 'compres' "
+                       "AND status = 'done' AND (result ->> 'tested')::float > 20000 ORDER BY id DESC LIMIT 3").fetchall()
+    rate = max([r["rate"] for r in sp], default=None)
+    return {"fp": fp, "analysis": aid, "rate": rate, "saved": bool((p["settings"] or {}).get("compound_rules")),
+            "items": [{"id": r["id"], "status": r["status"], "progress": r["progress"], "message": r["message"],
                                                   "created_at": r["created_at"], "ended_at": r["ended_at"], "ms": r["ms"], "aim": r["strategy"].get("aim"),
                                                   "budget": r["strategy"].get("budget"), "fp": r["strategy"].get("fp"),
+                                                  "improve": bool(r["strategy"].get("seed_strategy")),
                                                   "stale": bool(fp and r["strategy"].get("fp") != fp), "verdict": r["verdict"], "tested": r["tested"],
                                                   "words": r["words"], "hist": r["hist"], "boot": r["boot"], "safe": r["safe"]} for r in rows]}
 
@@ -3615,6 +3638,8 @@ def pm_comp_test(pid: int, body: PmStratIn, u=Depends(current)):
             raise HTTPException(422, str(e))
         b = _pc.book_of(res)
         row = _pc.run_custom(b["P"], b["lots1"], b["days"], b["mon"], b["C0"], b["L"], b["cap"], b["K"], S, threads=2)
+        from .engine import pfresearch as _pr
+        _pr.assess(b["P"], b["lots1"], b["cap"], b["K"], b["C0"], b["L"], S, b["days"], row, threads=2)
         row["fp"] = b["fp"]
         if body.save:
             c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound_rules}', %s::jsonb), updated_at = now() "

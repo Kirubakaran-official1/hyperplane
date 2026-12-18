@@ -22,7 +22,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_dep_days (
   dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, day date NOT NULL,
   pnl double precision NOT NULL, trades int NOT NULL, PRIMARY KEY (dep_id, day));
+ALTER TABLE live_dep_days ADD COLUMN IF NOT EXISTS lots int;     -- the lots that day (2026-12-18: a compound strategy on the P&L reads the 1× P&L)
 """
+CF_DAYS = 40                                                      # live days before the compounding fade monitor judges
 FADE_DAYS, FADE_PACE, FADE_P, N_BOOT = 20, 0.5, 0.05, 2000
 Q_WARN, Q_ALERT = 1.0, 1.5
 P_WARN, P_ALERT = 0.5, 1.0
@@ -54,8 +56,8 @@ def _days(c, dep, mk, today):
         if d > today:
             continue
         pnl, n = ib.day_pnl(c, dep, d)
-        c.execute("INSERT INTO live_dep_days (dep_id, day, pnl, trades) VALUES (%s, %s, %s, %s) ON CONFLICT (dep_id, day) DO NOTHING",
-                  (dep["dep"], d, round(pnl, 2), n))
+        c.execute("INSERT INTO live_dep_days (dep_id, day, pnl, trades, lots) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (dep_id, day) DO NOTHING",
+                  (dep["dep"], d, round(pnl, 2), n, int(dep.get("lot_mult") or 1)))
     return [(r["day"], float(r["pnl"]), int(r["trades"])) for r in
             c.execute("SELECT day, pnl, trades FROM live_dep_days WHERE dep_id = %s ORDER BY day", (dep["dep"],)).fetchall()]
 
@@ -171,16 +173,16 @@ def compound(c, p, deps, market, today):
         return 0
     prm = cmp_["params"]
     last = cmp_.get("last_day")
+    lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
+    allrows = live_days(c, deps, lots1, cmp_["start"], today)
     if cmp_.get("mode") == "custom":                             # your compound strategy: the whole live curve replayed (its indicators need it)
-        allrows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s GROUP BY day ORDER BY day",
-                            ([d["dep"] for d in deps], cmp_["start"], today)).fetchall()
         rows = [r for r in allrows if not last or str(r["day"]) > str(last)]
         if not rows:
             return 0
         cu = PC.Custom(cmp_["strategy"], prm, 1)
         f_before = float(cmp_["state"]["f"][0])
         for r in allrows:
-            cu.day(np.array([float(r["pnl"])]))
+            cu.day(np.array([r["pnl"]]), np.array([r["pnl1"]]))
         st = cu.st
     else:
         st = {k: np.array(v) if isinstance(v, list) else v for k, v in cmp_["state"].items()}
@@ -195,7 +197,6 @@ def compound(c, p, deps, market, today):
         for r in rows:
             st = PC.step(st, np.array([float(r["pnl"])]), prm)
     f = float(st["f"][0])
-    lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
     capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
     n = 0
     moved, waiting = [], []
@@ -232,11 +233,71 @@ def compound(c, p, deps, market, today):
                          {"pm": p["id"]}, key=f"pf-comp-{p['id']}-{today}", sev="info") is not None)
     elif waiting:
         pass
+    n += health(c, p, cmp_, allrows)
     cmp_["state"] = {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}
     cmp_["last_day"] = str(rows[-1]["day"])
     cmp_.setdefault("log", []).append({"day": str(rows[-1]["day"]), "eq": round(float(st["eq"][0]), 2), "f": f})
     cmp_["log"] = cmp_["log"][-400:]
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb) WHERE id = %s", (json.dumps(cmp_), p["id"]))
+    return n
+
+
+def live_days(c, deps, lots1, start, today):
+    """the live days of a compounding portfolio: the day's profit at the lots it ran (pnl) and at the starting lots (pnl1 — what a compound
+    strategy on the P&L reads): each deployment's day × its 1× lots ÷ the lots it ran that day (stored with the day; older days: the lots now)"""
+    by = {d["dep"]: d for d in deps}
+    out = {}
+    for r in c.execute("SELECT dep_id, day, pnl, lots FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s ORDER BY day",
+                       (list(by), start, today)).fetchall():
+        d = by[r["dep_id"]]
+        o = out.setdefault(r["day"], {"day": r["day"], "pnl": 0.0, "pnl1": 0.0})
+        v = float(r["pnl"])
+        o["pnl"] += v
+        q = d.get("quant_id")
+        ran = float(r["lots"] or d.get("lot_mult") or 1)
+        o["pnl1"] += v * lots1.get(q, ran) / ran if ran > 0 else 0.0
+    return [out[k] for k in sorted(out)]
+
+
+def health(c, p, cmp_, rows):
+    """the compounding fade monitor (owner 2026-12-18: "compounding can also fade off — I need that monitor … when to improve it"): on the live days
+    the compounded account against the same quants at the starting lots — a lower Kelly AND a deeper fall (after CF_DAYS live days) = not helping
+    lately (Inbox, "Improve it" on the portfolio page); a fall past the tested bad year = a warning. Back to helping = settled"""
+    if not rows:
+        return 0
+    C0 = float(cmp_["C0"])
+    v = np.array([r["pnl"] for r in rows])
+    v1 = np.array([r["pnl1"] for r in rows])
+
+    def stats(x):
+        e = C0 + np.cumsum(x)
+        prev = np.concatenate([[C0], e[:-1]])
+        top = np.maximum.accumulate(np.maximum(e, C0))
+        rr = np.where(prev > 0, x / np.where(prev > 0, prev, 1), 0.0)
+        return float(e[-1] - C0), 100 * float(((top - e) / top).max()), float(rr.mean() / rr.var()) if len(rr) > 1 and rr.var() > 0 else 0.0, 100 * float((top[-1] - e[-1]) / top[-1])
+    p_, dd, k, now = stats(v)
+    fp, fdd, fk, _ = stats(v1)
+    faded = len(rows) >= CF_DAYS and k < fk and dd > fdd
+    cmp_["health"] = {"days": len(rows), "profit": round(p_, 0), "fixed_profit": round(fp, 0), "dd_pct": round(dd, 2), "fixed_dd_pct": round(fdd, 2),
+                      "kelly": round(k, 2), "fixed_kelly": round(fk, 2), "faded": bool(faded), "judged": len(rows) >= CF_DAYS}
+    uid, n = p["user_id"], 0
+    key = f"pf-cfade-{p['id']}"
+    if faded:
+        n += _say(c, uid, "pf_cfade", key, "warn", f"Compounding is not helping “{p['name']}” lately",
+                  {"text": f"Over {len(rows)} live days the compounded account made {_rs(round(p_))} with a worst fall of {dd:.2f} % and a Kelly of {k:.2f}; "
+                           f"the same quants at the starting lots made {_rs(round(fp))}, fell {fdd:.2f} % at most, Kelly {fk:.2f}. Open the portfolio → Grow the size "
+                           "→ Research → “Improve it” to search from your strategy, or switch the compounding to Safe.",
+                   "kelly": round(k, 2), "fixed_kelly": round(fk, 2), "dd_pct": round(dd, 2), "fixed_dd_pct": round(fdd, 2)}, {"pm": p["id"]})
+    elif len(rows) >= CF_DAYS and k >= fk:
+        _settle(c, uid, key, f"Compounding helps “{p['name']}” again ✓")
+    bad = cmp_.get("expect_dd95")
+    key2 = f"pf-cdd-{p['id']}"
+    if bad and now > bad:
+        n += _say(c, uid, "pf_cdd", key2, "warn", f"“{p['name']}”: the compounded account is {now:.2f} % below its high — past its tested bad year ({bad:.2f} %)",
+                  {"text": "A fall this deep came in fewer than 1 in 20 of the made-up years of this compounding's test. The floor and the cushion still "
+                           "protect your money; look at the portfolio before it steps up again.", "fall_pct": round(now, 2), "bad_year_pct": bad}, {"pm": p["id"]})
+    elif bad and now <= 1e-9:
+        _settle(c, uid, key2, f"“{p['name']}”: back at a new high ✓")
     return n
 
 

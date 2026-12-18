@@ -190,6 +190,11 @@ def _hist_stats(days, mon, pnl, eqs, fs, C0):
         run = run + 1 if v > 1e-6 else 0
         under = max(under, run)
     two = next((days[i] for i, e in enumerate(eqs) if e >= 2 * C0), None)
+    prev = np.concatenate([[C0], eqs[:-1]])
+    ok = prev > 0
+    rr = pnl[ok] / prev[ok]
+    kelly = float(rr.mean() / rr.var()) if len(rr) > 1 and rr.var() > 0 else 0.0
+    nmon = int(mon[-1] - mon[0] + 1) if len(mon) else 1
     ups = int(np.sum(np.diff(fs) > 1e-9))
     downs = int(np.sum(np.diff(fs) < -1e-9))
     stop = next((days[i] for i, f in enumerate(fs) if f == 0 and i > 0), None)
@@ -197,7 +202,8 @@ def _hist_stats(days, mon, pnl, eqs, fs, C0):
             "dd": round(float(dd_rs.max()), 0), "dd_pct": round(100 * float(dd_pct.max()), 2), "low": round(float(min(C0, eqs.min())), 0),
             "low_pct": round(100 * float(min(C0, eqs.min()) - C0) / C0, 2), "worst_month": round(float(min(0.0, ms.min())), 0),
             "under_days": int(under), "double_on": two, "ups": ups, "downs": downs, "stopped_on": stop, "f_end": round(float(fs[-1]), 2),
-            "f_max": round(float(fs.max()), 2)}
+            "f_max": round(float(fs.max()), 2), "kelly": round(kelly, 2),
+            "chg_month": round(float(np.sum(np.abs(np.diff(np.concatenate([[fs[0]], fs]))) > 1e-9)) / max(1, nmon), 2)}
 
 
 def _boot(P_days, lots1, prm, cap, mode):
@@ -264,8 +270,13 @@ import os
 
 OPERANDS = {"equity": "Account (₹)", "profit": "Profit since the start (₹)", "fall": "Fall from the high (% of your limit)",
             "since_step": "Profit since the last step (% of the capital)", "days_since": "Trading days since the last step",
-            "new_high": "At a new high (1 = yes)"}
-BASE = ("equity", "profit", "fall", "since_step", "days_since", "new_high")
+            "new_high": "At a new high (1 = yes)", "curve": "The curve the indicators read (₹)"}
+BASE = ("equity", "profit", "fall", "since_step", "days_since", "new_high", "curve")   # comp.rs NBASE — only append
+# what the indicators read (owner 2026-12-18): "pnl" = the portfolio's P&L at the starting lots (C0 + its profit at 1×) — the same whatever the
+# compounder does, so a rule reads the quants' own form, not its own sizing (and the research works each condition out once); "account" = the
+# compounded account (the first version's, kept for strategies saved before)
+SOURCES = {"pnl": "Your portfolio's P&L at the starting lots", "account": "The compounded account"}
+MATH = {"+": 0, "-": 1, "*": 2, "/": 3}
 # the indicators: kind → name, settings [key, label, lowest, highest, standard, step], outputs (the first is the standard one), unit
 # ("rs" = in rupees like the account — compare it with the account or another ₹ line; "pct" / "osc" = a number to compare with a level)
 CAT = {
@@ -298,23 +309,27 @@ KIND_ID = {k: i + 1 for i, k in enumerate(CAT)}                  # the Rust core
 OPS = (">", "<", ">=", "<=", "crosses_above", "crosses_below")
 OP_ID = {o: i for i, o in enumerate(OPS)}
 PRESETS = {
-    "trend": {"name": "Trend — above its EMA", "up": [{"left": "equity", "op": ">", "right": "ema:20"}, {"left": "rsi:14", "op": ">", "right": 50}],
-              "down": [{"left": "equity", "op": "<", "right": "ema:50"}, {"left": "fall", "op": ">=", "right": 30}],
-              "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
+    "trend": {"name": "Trend — above its EMA", "up": [{"left": "curve", "op": ">", "right": "ema:20"}, {"left": "rsi:14", "op": ">", "right": 50}],
+              "down": [{"left": "curve", "op": "<", "right": "ema:50"}, {"left": "fall", "op": ">=", "right": 30}],
+              "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced", "src": "pnl"},
     "momentum": {"name": "Momentum — RSI", "up": [{"left": "rsi:14", "op": ">", "right": 60}], "down": [{"left": "rsi:14", "op": "<", "right": 40}],
-                 "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
+                 "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced", "src": "pnl"},
     "macd": {"name": "MACD on the account", "up": [{"left": "macd:12:26:9@hist", "op": ">", "right": 0}, {"left": "new_high", "op": ">=", "right": 1}],
              "down": [{"left": "macd:12:26:9@hist", "op": "<", "right": 0}, {"left": "fall", "op": ">=", "right": 30}],
-             "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced"},
+             "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25, "protect": "balanced", "src": "pnl"},
     "bands": {"name": "Bollinger — strength", "up": [{"left": "bb:20:2@pctb", "op": ">", "right": 60}],
-              "down": [{"left": "equity", "op": "<", "right": "bb:20:2@middle"}], "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25,
-              "protect": "balanced"},
-    "adx": {"name": "Strong trend — ADX", "up": [{"left": "adx:14", "op": ">", "right": 25}, {"left": "equity", "op": ">", "right": "sma:20"}],
-            "down": [{"left": "equity", "op": "<", "right": "sma:20"}], "up_by": 0.25, "down_by": 0.25, "every": 10, "max": 3.0, "min": 0.25,
-            "protect": "balanced"},
+              "down": [{"left": "curve", "op": "<", "right": "bb:20:2@middle"}], "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25,
+              "protect": "balanced", "src": "pnl"},
+    "adx": {"name": "Strong trend — ADX", "up": [{"left": "adx:14", "op": ">", "right": 25}, {"left": "curve", "op": ">", "right": "sma:20"}],
+            "down": [{"left": "curve", "op": "<", "right": "sma:20"}], "up_by": 0.25, "down_by": 0.25, "every": 10, "max": 3.0, "min": 0.25,
+            "protect": "balanced", "src": "pnl"},
+    "slope": {"name": "Rising average + spread", "up": [{"left": "ema:20", "op": ">", "right": "ema:20#5"},
+                                                      {"left": {"math": ["ema:10", "-", "sma:40"]}, "op": ">", "right": 0}],
+              "down": [{"left": "ema:20", "op": "<", "right": "ema:20#5"}, {"left": "fall", "op": ">=", "right": 30}], "up_by": 0.25, "down_by": 0.5,
+              "every": 10, "max": 3.0, "min": 0.25, "protect": "safe", "src": "pnl"},
     "earn": {"name": "Earn your way up", "up": [{"left": "since_step", "op": ">=", "right": 5}, {"left": "new_high", "op": ">=", "right": 1}],
              "down": [{"left": "fall", "op": ">=", "right": 25}], "up_by": 0.25, "down_by": 0.25, "every": 5, "max": 3.0, "min": 0.25,
-             "protect": "safe"},
+             "protect": "safe", "src": "pnl"},
 }
 
 
@@ -322,17 +337,26 @@ class Bad(ValueError):
     """a compound strategy that can not run — said in plain words"""
 
 
-def _opnd(x):
-    """an operand → ('num', value) · (base, ) · ('ind', kind, params tuple, output). Text: 'equity' · 'ema:20' · 'macd:12:26:9@hist' ·
-    'bb:20:2.5@upper' (settings after ':', the output after '@'; no output = the indicator's first)"""
+def _opnd(x, depth=0):
+    """an operand → ('num', v) · ('base', name) · ('ind', kind, params, output, days ago) · ('bin', op, A, B).
+    Text: 'curve' · 'ema:20' · 'macd:12:26:9@hist' · 'bb:20:2.5@upper' · 'ema:20#5' (its value 5 trading days ago) — settings after ':', the output
+    after '@', days ago after '#'; no settings = the standard ones. Math: {"math": [A, "+" | "-" | "*" | "/", B]} (A, B operands, 3 levels deep)"""
+    if isinstance(x, dict):
+        m = x.get("math")
+        if not isinstance(m, list) or len(m) != 3 or m[1] not in MATH:
+            raise Bad("Math is {math: [A, +, B]} with + − × ÷")
+        if depth >= 3:
+            raise Bad("Math goes at most 3 levels deep")
+        return ("bin", m[1], _opnd(m[0], depth + 1), _opnd(m[2], depth + 1))
     if isinstance(x, (int, float)) and not isinstance(x, bool):
         if not math.isfinite(float(x)):
             raise Bad("A number must be finite")
         return ("num", float(x))
-    s = str(x)
-    if s in BASE:
-        return (s,)
-    head, _, out = s.partition("@")
+    s_ = str(x)
+    if s_ in BASE:
+        return ("base", s_)
+    s_, _, ago = s_.partition("#")
+    head, _, out = s_.partition("@")
     k, *ps = head.split(":")
     if k not in CAT:
         raise Bad(f"Unknown value “{x}”")
@@ -354,26 +378,48 @@ def _opnd(x):
     out = out or next(iter(c["outs"]))
     if out not in c["outs"]:
         raise Bad(f"{c['name']} has no output “{out}” — {', '.join(c['outs'])}")
-    return ("ind", k, tuple(vals), out)
+    try:
+        ago = int(ago or 0)
+    except ValueError:
+        raise Bad(f"{c['name']}: “days ago” is a whole number")
+    if not 0 <= ago <= 60:
+        raise Bad(f"{c['name']}: days ago is 0 – 60")
+    return ("ind", k, tuple(vals), out, ago)
+
+
+def _text(o):
+    if o[0] == "num":
+        return o[1]
+    if o[0] == "base":
+        return o[1]
+    if o[0] == "bin":
+        return {"math": [_text(o[2]), o[1], _text(o[3])]}
+    _, k, ps, out, ago = o
+    t = k + "".join(f":{(int(p) if float(p).is_integer() else p)}" for p in ps)
+    t = t if out == next(iter(CAT[k]["outs"])) else f"{t}@{out}"
+    return f"{t}#{ago}" if ago else t
 
 
 def opnd_text(x):
-    """the canonical text of an operand (what is saved)"""
-    o = _opnd(x)
-    if o[0] == "num":
-        return o[1]
-    if o[0] != "ind":
-        return o[0]
-    _, k, ps, out = o
-    t = k + "".join(f":{(int(p) if float(p).is_integer() else p)}" for p in ps)
-    return t if out == next(iter(CAT[k]["outs"])) else f"{t}@{out}"
+    """the canonical form of an operand (what is saved)"""
+    return _text(_opnd(x))
+
+
+def _inds_of(o, acc):
+    """the indicators (kind, settings) an operand reads, in order of first use"""
+    if o[0] == "ind" and (o[1], o[2]) not in acc:
+        acc.append((o[1], o[2]))
+    elif o[0] == "bin":
+        _inds_of(o[2], acc)
+        _inds_of(o[3], acc)
+    return acc
 
 
 def check_strategy(S):
     """the strategy in plain checks → a clean copy"""
     if not isinstance(S, dict):
         raise Bad("No strategy")
-    out = {"name": str(S.get("name") or "My compound strategy")[:60]}
+    out = {"name": str(S.get("name") or "My compound strategy")[:60], "src": S.get("src") if S.get("src") in SOURCES else "account"}
     for side in ("up", "down"):
         rules = S.get(side) or []
         if not isinstance(rules, list) or len(rules) > 6:
@@ -408,30 +454,34 @@ def check_strategy(S):
 
 def strategy_words(S):
     """a strategy in one plain sentence (the research's picks, the saved strategy)"""
-    def o(x):
-        p = _opnd(x)
+    def o(p):
         if p[0] == "num":
             v = p[1]
-            return f"{int(v) if float(v).is_integer() else v}"
-        if p[0] != "ind":
-            return OPERANDS[p[0]].split(" (")[0].lower()
-        _, k, ps, out = p
+            return f"{int(v) if float(v).is_integer() else round(v, 4)}"
+        if p[0] == "base":
+            return "the P&L curve" if p[1] == "curve" and S.get("src") == "pnl" else OPERANDS[p[1]].split(" (")[0].lower()
+        if p[0] == "bin":
+            return f"({o(p[2])} {dict(zip('+-*/', '+−×÷'))[p[1]]} {o(p[3])})"
+        _, k, ps, out, ago = p
         c = CAT[k]
         nm = c["name"].split(" (")[0]
         lab = "" if len(c["outs"]) == 1 else " " + c["outs"][out].split(" (")[0].lower()
-        return f"{nm} {'·'.join(str(int(v) if float(v).is_integer() else v) for v in ps)}{lab}"
+        return f"{nm} {'·'.join(str(int(v) if float(v).is_integer() else v) for v in ps)}{lab}" + (f" {ago} days ago" if ago else "")
     w = {">": "above", "<": "below", ">=": "at least", "<=": "at most", "crosses_above": "crosses above", "crosses_below": "crosses below"}
     unit = {"fall": " % of your limit", "since_step": " % of the capital", "days_since": " days"}
 
     def one(r):
-        if r["left"] == "new_high" and r["op"] in (">=", ">") and isinstance(r["right"], (int, float)) and 0 <= r["right"] <= 1:
+        L_, R_ = _opnd(r["left"]), _opnd(r["right"])
+        if L_ == ("base", "new_high") and r["op"] in (">=", ">") and R_[0] == "num" and 0 <= R_[1] <= 1:
             return "at a new high"
-        u = unit.get(r["left"], "") if isinstance(r["right"], (int, float)) else ""
-        return f"{o(r['left'])} {w[r['op']]} {o(r['right'])}{u}"
+        u = unit.get(r["left"], "") if R_[0] == "num" and isinstance(r["left"], str) else ""
+        return f"{o(L_)} {w[r['op']]} {o(R_)}{u}"
     up = " and ".join(one(r) for r in S["up"])
     dn = " or ".join(one(r) for r in S["down"])
-    return (f"Step up ×{S['up_by']:g} when {up}" + (f" (at most every {S['every']} trading days); " if S["every"] > 1 else "; ") + (f"step down ×{S['down_by']:g} when {dn}; " if dn else "")
-            + f"size {S['min']:g}× – {S['max']:g}×, {MODES[S['protect']]['name']} floor.")
+    return (f"Step up ×{S['up_by']:g} when {up}" + (f" (at most every {S['every']} trading days); " if S["every"] > 1 else "; ")
+            + (f"step down ×{S['down_by']:g} when {dn}; " if dn else "")
+            + f"size {S['min']:g}× – {S['max']:g}×, {MODES[S['protect']]['name']} floor"
+            + ("" if S.get("src", "account") == "pnl" else "; the indicators read the compounded account") + ".")
 
 
 # ── the indicators, a day at a time over n accounts. Small building blocks (an EMA, a window …) fed only once their input is ready — the
@@ -524,6 +574,7 @@ class Ind:
     def __init__(self, kind, ps, n):
         self.kind, self.ps, self.n = kind, ps, n
         self.out = {o: np.full(n, np.nan) for o in CAT[kind]["outs"]}
+        self.keep, self.past = False, []
         k = int(ps[0]) if ps else 0
         self.k, self.t = k, 0
         K = kind
@@ -693,66 +744,101 @@ class Ind:
                         out["v"] = self.dx
             self.prev_c, self.prev_h, self.prev_l = c, h, l
         self.t += 1
+        if self.keep:
+            self.past.append({o: v.copy() for o, v in self.out.items()})
+
+    def ago(self, o, k):
+        if k == 0:
+            return self.out[o]
+        return self.past[-1 - k][o] if len(self.past) > k else np.full(self.n, np.nan)
 
 
 class Custom:
-    """a compound strategy run over n accounts: day(pnl) → the size for the next day"""
+    """a compound strategy run over n accounts: day(pnl, pnl1) → the size for the next day (pnl1 = the day's profit at the starting lots — what
+    the indicators read when the source is the P&L)"""
     def __init__(self, S, prm, n):
         self.S, self.P, self.n = S, prm, n
+        self.src = S.get("src", "account")
+        self.conds = [(_opnd(r["left"]), r["op"], _opnd(r["right"])) for side in ("up", "down") for r in S[side]]
+        self.nup = len(S["up"])
         self.ind = {}
-        for side in ("up", "down"):
-            for r in S[side]:
-                for x in (r["left"], r["right"]):
-                    o = _opnd(x)
-                    if o[0] == "ind":
-                        self.ind.setdefault((o[1], o[2]), Ind(o[1], o[2], n))
+        for L_, _, R_ in self.conds:
+            for o in (L_, R_):
+                for key in _inds_of(o, []):
+                    self.ind.setdefault(key, Ind(key[0], key[1], n))
+        for L_, _, R_ in self.conds:
+            for o in (L_, R_):
+                self._keep(o)
         self.prev = {}
         self.st = start(n, prm)
         self.st["f"] = np.minimum(self.st["f"], S["max"])
         self.anchor = self.st["eq"].copy()
         self.last = np.zeros(n)
+        self.c1 = self.st["eq"].copy()
 
-    def _val(self, x, vals):
-        o = _opnd(x)
+    def _keep(self, o):
+        if o[0] == "ind" and o[4] > 0:
+            self.ind[(o[1], o[2])].keep = True
+        elif o[0] == "bin":
+            self._keep(o[2])
+            self._keep(o[3])
+
+    def _val(self, o, vals):
         if o[0] == "num":
             return np.full(self.n, o[1])
         if o[0] == "ind":
-            return self.ind[(o[1], o[2])].out[o[3]]
-        return vals[o[0]]
+            return self.ind[(o[1], o[2])].ago(o[3], o[4])
+        if o[0] == "bin":
+            a, b = self._val(o[2], vals), self._val(o[3], vals)
+            if o[1] == "+":
+                return a + b
+            if o[1] == "-":
+                return a - b
+            if o[1] == "*":
+                return a * b
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.where(b != 0, a / np.where(b != 0, b, 1.0), np.nan)
+        return vals[o[1]]
 
-    def _cond(self, r, vals, key):
-        a, b = self._val(r["left"], vals), self._val(r["right"], vals)
+    def _cond(self, i, vals):
+        L_, op, R_ = self.conds[i]
+        a, b = self._val(L_, vals), self._val(R_, vals)
         ok = ~(np.isnan(a) | np.isnan(b))
-        op = r["op"]
         if op in (">", "<", ">=", "<="):
             out = {">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
         else:
-            pa, pb = self.prev.get(key, (np.full(self.n, np.nan), np.full(self.n, np.nan)))
+            pa, pb = self.prev.get(i, (np.full(self.n, np.nan), np.full(self.n, np.nan)))
             okp = ~(np.isnan(pa) | np.isnan(pb))
             out = okp & ((pa <= pb) & (a > b) if op == "crosses_above" else (pa >= pb) & (a < b))
-        self.prev[key] = (a, b)
+        self.prev[i] = (a, b)
         return ok & out
 
-    def day(self, pnl):
+    def day(self, pnl, pnl1=None):
         P, S, st = self.P, self.S, self.st
+        pnl1 = pnl if pnl1 is None else pnl1
         o = st["eq"]
         c = o + pnl
-        lo = o + np.where(pnl <= 0, pnl, 0.0)
-        hi = np.where(o >= c, o, c)
+        o1 = self.c1
+        c1 = o1 + pnl1
+        so, sc, sv = (o1, c1, pnl1) if self.src == "pnl" else (o, c, pnl)
+        lo = so + np.where(sv <= 0, sv, 0.0)
+        hi = np.where(so >= sc, so, sc)
         for ind in self.ind.values():
-            ind.put(o, hi, lo, c)
+            ind.put(so, hi, lo, sc)
         high = np.where(st["high"] >= c, st["high"], c)
         d = st["day"] + 1
         floor = P["C0"] - P["floor"] * P["L"]
         Lt = P["L"] * np.where(c >= P["C0"], c, P["C0"]) / P["C0"]
         vals = {"equity": c, "profit": c - P["C0"], "fall": 100.0 * (high - c) / Lt, "since_step": 100.0 * (c - self.anchor) / P["C0"],
-                "days_since": d - self.last, "new_high": (c >= high - 1e-9).astype(float)}
+                "days_since": d - self.last, "new_high": (c >= high - 1e-9).astype(float), "curve": sc}
         up = np.ones(self.n, bool)
-        for i, r in enumerate(S["up"]):
-            up &= self._cond(r, vals, ("u", i))
         down = np.zeros(self.n, bool)
-        for i, r in enumerate(S["down"]):
-            down |= self._cond(r, vals, ("d", i))
+        for i in range(len(self.conds)):
+            r = self._cond(i, vals)
+            if i < self.nup:
+                up &= r
+            else:
+                down |= r
         stopped = st["stopped"] | (c <= floor)
         f0 = st["f"]
         up &= (d - self.last >= S["every"]) & ~down & ~stopped & (f0 > 0)
@@ -776,7 +862,8 @@ class Custom:
         moved = np.abs(f - f0) > 1e-9
         self.anchor = np.where(moved, c, self.anchor)
         self.last = np.where(moved, d, self.last)
-        self.st = {"eq": c, "high": high, "f": f, "last_up": self.last, "stopped": stopped, "braked": down, "day": d}
+        self.c1 = c1
+        self.st = {"eq": c, "high": high, "f": f, "last_up": self.last, "stopped": stopped, "braked": down, "day": d, "moved": moved}
         return self.st
 
 
@@ -790,8 +877,8 @@ def lots_q(lots1, f, cap):
 
 
 def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
-    """the Python reference: one strategy over the paths ix (npath × days, rows of P) → end, low, floor hit, worst fall % (+ the curve of
-    path 0: the day profit, the size traded, the account)"""
+    """the Python reference: one strategy over the paths ix (npath × days, rows of P) → end, low, floor hit, worst fall %, Σ r, Σ r², days, size
+    changes (r = the day's profit ÷ the account before it) (+ the curve of path 0: the day profit, the size traded, the account)"""
     npath, days = ix.shape
     Pd = P if rough == 1.0 else np.where(P < 0, P * rough, P)
     cu = Custom(S, prm, npath)
@@ -799,52 +886,73 @@ def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
     hit = np.zeros(npath, bool)
     flo = prm["C0"] - prm["floor"] * prm["L"]
     dd = np.zeros(npath)
+    sr, sr2, nr, chg = np.zeros(npath), np.zeros(npath), np.zeros(npath), np.zeros(npath)
     Q = len(lots1)
     cv = (np.zeros(days), np.zeros(days), np.zeros(days)) if curve else None
     for d in range(days):
         f = cu.st["f"]
         L = lots_at(lots1, f, cap)
-        v = np.zeros(npath)
+        v, v1 = np.zeros(npath), np.zeros(npath)
         rows = Pd[ix[:, d]]
         for q in range(Q):
             v = v + rows[:, q] * L[:, q]
+            v1 = v1 + rows[:, q] * lots1[q]
         if curve:
             cv[0][d], cv[1][d] = v[0], f[0]
-        s = cu.day(v)
+        o = cu.st["eq"]
+        s = cu.day(v, v1)
+        chg = chg + s["moved"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.where(o > 0, v / np.where(o > 0, o, 1.0), 0.0)
+        sr, sr2, nr = np.where(o > 0, sr + r, sr), np.where(o > 0, sr2 + r * r, sr2), np.where(o > 0, nr + 1.0, nr)
         if curve:
             cv[2][d] = s["eq"][0]
         low = np.where(s["eq"] < low, s["eq"], low)
         hit |= s["eq"] <= flo
         dd = np.maximum(dd, (s["high"] - s["eq"]) / s["high"])
-    return {"end": cu.st["eq"].copy(), "low": low, "hit": hit, "dd": dd, "curve": cv}
+    return {"end": cu.st["eq"].copy(), "low": low, "hit": hit, "dd": dd, "sr": sr, "sr2": sr2, "nr": nr, "chg": chg, "curve": cv}
 
 
 # ── the Rust core: the strategy as numbers (comp.rs reads them in this order) ──
-def encode(S):
-    """a checked strategy → a float64 array: [n_ind, (kind, p1, p2, p3) × n_ind, n_up, (L3, op, R3) × n_up, n_down, … , up_by, down_by, every,
-    min, max]; an operand = (type, a, b): 0 – 5 the base values, 6 a number (a), 7 an indicator (a = its index, b = its output's index)"""
-    inds = []
-    for side in ("up", "down"):
-        for r in S[side]:
-            for x in (r["left"], r["right"]):
-                o = _opnd(x)
-                if o[0] == "ind" and (o[1], o[2]) not in inds:
-                    inds.append((o[1], o[2]))
-    a = [float(len(inds))]
+def encode(S, conds=None):
+    """a checked strategy → float64 (comp.rs decode, version 2): [2, source, n_ind, (kind, p1, p2, p3) × n_ind, n_nodes, (type, a, b, c) × n_nodes,
+    n_up, (left node, op, right node) × n_up, n_down, … , up_by, down_by, every, min, max]. Nodes: 0 base (a = BASE index), 1 a number (a),
+    2 an indicator output (a = indicator, b = output, c = days ago), 3 + − × ÷ (a = op, b, c = the two nodes before it). `conds` = (up, down)
+    lists of parsed conditions to use instead of S's (the research's library)"""
+    up, dn = conds if conds is not None else ([(_opnd(r["left"]), r["op"], _opnd(r["right"])) for r in S["up"]],
+                                              [(_opnd(r["left"]), r["op"], _opnd(r["right"])) for r in S["down"]])
+    inds, nodes, memo = [], [], {}
+    for L_, _, R_ in up + dn:
+        _inds_of(L_, inds)
+        _inds_of(R_, inds)
+
+    def node(o):
+        key = repr(o)
+        if key in memo:
+            return memo[key]
+        if o[0] == "base":
+            nd = (0.0, float(BASE.index(o[1])), 0.0, 0.0)
+        elif o[0] == "num":
+            nd = (1.0, o[1], 0.0, 0.0)
+        elif o[0] == "ind":
+            nd = (2.0, float(inds.index((o[1], o[2]))), float(list(CAT[o[1]]["outs"]).index(o[3])), float(o[4]))
+        else:
+            a_, b_ = node(o[2]), node(o[3])
+            nd = (3.0, float(MATH[o[1]]), float(a_), float(b_))
+        nodes.append(nd)
+        memo[key] = len(nodes) - 1
+        return memo[key]
+    cs = [[(node(L_), OP_ID[op], node(R_)) for L_, op, R_ in side] for side in (up, dn)]
+    a = [2.0, 1.0 if S.get("src", "account") == "pnl" else 0.0, float(len(inds))]
     for k, ps in inds:
         a += [float(KIND_ID[k])] + [float(v) for v in ps] + [0.0] * (3 - len(ps))
-
-    def op_(x):
-        o = _opnd(x)
-        if o[0] == "num":
-            return [6.0, o[1], 0.0]
-        if o[0] == "ind":
-            return [7.0, float(inds.index((o[1], o[2]))), float(list(CAT[o[1]]["outs"]).index(o[3]))]
-        return [float(BASE.index(o[0])), 0.0, 0.0]
-    for side in ("up", "down"):
-        a.append(float(len(S[side])))
-        for r in S[side]:
-            a += op_(r["left"]) + [float(OP_ID[r["op"]])] + op_(r["right"])
+    a.append(float(len(nodes)))
+    for nd in nodes:
+        a += list(nd)
+    for side in cs:
+        a.append(float(len(side)))
+        for l_, op, r_ in side:
+            a += [float(l_), float(op), float(r_)]
     a += [S["up_by"], S["down_by"], float(S["every"]), S["min"], S["max"]]
     return np.array(a, float)
 

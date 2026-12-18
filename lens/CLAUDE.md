@@ -4486,3 +4486,52 @@ compound, multiple compound comparisons in the chart itself"; "compound must fol
   29 · `pfcomp_live_unit.py` · `pfwatch_unit.py` · `pf_ui.py` (+ Compare chart / result / whole lots / legend; the catalogue offered; research
   → mutation → optimize → check on Rust; research #1 on the chart; save a research pick; Edit it; the P&L changed → "run it again" and the
   earlier research kept, marked older; phone 400 px).
+
+## 2026-12-18 (round 9): the compound strategy as a quant on the P&L — combinations, Math, days ago; research to 1 crore on Rust; the proof; the fade monitor
+Owner: "why does the compound use only a few indicators — bring the combinations of the indicators, as well Math … the most safest compounding with
+very less drawdown with the historical proof … why only 20k — up to 1 crore, use the Rust engine … compounding can reduce the overall drawdown,
+can increase the Kelly … compounding can also fade off — I need that monitor, when to improve it, mutate the saved compounding strategy … the
+compounding strategy is a kind of quant on the P&L — all the features a normal quant has … do compound like every minute, 100 times a week, or
+something else — I want proper, decent compounding". Read as: decisions once a day after the close, applied only when flat (a trade's lots never
+change mid-trade), a decent pace (the research: at most one step up every 3 – 20 trading days; > 4 size changes a month is penalised).
+- **Strategy v2** (`pfcomp.py`): `src` — "pnl" = the portfolio's P&L at the starting lots (C0 + its 1× profit; the same whatever the sizing does —
+  new strategies, presets and the research) or "account" (the compounded account; saved strategies without `src` keep it). Base value `curve` =
+  the line the indicators read. Operands: `kind:p@out#k` (k = the value k trading days ago, 0 – 60; `Ind.keep` / `Ind.past`), Math
+  `{"math": [A, "+"|"-"|"*"|"/", B]}` nested ≤ 3 (÷ 0 = no value). New preset "Rising average + spread". `encode` v2 = a node table (base ·
+  number · indicator output/ago · + − × ÷) and conditions on nodes; `Custom.day(pnl, pnl1)`; `_sim_py` / `lc_comp` also return Σr, Σr², n
+  (Kelly = mean ÷ variance of the daily returns r = profit ÷ the account before it) and the size changes. `_hist_stats` adds `kelly`,
+  `chg_month`. Rust core VERSION 28 (`comp.rs`: `Node`, `Acct` — the size rules shared by every path; a lot cache and an eff cache — the lots
+  change only with the size).
+- **The research v2** (`pfresearch.py`): the library `UP_LIB` / `DN_LIB` (~1,500 + 1,500 conditions, 24 families — the curve against any MA,
+  any MA against any other KIND (1,620 cross-kind pairs), MAs / RSI / TRIX / MACD rising, levels, Bollinger, highest / lowest, ADX, Math spreads
+  and stretch ÷ ATR); `lc_comp_lib` works every condition out ONCE per path into bitsets (they read the 1× P&L, so no strategy changes them);
+  `lc_comp_gen` runs genomes (13 numbers: ≤ 3 up conditions, ≤ 2 down, an account-state condition each side, the step indices) through the
+  full account rules. Screening: the first 70 % of the real days + 16 normal + 16 rough made-up years (+ for "safest" the training days in 3
+  stretches from the start money). Stages: research (15 %) → mutation (tournament, crossover, mutation to a neighbour / another condition / one
+  less, 10 % newcomers, elitism; a stuck population restarts from its best 5 % + newcomers, until 90 % of the budget) → optimize (the best 400
+  on 128 + 128 made-up years, the best 5 one setting at a time) → the proof (`run_custom` on the general engine + `unseen`, `periods` (4),
+  `proof` (7 ✓/✗ lines against no compounding), `fade`). Aims: **safest** (default — the least fall, while ending higher with a Kelly at least
+  as high as no compounding, on the real days, in each stretch and in the typical year), protect, grow, steady. Depth: quick 1 lakh · deep 10
+  lakh · deepest 1 crore. "Improve my strategy" (`improve`): the saved strategy's own signal conditions join the library ("own"), it seeds the
+  population and is shown next to the picks (`saved`). `assess()` puts your own strategy (the analysis and the builder's Test) through the
+  same proof. Deterministic (seeded by the book's fingerprint).
+- **The fade monitor**: backtest — `fade()` on the last 20 % of the days (compounding helped before, now a lower Kelly AND a deeper fall than no
+  compounding = fading); live — `pfwatch.health` each close for a compounding portfolio: the compounded account against the same quants at the
+  starting lots over the live days (`live_days`: the 1× P&L = each day × 1× lots ÷ the lots it ran, `live_dep_days.lots` stored per day from
+  now on); after 40 live days a lower Kelly and a deeper fall → Inbox `pf_cfade` (warn, "Improve it"), a fall past the tested bad year
+  (`expect_dd95`, kept when compounding is turned on) → `pf_cdd`; settled when it helps again / at a new high. The live card shows "Is
+  compounding helping?" (`#pm-comp-health`).
+- **API**: research {aim safest|protect|grow|steady, budget 1,000 – 1 crore, improve}; the list carries `rate` (this machine's genomes a second,
+  for the time estimate) and `saved`; meta `sources`. **Page**: the builder's values — Math (nested), "days ago", "The indicators read"; the
+  research — 4 aims, depth with the estimated time, Run / Improve my strategy, Kelly and changes a month per pick, proof N/7 (a row click →
+  the 7 lines + the 4 periods + fading), your saved one beside the picks; Compare — a Kelly column, "fading lately"; a way's result — Kelly ·
+  pace and its proof.
+- **Measured** (laptop, the owner's 9-quant book, 989 days): screening 11,281 genomes a second on 8 threads (the real days + 32 made-up
+  years each); 10 lakh in 46 s on 16 threads. The honest finding on that book: the best picks end higher with a higher Kelly and a lower
+  bad-year fall over the whole history, but in the separate periods and the last 30 % the edge over a fixed size is small or negative —
+  the proof says so (5 of 7), it never claims more.
+- **Tests**: `pfcomp_rust_unit.py` (Rust = Python on 336 random strategies with Math / days ago / both sources incl. Kelly sums and changes; the
+  P&L source's indicators do not move with the size; refusals) · `pfresearch_unit.py` (library; screening = the general engine bit for bit on
+  300 genomes × all paths; the floor in a 3× market; deterministic; the proof lines; safest #1 vs no compounding; pace; improve; speed) ·
+  `pfcomp_live_unit.py` (+ the 1× P&L rebuilt from each day's lots = the test; the fade monitor raises and settles) · `pfwatch_unit.py` ·
+  `pf_ui.py` (+ Math, days ago, the source, proof rows, Kelly, Improve).

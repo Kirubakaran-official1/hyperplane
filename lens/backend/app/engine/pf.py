@@ -942,7 +942,9 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         comp["lots1"] = [int(x) for x in base_lots]
         if settings.get("compound_rules"):                                     # your compound strategy (owner 2026-12-18), tested the same way
             try:
-                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"])
+                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"], threads=threads)
+                from . import pfresearch                                   # the same proof as the research, and whether it fades lately
+                pfresearch.assess(P, base_lots, cap, KM, capital, limit, settings["compound_rules"], days, comp["custom"], threads=threads)
             except pfcomp.Bad as e:
                 comp["custom_error"] = str(e)
         nxt = pfcomp.lots_at(base_lots, np.array([2.0]), cap)[0]               # can the market fill twice these lots at all?

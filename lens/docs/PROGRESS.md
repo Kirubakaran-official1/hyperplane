@@ -23,6 +23,9 @@ _Last updated: 2026-12-18_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-18 **Portfolio manager round 9**: the compound strategy as a quant on the P&L — any indicator against any other, Math, days ago; the research
+  on Rust to 1 crore (a library of ~3,000 conditions worked out once, genomes combined), aim Safest (less fall, Kelly not lower, ends higher), the
+  7-line historical proof, Improve my strategy, and the compounding fade monitor (backtest + live Inbox alerts; runs in lens-worker).
 - 2026-12-18 **Portfolio manager round 8**: the compound strategy on Rust (comp.rs, bit for bit = Python, ~140× faster) with any close-price
   indicator (20 kinds); the compound research (research → mutation → optimize → checked on unseen days), kept against the P&L it was made on
   (a changed P&L asks for a new one); Compare tab — every way on one chart and each way's result like a quant's, lots of each quant in whole lots.

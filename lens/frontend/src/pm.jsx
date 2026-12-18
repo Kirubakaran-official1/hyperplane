@@ -667,25 +667,27 @@ function Compare({ res, mine, found, onTab }) {
     <div className="tw"><table className="t" id="pm-comp-t"><thead><tr><th>Way to grow</th><th className="num">End</th><th className="num">vs no compounding</th><th className="num">Worst fall</th>
       <th className="num">Lowest <Info>The return OF your investment: how far under the money you started with the account ever went.</Info></th>
       <th className="num">Years ending below start <Info>Of 1,000 made-up years (blocks of 10 real days in a new order), the share that ended with less than the starting money.</Info></th>
-      <th className="num">Floor hit <Info>Of 1,000 made-up years, the share that reached the protected floor — normal · a rougher market (every loss 1.5 × bigger).</Info></th><th>Safe?</th></tr></thead>
+      <th className="num">Floor hit <Info>Of 1,000 made-up years, the share that reached the protected floor — normal · a rougher market (every loss 1.5 × bigger).</Info></th>
+      <th className="num">Kelly <Info>Kelly of the account's daily returns (their average ÷ their variance) — higher = more growth for the swings taken.</Info></th><th>Safe?</th></tr></thead>
       <tbody>{ways.map(x => <tr key={x.key} data-mode={x.key} className={`click ${w.key === x.key ? "on" : ""} ${x.key === "naive" ? "pm-trap" : ""} ${cant(x) ? "pm-cant" : ""}`} onClick={() => setSel(x.key)}>
         <td><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null} <Info>{x.words || x.say}</Info>
           {MODE_KEYS[x.key] && (cant(x)
             ? <span className="pm-what down">can't start: even one lot of each quant risks more than its cushion ({rs(C.C0 - (x.floor || 0))} above the floor) — lower the lots, raise the limit or use a bolder mode</span>
             : <span className="pm-what">starts at {x.start_f}× · floor {rs(x.floor)} · up to {x.hist.f_max}×</span>)}
           {(x.key === "custom" || /^r\d/.test(x.key)) && <span className="pm-what">{x.key === "custom" ? "your strategy" : "found by the research"} · up to {x.hist.f_max}× · floor {rs(x.floor)}</span>}</td>
-        {cant(x) ? <td className="num muted" colSpan={6}>—</td> : <>
+        {cant(x) ? <td className="num muted" colSpan={7}>—</td> : <>
           <td className={`num ${x.hist.profit >= 0 ? "up" : "down"}`}>{rs(x.hist.end)}<small className="pm-what">{x.hist.ret_pct >= 0 ? "+" : ""}{x.hist.ret_pct} %</small></td>
           <td className={`num ${vsFixed(x) >= 0 ? "up" : "down"}`}>{x.key === "fixed" ? "—" : `${vsFixed(x) >= 0 ? "+" : "−"}${rs(Math.abs(vsFixed(x)))}`}</td>
           <td className="num down">{x.hist.dd_pct} %<small className="pm-what">{rs(x.hist.dd)}</small></td>
           <td className={`num ${x.hist.low_pct < 0 ? "down" : "up"}`}>{x.hist.low_pct} %</td>
           <td className={`num ${x.boot.p_loss > 2 ? "down" : ""}`}>{x.boot.p_loss} %</td>
-          <td className={`num ${x.boot.p_floor > 1 || x.boot.rough_p_floor > 5 ? "down" : ""}`}>{x.boot.p_floor} % · {x.boot.rough_p_floor} %</td></>}
+          <td className={`num ${x.boot.p_floor > 1 || x.boot.rough_p_floor > 5 ? "down" : ""}`}>{x.boot.p_floor} % · {x.boot.rough_p_floor} %</td>
+          <td className="num">{x.hist.kelly != null ? x.hist.kelly : "—"}{x.fade && x.fade.faded ? <small className="pm-what warn">fading lately</small> : null}</td></>}
         <td>{cant(x) ? <span className="muted">—</span> : x.safe ? <span className="up">✓ yes</span> : <span className="down">✗ no</span>}</td></tr>)}
         {hot && full && <tr className="pm-trap" data-mode="hot"><td><b>Full size after a hot streak</b> <Info>What most traders do: a quarter size, then full size after 10 winning days in a row or a
           month earning twice the average. Shown as a warning — the bigger lots tend to arrive just before the drawdown.</Info><span className="pm-what">the usual trap</span></td>
           <td className={`num ${hot.whole.profit >= 0 ? "up" : "down"}`}>{rs(C.C0 + hot.whole.profit)}<small className="pm-what">steady size {rs(C.C0 + full.whole.profit)}</small></td><td/>
-          <td className="num down">{rs(hot.whole.dd)}<small className="pm-what">steady {rs(full.whole.dd)}</small></td><td className="num muted" colSpan={3}>(the target lots)</td>
+          <td className="num down">{rs(hot.whole.dd)}<small className="pm-what">steady {rs(full.whole.dd)}</small></td><td className="num muted" colSpan={4}>(the target lots)</td>
           <td><span className="down">✗ avoid</span></td></tr>}</tbody></table></div>
     {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
       {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join this table and the chart.</p>}
@@ -717,6 +719,7 @@ function WayResult({ w, res, fixed }) {
       <span><small>Size</small><b>{w.start_f}× → {h.f_max}×</b><small>{h.ups} steps up · {h.downs} down · ends at {h.f_end}×</small></span>
       <span><small>A bad year (1 in 20)</small><b className={b.end_p5 >= C.C0 ? "up" : "down"}>{rs(b.end_p5)}</b><small>typical year {rs(b.end_med)}</small></span>
       <span><small>Years ending below the start</small><b className={b.p_loss > 2 ? "down" : ""}>{b.p_loss} %</b><small>floor touched {b.p_floor} % · rougher {b.rough_p_floor} %</small></span>
+      {h.kelly != null && <span><small>Kelly · pace</small><b>{h.kelly}</b><small>no compounding {fixed.hist.kelly != null ? fixed.hist.kelly : "—"} · {h.chg_month} size changes a month</small></span>}
       {w.unseen && w.unseen.days > 0 && <span><small>Days the research never saw</small><b className={w.unseen.holds ? "up" : "down"}>{w.unseen.holds ? "✓ held up" : "✗ did not beat a fixed size"}</b>
         <small>{rs(w.unseen.profit)} vs {rs(w.unseen.fixed_profit)} fixed · from {w.unseen.from}</small></span>}
     </div>
@@ -726,25 +729,44 @@ function WayResult({ w, res, fixed }) {
         <tbody>{res.quants.map((q, i) => (C.lots1[i] > 0 ? <tr key={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td>
           {["start", "max", "end"].map(k => { const want = L_[k].f > 0 ? Math.min(1000, Math.max(1, Math.floor(L_[k].f * C.lots1[i] + 1e-9))) : 0, capd = L_[k].lots[i] < want;
             return <td key={k} className="num">{L_[k].lots[i]} lot{L_[k].lots[i] === 1 ? "" : "s"}{capd && <small className="pm-what" title={`${want} lots wanted — the market fills ${L_[k].lots[i]}`}>market limit</small>}</td>; })}</tr> : null))}</tbody></table></div></div>
+    {w.proof && <><h5 className="pm-h5">The historical proof — {w.proof.passed} of {w.proof.of} against no compounding</h5><Proof row={w}/></>}
     <DrawdownChart drawdown={dd} daily={[]} noDaily/>
     {months.length > 0 && <><h5 className="pm-h5">Profit and loss by month · {w.name}</h5><MonthlyPnl months={months} lite/></>}
   </div>);
 }
 
-// the compound research (engine/pfresearch.py): an aim, a depth, Run — every research is kept with the P&L it was made on; a changed P&L asks for a new one
-const AIM_SAY = { protect: "The best year-end in a bad year (1 in 20) — your money back first.", grow: "The best typical year-end.", steady: "The most growth for each % of a bad year's fall." };
+// the compound research (engine/pfresearch.py): an aim, a depth up to 1 crore, Run (or Improve your saved one) — every research kept with the P&L it was
+// made on; a changed P&L asks for a new one. Each pick carries its historical proof against no compounding
+const AIM_SAY = { safest: "The smallest fall — while still ending higher than no compounding with a Kelly at least as high, on the real days, in 3 stretches of them and in the typical made-up year.",
+  protect: "The best year-end in a bad year (1 in 20) — your money back first.", grow: "The best typical year-end.", steady: "The most growth for each % of a bad year's fall." };
+const mins = s => (s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+function Proof({ row }) {
+  const pr = row.proof;
+  return (<div className="pm-proof" data-proof={row.key}>
+    <ul>{pr.lines.map(x => <li key={x.text} className={x.ok ? "ok" : "no"}><i aria-hidden="true">{x.ok ? "✓" : "✗"}</i><span>{x.text}</span><small>{x.say}</small></li>)}</ul>
+    {row.periods && row.periods.length > 0 && <div className="tw"><table className="t pm-periods"><thead><tr><th>Period (each from the start money)</th><th className="num">Profit</th>
+      <th className="num">Worst fall</th><th className="num">Kelly</th><th/></tr></thead>
+      <tbody>{row.periods.map(x => <tr key={x.from}><td>{x.from} → {x.to}</td><td className="num">{rs(x.profit)} <small className="muted">vs {rs(x.fixed_profit)}</small></td>
+        <td className="num">{x.dd_pct} % <small className="muted">vs {x.fixed_dd_pct} %</small></td><td className="num">{x.kelly} <small className="muted">vs {x.fixed_kelly}</small></td>
+        <td>{x.better ? <span className="up">✓ better</span> : <span className="down">✗</span>}</td></tr>)}</tbody></table></div>}
+    {row.fade && row.fade.days > 0 && <p className={`pm-say ${row.fade.faded ? "warn" : ""}`} data-fade={row.fade.faded ? "1" : "0"}>{row.fade.faded
+      ? `Fading lately: on the last ${row.fade.days} days (from ${row.fade.from}) compounding had a lower Kelly (${row.fade.kelly} vs ${row.fade.fixed_kelly}) and a deeper fall (${row.fade.dd_pct} % vs ${row.fade.fixed_dd_pct} %) than no compounding.`
+      : `Not fading: on the last ${row.fade.days} days compounding still did as well or better than no compounding (Kelly ${row.fade.kelly} vs ${row.fade.fixed_kelly}).`}</p>}
+  </div>);
+}
 function CompResearch({ res, pid, onFound, onUse, onShow }) {
-  const [meta, setMeta] = useState(null), [list, setList] = useState(null), [aim, setAim] = useState("protect"), [depth, setDepth] = useState("quick"), [cur, setCur] = useState(null);
-  const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const [meta, setMeta] = useState(null), [list, setList] = useState(null), [aim, setAim] = useState("safest"), [depth, setDepth] = useState("quick"), [cur, setCur] = useState(null);
+  const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [open, setOpen] = useState(null);
   const loadList = () => api(`/api/portfolios/${pid}/compound/research`).then(r => { setList(r); return r; });
-  useEffect(() => { api("/api/portfolios/compound/meta").then(setMeta).catch(e => setErr(e.message)); loadList().then(r => { const d = r.items.find(x => x.status === "done" && !x.stale); if (d) open_(d.id); }).catch(e => setErr(e.message)); }, []);
+  useEffect(() => { api("/api/portfolios/compound/meta").then(setMeta).catch(e => setErr(e.message)); loadList().then(r => { const d = r.items.find(x => x.status === "done" && !x.stale); if (d) open_(d.id, r); }).catch(e => setErr(e.message)); }, []);
   const running = list && list.items.find(x => ["queued", "running"].includes(x.status));
-  useEffect(() => { if (!running) return; const t = setInterval(() => loadList().then(r => { const x = r.items.find(i => i.id === running.id); if (x && x.status === "done") open_(x.id); }).catch(() => {}), 2000);
+  useEffect(() => { if (!running) return; const t = setInterval(() => loadList().then(r => { const x = r.items.find(i => i.id === running.id); if (x && x.status === "done") open_(x.id, r); }).catch(() => {}), 2000);
     return () => clearInterval(t); }, [running && running.id]);
-  const open_ = async rid => { try { const r = await api(`/api/portfolios/${pid}/compound/research/${rid}`); setCur(r); if (r.result) { const old = list && list.fp && r.job.fp !== list.fp; onFound({ ...r.result, id: r.id, stale: old, rows: r.result.rows.map(x => ({ ...x, name: old ? `${x.name} (older P&L)` : x.name })) }); } } catch (e) { setErr(e.message); } };
-  const start = async () => {
+  const open_ = async (rid, L_ = list) => { try { const r = await api(`/api/portfolios/${pid}/compound/research/${rid}`); setCur(r); setOpen(null);
+    if (r.result) { const old = L_ && L_.fp && r.job.fp !== L_.fp; onFound({ ...r.result, id: r.id, stale: old, rows: r.result.rows.map(x => ({ ...x, name: old ? `${x.name} (older P&L)` : x.name })) }); } } catch (e) { setErr(e.message); } };
+  const start = async improve => {
     setErr(""); setBusy(true);
-    try { await api(`/api/portfolios/${pid}/compound/research`, { method: "POST", json: { aim, budget: meta.budgets[depth] } }); await loadList(); }
+    try { await api(`/api/portfolios/${pid}/compound/research`, { method: "POST", json: { aim, budget: meta.budgets[depth], improve: !!improve } }); await loadList(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const stop = async () => { try { await api(`/api/bt/runs/${running.id}`, { method: "POST", json: { action: "cancel" } }); await loadList(); } catch (e) { setErr(e.message); } };
@@ -756,43 +778,55 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
   if (!meta || !list) return err ? <div className="err">{err}</div> : <p className="muted">Loading…</p>;
   const last = list.items.find(x => x.status === "done");
   const R = cur && cur.result, stale = cur && list.fp && cur.job.fp !== list.fp;
+  const est = b => (list.rate ? ` · ~${mins(b / list.rate)}` : "");
+  const rowOf = (r, i, saved) => <React.Fragment key={r.key}><tr data-row={r.key} className={`click ${open === r.key ? "on" : ""} ${saved ? "pm-saved" : ""}`} onClick={() => setOpen(open === r.key ? null : r.key)}>
+    <td>{saved ? "yours" : i + 1}</td><td className="pm-words">{r.words}</td>
+    <td className={`num ${r.hist.profit >= 0 ? "up" : "down"}`}>{rs(r.hist.end)}<small className="pm-what">{r.hist.ret_pct >= 0 ? "+" : ""}{r.hist.ret_pct} %</small></td>
+    <td className="num">{r.hist.dd_pct} %<small className="pm-what">bad year {r.boot.dd95} %</small></td><td className="num">{r.hist.kelly}</td>
+    <td className="num">{r.hist.chg_month}</td>
+    <td className={`num ${r.proof.passed >= r.proof.of - 1 ? "up" : r.proof.passed >= r.proof.of / 2 ? "" : "down"}`}><b>{r.proof.passed}/{r.proof.of}</b>{r.fade && r.fade.faded ? <small className="pm-what warn">fading lately</small> : null}</td>
+    <td>{r.safe ? <span className="up">✓</span> : <span className="down">✗</span>}</td>
+    <td className="pm-acts" onClick={e => e.stopPropagation()}>{!saved && i < 3 && <button type="button" className="lnk" onClick={onShow}>On the chart</button>}
+      {!saved && <button type="button" className="lnk" data-use={r.key} onClick={() => onUse(r.strategy)}>Edit it</button>}
+      {!saved && r.safe && <button type="button" className="lnk" data-save={r.key} onClick={() => save(r.strategy, `Research #${i + 1}`)}>Save as mine</button>}</td></tr>
+    {open === r.key && <tr className="pm-proof-row"><td colSpan={9}><Proof row={r}/></td></tr>}</React.Fragment>;
   return (<div id="pm-cres">
-    <p className="muted pm-res-say">Lens finds the compound strategy for your aim — research, mutation, then optimization on the Rust engine, checked on days it never saw.{" "}
-      <Info>A wide research over the building blocks (any close-price indicator on your account's curve — moving averages, Bollinger, RSI, Stochastic RSI, CMO, ROC, momentum, TRIX,
-      Z-score, MACD, PPO, highest / lowest close), then a genetic mutation of the best, then each setting of the best few tuned one step at a time — every strategy tested on the same
-      made-up years. It chooses on the first 70 % of your days only, then checks the finalists on the whole history (1,000 made-up years and a rougher market) and on the last 30 %,
-      which it never saw. The floor, the cushion and whole lots of each quant stay on for every strategy.</Info></p>
+    <p className="muted pm-res-say">Lens finds the compound strategy for your aim: research → mutation → optimization over ~3,000 conditions on your P&L and their combinations, on the Rust engine —
+      then each pick's proof against no compounding.{" "}
+      <Info>The library: the P&L curve against every moving average (SMA, EMA, WMA, Hull, DEMA, TEMA), one average against another of any kind, averages rising or falling (against
+      themselves N days ago), RSI, Stochastic RSI, CMO, ROC, momentum, TRIX, Z-score, MACD and PPO (histogram, line vs signal, rising), Bollinger %B / middle / lower, highest / lowest
+      close, ADX, and Math — (fast − slow average) ÷ the curve, (the curve − its average) ÷ ATR. A strategy combines up to 3 to step up, 2 to step down, one rule on the account itself
+      each side, the step sizes, a decent pace (at most one step up every 3 – 20 trading days) and the floor. It chooses on the first 70 % of your days only; the proof uses the whole
+      history, the last 30 % it never saw, 4 separate periods and 1,000 made-up years. The floor, the cushion and whole lots of each quant stay on for every strategy.</Info></p>
     {last && last.stale && <p className="pm-say warn" id="pm-cres-stale">Your portfolio's P&L has changed since the last research ({new Date(last.created_at).toLocaleDateString("en-IN")}) — run it again
       for the new P&L. The earlier research stays below.</p>}
     <div className="pm-row">
       <label className="pm-opt">Aim <span className="seg" id="pm-cres-aim">{Object.entries(meta.aims).map(([k, l]) => <button key={k} type="button" className={aim === k ? "on" : ""} data-aim={k} onClick={() => setAim(k)}>{l}</button>)}</span>
-        <Info>{AIM_SAY[aim]} Only strategies that are safe by the rule count.</Info></label>
+        <Info>{AIM_SAY[aim]} Only strategies safe by the rule count.</Info></label></div>
+    <div className="pm-row">
       <label className="pm-opt">Depth <span className="seg" id="pm-cres-depth">{Object.entries(meta.budgets).map(([k, v]) => <button key={k} type="button" className={depth === k ? "on" : ""} data-depth={k}
-        onClick={() => setDepth(k)}>{k[0].toUpperCase() + k.slice(1)} · {n0(v)}</button>)}</span><Info>How many compound strategies it tests in all.</Info></label>
+        onClick={() => setDepth(k)}>{k[0].toUpperCase() + k.slice(1)} · {v >= 1e7 ? "1 crore" : v >= 1e5 ? `${v / 1e5} lakh` : n0(v)}{est(v)}</button>)}</span>
+        <Info>How many compound strategies it tests in all — the time is this machine's own pace.</Info></label>
       {running ? <button type="button" className="sm" id="pm-cres-stop" onClick={stop}>Stop</button>
-        : <button type="button" className="primary sm" id="pm-cres-go" disabled={busy} onClick={start}>{busy ? "Starting…" : "Run the research"}</button>}
+        : <><button type="button" className="primary sm" id="pm-cres-go" disabled={busy} onClick={() => start(false)}>{busy ? "Starting…" : "Run the research"}</button>
+          {list.saved && <button type="button" className="sm" id="pm-cres-improve" disabled={busy} onClick={() => start(true)} title="Starts from your saved compound strategy: its own conditions join the library and it is compared with the picks">Improve my strategy</button>}</>}
     </div>
     {running && <div className="pm-rprog" id="pm-cres-prog"><div className="pm-prog"><i style={{ width: `${Math.round(100 * (running.progress || 0))}%` }}/></div><small className="muted">{running.message || "Waiting for the engine…"}</small></div>}
     {err && <div className="err" id="pm-cres-err">{err}</div>}{msg && <p className="up" id="pm-cres-msg">{msg}</p>}
     {list.items.length > 0 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-cres-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
       <option value="">…</option>{list.items.map(x => <option key={x.id} value={x.id} disabled={x.status !== "done"}>{new Date(x.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} ·
-        {" "}{meta.aims[x.aim] || x.aim} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
+        {" "}{meta.aims[x.aim] || x.aim}{x.improve ? " · improving yours" : ""} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
     {R && <div id="pm-cres-out">
       {stale && <p className="pm-say warn" id="pm-cres-old">Made on an older P&L of this portfolio — kept for reference; run it again for today's.</p>}
       <p className={`pm-say ${R.rows[0] && R.rows[0].safe ? "" : "down"}`} id="pm-cres-verdict"><b>{R.verdict}</b></p>
       <div className="pm-journey" id="pm-cres-journey">{R.journey.map(j => <span key={j.step}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}</b>
-        {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Check</b>{R.rows.length} finalists on the whole history + the {R.unseen_from ? `days from ${R.unseen_from}` : "last days"}</span>
-        <small className="muted">{n0(R.tested)} strategies in {R.seconds} s on the {R.engine === "rust" ? "Rust" : "Python"} engine</small></div>
-      <div className="tw"><table className="t" id="pm-cres-t"><thead><tr><th>#</th><th>The strategy</th><th className="num">End</th><th className="num">Worst fall</th><th className="num">Bad year (1 in 20)</th>
-        <th className="num">Never-seen days</th><th>Safe?</th><th/></tr></thead>
-        <tbody>{R.rows.map((r, i) => <tr key={r.key} data-row={r.key}><td>{i + 1}</td><td className="pm-words">{r.words}</td>
-          <td className={`num ${r.hist.profit >= 0 ? "up" : "down"}`}>{rs(r.hist.end)}<small className="pm-what">{r.hist.ret_pct >= 0 ? "+" : ""}{r.hist.ret_pct} %</small></td>
-          <td className="num down">{r.hist.dd_pct} %</td><td className="num">{rs(r.boot.end_p5)}</td>
-          <td className={`num ${r.unseen.holds ? "up" : "down"}`}>{r.unseen.days ? (r.unseen.holds ? "✓ held up" : "✗") : "—"}{r.unseen.days ? <small className="pm-what">{rs(r.unseen.profit)} vs {rs(r.unseen.fixed_profit)} fixed</small> : null}</td>
-          <td>{r.safe ? <span className="up">✓</span> : <span className="down">✗</span>}</td>
-          <td className="pm-acts">{i < 3 && <button type="button" className="lnk" onClick={onShow}>On the chart</button>}
-            <button type="button" className="lnk" data-use={r.key} onClick={() => onUse(r.strategy)}>Edit it</button>
-            {r.safe && <button type="button" className="lnk" data-save={r.key} onClick={() => save(r.strategy, `Research #${i + 1}`)}>Save as mine</button>}</td></tr>)}</tbody></table></div>
+        {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Proof</b>{R.rows.length} finalists against no compounding</span>
+        <small className="muted">{n0(R.tested)} strategies in {mins(R.seconds)} on the {R.engine === "rust" ? "Rust" : "Python"} engine{R.library ? ` · a library of ${n0(R.library.up + R.library.down)} conditions` : ""}
+          {R.fixed ? ` · no compounding: worst fall ${R.fixed.hist.dd_pct} %, Kelly ${R.fixed.hist.kelly}, bad year ${R.fixed.boot.dd95} %` : ""}</small></div>
+      <div className="tw"><table className="t" id="pm-cres-t"><thead><tr><th>#</th><th>The strategy</th><th className="num">End</th><th className="num">Worst fall</th><th className="num">Kelly</th>
+        <th className="num">Changes a month</th><th className="num">Proof <Info>Of 7 checks against no compounding: less fall, a higher Kelly and a higher end on the real history; held on the days
+          the search never saw; better in most of 4 periods; a bad year's fall no deeper; safe in 1,000 made-up years. Click a row for each line.</Info></th><th>Safe?</th><th/></tr></thead>
+        <tbody>{R.rows.map((r, i) => rowOf(r, i, false))}{R.saved && rowOf(R.saved, 0, true)}</tbody></table></div>
     </div>}
   </div>);
 }
@@ -801,30 +835,44 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
 const OP_TXT = { ">": "is above", "<": "is below", ">=": "is at least", "<=": "is at most", crosses_above: "crosses above", crosses_below: "crosses below" };
 const IND_GROUPS = [["Moving averages", ["sma", "ema", "wma", "hma", "dema", "tema"]], ["Bands and channels", ["bb", "hh", "ll"]],
   ["Momentum", ["rsi", "stochrsi", "cmo", "roc", "mom", "trix", "zscore", "macd", "ppo"]], ["Use the day's loss too", ["atr", "adx"]]];
+const MATH_TXT = { "+": "+", "-": "−", "*": "×", "/": "÷" };
 const parseOp = (v, cat) => {
   if (typeof v === "number") return { k: "num", n: v };
-  const [head, out] = String(v).split("@"), [k, ...ps] = head.split(":");
+  if (v && typeof v === "object" && v.math) return { k: "math" };
+  const [h0, ago] = String(v).split("#"), [head, out] = h0.split("@"), [k, ...ps] = head.split(":");
   if (!cat[k]) return { k };
-  return { k, ps: cat[k].p.map((d, i) => (ps[i] != null && ps[i] !== "" ? +ps[i] : d[4])), out: out || Object.keys(cat[k].outs)[0] };
+  return { k, ps: cat[k].p.map((d, i) => (ps[i] != null && ps[i] !== "" ? +ps[i] : d[4])), out: out || Object.keys(cat[k].outs)[0], ago: +(ago || 0) };
 };
 const textOp = (o, cat) => {
   if (o.k === "num") return o.n;
   if (!cat[o.k]) return o.k;
   const first = Object.keys(cat[o.k].outs)[0];
-  return o.k + o.ps.map(p => `:${p}`).join("") + (o.out && o.out !== first ? `@${o.out}` : "");
+  return o.k + o.ps.map(p => `:${p}`).join("") + (o.out && o.out !== first ? `@${o.out}` : "") + (o.ago ? `#${o.ago}` : "");
 };
-function Operand({ meta, v, onChange, allowNum }) {
+// one value of a condition (owner 2026-12-18: "the combination of the indicators as well as Math"): the account's own values, any indicator with its
+// settings, output and "days ago", a number, or Math — A + − × ÷ B, each side again any value (3 levels deep)
+function Operand({ meta, v, onChange, allowNum, depth = 0 }) {
   const cat = meta.cat, o = parseOp(v, cat);
-  const pick = t => onChange(t === "num" ? 0 : cat[t] ? textOp({ k: t, ps: cat[t].p.map(d => d[4]), out: Object.keys(cat[t].outs)[0] }, cat) : t);
-  return (<span className="pm-opnd">
-    <select value={o.k} onChange={e => pick(e.target.value)} data-opnd="kind">
-      {allowNum && <option value="num">a number</option>}
-      <optgroup label="The account">{Object.entries(meta.operands).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</optgroup>
-      {IND_GROUPS.map(([g, ks]) => <optgroup key={g} label={g}>{ks.filter(k => cat[k]).map(k => <option key={k} value={k}>{cat[k].name}</option>)}</optgroup>)}</select>
+  const pick = t => onChange(t === "num" ? 0 : t === "math" ? { math: ["curve", "-", "ema:20"] } : cat[t] ? textOp({ k: t, ps: cat[t].p.map(d => d[4]), out: Object.keys(cat[t].outs)[0], ago: 0 }, cat) : t);
+  const kind = <select value={o.k} onChange={e => pick(e.target.value)} data-opnd="kind">
+    {allowNum && <option value="num">a number</option>}
+    {depth < 3 && <option value="math">Math (A + − × ÷ B)…</option>}
+    <optgroup label="The account">{Object.entries(meta.operands).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</optgroup>
+    {IND_GROUPS.map(([g, ks]) => <optgroup key={g} label={g}>{ks.filter(k => cat[k]).map(k => <option key={k} value={k}>{cat[k].name}</option>)}</optgroup>)}</select>;
+  if (o.k === "math") {
+    const [A, op, B] = v.math;
+    return (<span className="pm-opnd pm-math" data-depth={depth}>{kind}<span className="pm-paren">(</span>
+      <Operand meta={meta} v={A} allowNum depth={depth + 1} onChange={x => onChange({ math: [x, op, B] })}/>
+      <select value={op} data-opnd="mop" onChange={e => onChange({ math: [A, e.target.value, B] })}>{Object.entries(MATH_TXT).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      <Operand meta={meta} v={B} allowNum depth={depth + 1} onChange={x => onChange({ math: [A, op, x] })}/><span className="pm-paren">)</span></span>);
+  }
+  return (<span className="pm-opnd">{kind}
     {cat[o.k] && cat[o.k].p.map((d, i) => <input key={d[0]} className="pm-n" inputMode="decimal" value={o.ps[i]} title={`${d[1]} (${d[2]} – ${d[3]})`} aria-label={d[1]}
       onChange={e => { const ps = [...o.ps]; ps[i] = e.target.value.replace(/[^\d.]/g, ""); onChange(textOp({ ...o, ps }, cat)); }}/>)}
     {cat[o.k] && Object.keys(cat[o.k].outs).length > 1 && <select value={o.out} onChange={e => onChange(textOp({ ...o, out: e.target.value }, cat))} data-opnd="out">
       {Object.entries(cat[o.k].outs).map(([kk, l]) => <option key={kk} value={kk}>{l}</option>)}</select>}
+    {cat[o.k] && <label className="pm-ago" title="Its value this many trading days ago (0 = today) — e.g. EMA 20 above EMA 20 five days ago = rising">
+      <input className="pm-n" inputMode="numeric" value={o.ago || 0} data-opnd="ago" onChange={e => onChange(textOp({ ...o, ago: Math.min(60, +e.target.value.replace(/\D/g, "") || 0) }, cat))}/> days ago</label>}
     {o.k === "num" && <input className="pm-n2" inputMode="decimal" value={v} onChange={e => onChange(+e.target.value.replace(/[^\d.-]/g, "") || 0)}/>}
   </span>);
 }
@@ -850,11 +898,16 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="pm-strat" id="pm-strat">
-    <p className="muted pm-res-say">Your own rules on the account's curve (a daily candle: open = yesterday's account, close = today's). Every indicator reads the close only — except ATR and
-      ADX, which also use the day's loss. Test it, and it joins the Compare tab next to the other ways.</p>
+    <p className="muted pm-res-say">Your own rules, like a quant on your P&L: any indicator, one indicator against another, Math, and values N days ago. Test it — it gets the same proof
+      as the research's picks and joins the Compare tab.</p>
     <div className="pm-row"><label className="pm-opt">Start from <select id="pm-strat-preset" value="" onChange={e => e.target.value && setS({ ...meta.presets[e.target.value] })}>
       <option value="">a ready-made one…</option>{Object.entries(meta.presets).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}</select></label>
-      <label className="pm-opt">Name <input value={S.name || ""} maxLength={60} onChange={e => setS({ ...S, name: e.target.value })}/></label></div>
+      <label className="pm-opt">Name <input value={S.name || ""} maxLength={60} onChange={e => setS({ ...S, name: e.target.value })}/></label>
+      <label className="pm-opt">The indicators read <select id="pm-strat-src" value={S.src || "account"} onChange={e => setS({ ...S, src: e.target.value })}>
+        {Object.entries(meta.sources).map(([k, l]) => <option key={k} value={k}>{l}{k === "pnl" ? " (recommended)" : ""}</option>)}</select>
+        <Info>Your P&L at the starting lots: the quants' own form, the same whatever the compounding does — a rule never reacts to its own sizing (and the
+          research can test it by the crore). The compounded account: the first version's way, kept for strategies saved before. “The curve” in a condition is
+          the line the indicators read.</Info></label></div>
     <div className="pm-strat-g">
       <div><h5 className="pm-h5">Step UP when — all of these <Info>Checked after each day's close. A step up is also never more than the safety allows, and at most every “every” days.</Info></h5>{rules("up")}
         <div className="pm-row">{num("up_by", "by ×")}<label className="pm-opt">at most every<input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> days</label></div></div>
@@ -869,7 +922,8 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
     {row && <div className="pm-strat-res" id="pm-strat-res"><b>{row.name}</b>: {rs(row.hist.end)} at the end ({row.hist.ret_pct >= 0 ? "+" : ""}{row.hist.ret_pct} %), worst fall {row.hist.dd_pct} %,
       lowest {row.hist.low_pct} % vs the start, {row.hist.ups} steps up · {row.hist.downs} down, up to {row.hist.f_max}× · 1,000 years: {row.boot.p_loss} % ended under the start,
       {" "}{row.boot.p_floor} % touched the floor · {row.safe ? <span className="up">✓ safe</span> : <span className="down">✗ not safe by the rule</span>}
-      {" "}<button type="button" className="lnk" id="pm-strat-show" onClick={onShow}>See it next to the other ways</button></div>}
+      {" "}<button type="button" className="lnk" id="pm-strat-show" onClick={onShow}>See it next to the other ways</button>
+      {row.proof && <Proof row={row}/>}</div>}
   </div>);
 }
 
@@ -911,6 +965,9 @@ function LivePortfolio({ p, deps, res, onChange }) {
       <div className={`ins ${C && C.on ? (st && st.stopped[0] ? "t-bad" : "t-ok") : ""}`} id="pm-comp-state"><span>Auto-compound</span>
         <b>{C && C.on ? (st && st.stopped[0] ? "Stopped at the floor" : `${st ? st.f[0] : 1}× · ${C.mode === "custom" ? (C.strategy || {}).name || "my strategy" : C.mode}`) : "Off"}</b>
         <small>{C && C.on && eq != null ? `account ${rs(eq)} · high ${rs(st.high[0])} · floor ${rs(floor)}` : "lots stay as deployed"}</small></div>
+      {C && C.on && C.health && <div className={`ins ${!C.health.judged ? "t-wait" : C.health.faded ? "t-bad" : "t-ok"}`} id="pm-comp-health"><span>Is compounding helping?</span>
+        <b>{!C.health.judged ? `Judged after 40 live days (${C.health.days} so far)` : C.health.faded ? "Not lately — improve it" : "Yes"}</b>
+        <small>Kelly {C.health.kelly} vs {C.health.fixed_kelly} at the starting lots · fall {C.health.dd_pct} % vs {C.health.fixed_dd_pct} %</small></div>}
     </div>
     <div className="tw"><table className="t" id="pm-live-deps"><thead><tr><th>Deployment</th><th>Mode</th><th className="num">Lots</th><th className="num">Live profit</th><th className="num">Days</th><th>Status</th></tr></thead>
       <tbody>{deps.map(d => { const x = L.by_dep[d.id] || L.by_dep[String(d.id)] || {}; return <tr key={d.id} data-dep={d.id}>

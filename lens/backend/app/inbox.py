@@ -74,6 +74,8 @@ FAILS = {
     "safety:pf_dd": ("live", "A live portfolio is near its drawdown limit", "All the live quants of a portfolio together fell half of the drawdown you accept — again at all of it.", True, False),
     "safety:pf_qdd": ("live", "A portfolio's quant fell past its backtest", "A live quant of a portfolio fell more than its backtest ever did at its lots — again at 1.5 ×.", False, False),
     "safety:pf_fade": ("live", "A portfolio's quant is fading", "A live quant of a portfolio earned well under its backtest's pace over its last 20 traded days.", False, False),
+    "safety:pf_cfade": ("live", "Compounding is not helping lately", "On the live days the compounded account has a lower Kelly and a deeper fall than the same quants at the starting lots.", False, False),
+    "safety:pf_cdd": ("live", "A compounding portfolio fell past its tested bad year", "The compounded live account fell more than a bad year (1 in 20) of its compounding test.", False, False),
     "broker:login": ("live", "A broker is not signed in", "Reminders every 15 minutes, 08:00 – 09:30, until the account is signed in.", True, False),
     "broker:login_stop": ("live", "The automatic sign-in gave up", "Lens could not sign a broker in by itself — you need to sign in.", True, False),
     "research:optimise:failed": ("research", "An optimization failed", "An optimization, genetic search, adjustment research or finder stopped with an error.", False, False),

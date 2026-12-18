@@ -791,15 +791,16 @@ def compres_job(c, r, run_id, t0):
         st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
         return st["status"] != "cancelled"
     try:
-        rep = pfresearch.research(b["P"], b["lots1"], b["days"], b["C0"], b["L"], b["cap"], b["K"], job.get("aim", "protect"), int(job.get("budget", 1200)),
-                                  threads=speed(c)[1], progress=prog, seed=int(job["fp"][:8], 16) % (2 ** 31), modes=res["compound"].get("modes"))
+        rep = pfresearch.research(b["P"], b["lots1"], b["days"], b["C0"], b["L"], b["cap"], b["K"], job.get("aim", "safest"), int(job.get("budget", 100_000)),
+                                  threads=speed(c)[1], progress=prog, seed=int(job["fp"][:8], 16) % (2 ** 31), modes=res["compound"].get("modes"),
+                                  seed_strategy=job.get("seed_strategy"))
     except pfresearch.Stop:
         c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
         return
     except pfcomp.Bad as e:
         c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
         return
-    rep.update(fp=job["fp"], analysis=job["analysis"], portfolio_id=job["portfolio_id"])
+    rep.update(fp=job["fp"], analysis=job["analysis"], portfolio_id=job["portfolio_id"], threads=speed(c)[1])
     ms = int((time.monotonic() - t0) * 1000)
     c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
               (json.dumps(rep), f"{rep['tested']:,} compound strategies tested in {ms / 1000:.0f} s — {rep['verdict']}"[:400], ms, run_id))

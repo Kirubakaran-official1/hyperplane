@@ -27,7 +27,7 @@ mod stats;
 mod sweep;
 mod tpl;
 
-pub use comp::lc_comp;
+pub use comp::{lc_comp, lc_comp_gen, lc_comp_lib};
 pub use cond::{lc_combine, lc_term};
 pub use gm::*;
 pub use gmsearch::*;
@@ -46,7 +46,7 @@ pub use tpl::*;
 /// the version core.py expects (it refuses another one and keeps the Python engine)
 #[no_mangle]
 pub extern "C" fn lc_version() -> i32 {
-    27
+    28
 }
 
 /// Python's round(x, n) — exposed for the tests
