@@ -138,10 +138,6 @@ def check_portfolio(c, pid, market, today, rng=None):
                                "pace": round(last, 2), "backtest_pace": round(float(bt.mean()), 2), "p": round(pv, 3)}, ref)
                 elif last >= FADE_PACE * bt.mean():
                     _settle(c, uid, key, f"{name}: back to its backtest pace ✓")
-    # when to scale (owner 2026-12-17: "I lost most of my money in the scaling"): earn your way up, CONFIRMED LIVE — a step up only after the
-    # live profit since the start reached X × the worst fall at the current size, over ≥ 20 traded days at ≥ 70 % of the backtest's pace, with
-    # the live curve above its 20-day average; a step down when the fall from the live high reaches Y × it. Advice only (lots never change here)
-    n += _scale(c, p, uid, deps, by_day, cols)
     n += compound(c, p, deps, market, today)
     # the portfolio together
     if limit > 0 and by_day:
@@ -159,48 +155,6 @@ def check_portfolio(c, pid, market, today, rng=None):
         elif at_high:
             _settle(c, uid, key, f"Portfolio “{p['name']}”: back at a new high ✓")
     return n
-
-
-LIVE_DAYS, LIVE_PACE = 20, 0.7
-
-
-def _scale(c, p, uid, deps, by_day, cols):
-    sc = ((p["result"] or {}).get("scale") or {})
-    if not sc or sc.get("chosen") != "ladder" or not by_day or not deps:
-        return 0
-    rungs = [0.25, 0.5, 0.75, 1.0]
-    target = {q["id"]: n for q, n in zip(p["result"]["quants"], sc["rung_lots"]["1.0"])}
-    live_lots = {d["quant_id"]: int(d.get("lot_mult") or 1) for d in deps}
-    tot_t = sum(target.get(i, 0) for i in live_lots) or 1
-    r_now = sum(live_lots.values()) / tot_t
-    k = min(range(len(rungs)), key=lambda i: abs(rungs[i] - r_now))
-    unit = float(sc["unit_dd"]) * rungs[k]
-    X, Y = float(sc["params"]["X"]), float(sc["params"]["Y"])
-    days = sorted(by_day)
-    x = np.array([by_day[d] for d in days])
-    cum = np.cumsum(x)
-    traded = x[x != 0]
-    bt = np.zeros(len(next(iter(cols.values())))) if cols else np.zeros(0)
-    for qid, n in live_lots.items():
-        if qid in cols:
-            bt = bt + cols[qid] * n
-    bt_pace = float(bt[bt != 0].mean()) if (bt != 0).any() else 0.0
-    pace_ok = len(traded) >= LIVE_DAYS and bt_pace > 0 and float(traded[-LIVE_DAYS:].mean()) >= LIVE_PACE * bt_pace
-    above = len(cum) >= 20 and cum[-1] > cum[-20:].mean()
-    fall = float(np.maximum.accumulate(np.maximum(cum, 0.0))[-1] - cum[-1])
-    lots_txt = lambda r: ", ".join(f"Q{q} × {max(1, round(target[q] * r))}" for q in live_lots if target.get(q))           # noqa: E731
-    if k > 0 and fall >= Y * unit:
-        return int(_say(c, uid, "pf_scale", f"pf-scale-{p['id']}-down-{rungs[k - 1]}", "warn", f"Portfolio “{p['name']}”: step DOWN to {int(100 * rungs[k - 1])} % size",
-                        {"text": f"Live it has fallen {_rs(round(fall))} from its high — {Y:g} × the backtest's worst fall at this size ({_rs(round(unit))}). "
-                                 f"The scaling rule steps down one rung: {lots_txt(rungs[k - 1])}. Change the lots on the Live page (Lens never does it by itself).",
-                         "rung": rungs[k - 1]}, {"pm": p["id"]}))
-    if k < len(rungs) - 1 and float(cum[-1]) >= X * unit and pace_ok and above:
-        return int(_say(c, uid, "pf_scale", f"pf-scale-{p['id']}-up-{rungs[k + 1]}", "info", f"Portfolio “{p['name']}” earned its next step: up to {int(100 * rungs[k + 1])} % size",
-                        {"text": f"Live it made {_rs(round(float(cum[-1])))} (the rule asks {_rs(round(X * unit))} at this size), its last {LIVE_DAYS} traded days ran at "
-                                 f"{round(100 * float(traded[-LIVE_DAYS:].mean()) / bt_pace)} % of the backtest's pace, and its curve is above its 20-day average. "
-                                 f"The next rung: {lots_txt(rungs[k + 1])}. Change the lots on the Live page when you are ready.",
-                         "rung": rungs[k + 1]}, {"pm": p["id"]}))
-    return 0
 
 
 # ── auto-compounding (owner 2026-12-17): the SAME rule as the tested one (engine/pfcomp.step), one account = this live portfolio. After the

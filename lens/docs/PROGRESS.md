@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-17_
+_Last updated: 2026-12-18_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -23,6 +23,9 @@ _Last updated: 2026-12-17_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-18 **Portfolio manager round 6**: one "Grow the size" card (compounding + scaling + the trap + the evidence), "Safe can't start" said
+  plainly, the playbook card gone (winners in Lens recommends), the deploy pop-up fixed, market share per order under Advanced, the order
+  manager's account caps grow with the deployments (8 orders a second, one queue per account). Needs `deploy.sh --live` for lens-live.
 - 2026-12-17 **Portfolio manager round 5 — auto-compounding**: Deploy at the top (Paper / Live, the lots on the page, Auto-compound Safe /
   Balanced / Aggressive); the compounder = one tested rule (profit only, a brake, a protected floor, up only at a new high) for the history,
   1,000 made-up years and live; the live portfolio card (P&L, lots, the compounder's state). Tests: pfcomp_unit 29, pfcomp_live_unit 10.

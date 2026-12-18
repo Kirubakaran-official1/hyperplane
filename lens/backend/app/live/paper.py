@@ -1224,6 +1224,7 @@ async def run(hub, stop, pool):
             desk.on_adopted = on_adopted
             desk.start()
             desks[dkey] = desk
+        desks[dkey].use(d.id)                                    # 2026-12-17: the account's caps grow with the deployments on it
         return Exec(d, desks[dkey], pool, acc)
 
     async def reconcile():

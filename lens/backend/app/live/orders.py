@@ -42,6 +42,10 @@ MAX_REFUSED_IN_ROW = 3          # refusals in a row at one account → no more o
 MAX_NEW_PER_MIN = 30            # new orders a minute at one account (a normal trade needs a handful)
 MAX_NEW_PER_DAY = 300           # … a day
 MAX_NEW_PER_LEG = 40            # … for one leg (entries + stop + exits of one entry; a re-entry starts again)
+# 2026-12-17 (owner: "even 100 portfolios and 1,000 quants — all through the Lens order manager, 10 orders a second"): the account caps above are
+# for ONE deployment; an account serving n deployments allows 10 new orders a minute and 60 a day for each (never under the caps above, never
+# over what the pace itself allows: max_ops × 60 a minute). A runaway loop is still caught per leg (MAX_NEW_PER_LEG) and by refusals in a row
+PER_DEP_MIN, PER_DEP_DAY = 10, 60
 MAX_EXIT_REFUSALS = 2           # an exit refused twice → Lens stops trying that leg
 
 
@@ -134,6 +138,7 @@ class Desk:
         self.adopt = {}                 # oid → [leg key, filled already counted]: an order Lens no longer waits for (a lost one found in the book,
         #                                 one that could not be cancelled) — the rest of its fill is counted into its leg once it is finished
         self.max_row, self.max_min, self.max_day, self.max_leg = MAX_REFUSED_IN_ROW, MAX_NEW_PER_MIN, MAX_NEW_PER_DAY, MAX_NEW_PER_LEG
+        self.users = set()              # the deployments this account's desk serves (their number sets the caps — `use`)
 
     # ── start / stop ──
     def start(self):
@@ -270,6 +275,13 @@ class Desk:
             self.on_event(what, d)
         except Exception:                                        # noqa: BLE001 — the log never stops trading
             pass
+
+    def use(self, dep_id):
+        """a deployment trades through this desk: the account's minute / day caps grow with the deployments it serves"""
+        self.users.add(dep_id)
+        n = max(1, len(self.users))
+        self.max_min = min(int(self.b.max_ops) * 60, max(MAX_NEW_PER_MIN, PER_DEP_MIN * n))
+        self.max_day = max(MAX_NEW_PER_DAY, PER_DEP_DAY * n)
 
     # ── the pacer: every action through one queue, ≤ max_ops a second, exits first ──
     async def call(self, pri, fn, *args, again=True, gate=None):

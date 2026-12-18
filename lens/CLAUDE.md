@@ -4384,3 +4384,31 @@ past, how much drawdown … safe, aggressive … all must be safe, never wipe my
   compounder on, the live portfolio card, Turn off, the compounding table); `pfwatch_unit`, `pfscale_watch_unit`, `inbox_unit` unchanged.
 - **On the owner's portfolio 9**: the market already caps these Bank Nifty lots at 1× (`market_bound`) — compounding has no room there; the
   test account's free lots: Safe +180 % (worst fall 2.4 %), Aggressive +231 % (3.6 %), never under the start, 0 % touched the floor.
+
+## 2026-12-18 (round 6): one "Grow the size", the playbook card gone, the deploy pop-up fixed, the order manager at scale, Advanced setup
+Owner: "why is this option needed — market share per order … even 100 portfolios and 1,000 quants, all must go via the Lens order manager, 10
+orders a second … in the compounding Safe shows 0 … what is the difference between scaling and compounding — combine both … what is 'What
+else could earn more' — is it really needed … the worst experience deploying to live — it opens somewhere".
+- **Grow the size** (`Grow`, `#pm-grow`) = compounding + scaling in ONE card: the modes (No compounding · Compound everything · Safe · Balanced ·
+  Aggressive, the live rule) + the hot-streak trap as a row (account end and fall vs one steady size, from `pfscale` "hot"/"full"), the chart in
+  PROFIT (no jump from ₹0 to the capital), and "Is there a better moment to add size?" folded (`#pm-when`: the curve's states, more than luck
+  or not). The separate scaling card, its rules table (ladder / trend) and the live step notices (`pfwatch._scale`, `pf_scale`) are REMOVED —
+  only the compounder changes lots live. Advice: "Grow the lots with <recommended> compounding" (when not market-bound and better than
+  none), the trap, the timing evidence.
+- **"Safe shows 0"**: the goal lots use your whole drawdown; Safe risks only half of it. When even one lot of each quant risks more than its
+  cushion it can not start — the row now says "can't start …" (why, and what to do) instead of zeros, and the deploy dialog disables it. An
+  analysis made before compounding says "Analyse again".
+- **The playbook card** ("What else could earn more") is removed from the page: the six ideas are still tested (engine/pfplay.py) and only
+  one that HELPS shows, in "Lens recommends".
+- **The deploy dialog** used a style name that does not exist (`modal-bg`) and so was drawn in the page instead of over it. Now the app's own
+  pop-up (`modal-back` / `modal-b`, centred, `aria-modal`), Esc closes, after deploying the page brings the Live portfolio card into view.
+- **Advanced setup**: "Market share per order" folded under "Advanced — how big one order may be" with what it does (the market limit on
+  lots: 10 % over 3 min the usual; it matters only once the lots are large).
+- **The order manager at scale** (`live/orders.Desk.use`, `paper.py` attaches each deployment): every order of every deployment on a broker
+  account goes through ONE desk queue at most `max_ops` 8 a second (the brokers allow 10), exits and cancels first — already so. NEW: the
+  account's safety caps (30 new orders a minute, 300 a day — set after the 2026-12-14 runaway exit) now grow with the deployments the desk
+  serves: 10 a minute and 60 a day each (never under 30 / 300, never over 8 × 60 = 480 a minute). Per-leg cap (40) and refusals in a row (3)
+  unchanged. Needs lens-live restarted (`deploy.sh --live` outside a session). `desk_caps_unit.py` 5. (`orders_unit.py`'s target-at-the-broker
+  check is stale since 2026-12-14 — it fails the same on the old code.)
+- **Tests**: `pf_ui.py` (+ Advanced folded, one grow card, the dialog a centred pop-up + Esc, the trap row, the evidence), `pf_unit` 43,
+  `pfcomp_unit` 29, `pfcomp_live_unit` 10, `pfwatch_unit` 14, `inbox_unit`; `pfscale_watch_unit` retired with the live step notices.

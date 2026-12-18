@@ -726,20 +726,21 @@ def auto_search(cx, quants, others, days, base, goal, cells, fr, tick, caps_of):
 # number — from the goals, the auto search, the playbook, each quant's tests and the capital ──
 def advise(cx, quants, g0, goal_sets, now, m_now, m_now_u, auto, play, prof, sides, share, limit, capital, D, first, scale=None):
     out = []
-    if scale:                                                    # the scaling (owner: "I lost most of my money in the scaling")
+    comp = (scale or {}).get("_comp")
+    if comp and not comp.get("market_bound"):                    # grow the size (owner: "I lost most of my money in the scaling")
+        rec = next(m_ for m_ in comp["modes"] if m_["key"] == comp["recommended"])
+        fix = next(m_ for m_ in comp["modes"] if m_["key"] == "fixed")
+        if rec["safe"] and rec["hist"]["profit"] > fix["hist"]["profit"]:
+            out.append({"kind": "scale", "gain": 1e12, "text": f"Grow the lots with “{rec['name']}” compounding: on your history {rs(rec['hist']['end'])} instead of "
+                        f"{rs(fix['hist']['end'])} without compounding, a worst fall of {rec['hist']['dd_pct']} % and never more than {abs(rec['hist']['low_pct'])} % "
+                        f"under your starting money; in 1,000 made-up years {rec['boot']['p_loss']} % ended under the start. Turn it on when you deploy."})
+    if scale:
         R = {r["key"]: r for r in scale["rules"]}
-        ch, fu, hot = R[scale["chosen"]], R["full"], R["hot"]
-        t = scale["today"]
-        nxt = ""
-        if t and t.get("up"):
-            nxt = f" Today: {int(100 * t['rung'])} % size; the next step up to {int(100 * t['up']['rung'])} % after {rs(t['up']['need'])} more profit."
-        if ch["unseen"]["pdd"] > fu["unseen"]["pdd"]:
-            out.append({"kind": "scale", "gain": 1e12, "text": f"Scale by “{ch['name']}”, not all at once: on the days its settings never saw it made "
-                        f"{rs(ch['unseen']['profit'])} for a worst fall of {rs(ch['unseen']['dd'])} — full size from day one fell {rs(fu['unseen']['dd'])} "
-                        f"for {rs(fu['unseen']['profit'])}.{nxt}"})
-        if hot["whole"]["pdd"] < fu["whole"]["pdd"] and hot["whole"]["dd"] > ch["whole"]["dd"]:
-            out.append({"kind": "trap", "gain": 1e11, "text": f"Never jump to full size after a hot streak: done on this history it fell {rs(hot['whole']['dd'])} "
-                        f"(against {rs(ch['whole']['dd'])} with “{ch['name']}”) — the bigger lots arrive just before the drawdown."})
+        fu, hot = R["full"], R["hot"]
+        if hot["whole"]["dd"] > fu["whole"]["dd"] * 1.02 or hot["whole"]["profit"] < fu["whole"]["profit"]:
+            out.append({"kind": "trap", "gain": 1e11, "text": f"Never jump to full size after a hot streak: done on this history it made {rs(hot['whole']['profit'])} "
+                        f"with a worst fall of {rs(hot['whole']['dd'])}, against {rs(fu['whole']['profit'])} and {rs(fu['whole']['dd'])} at one steady size — "
+                        "the bigger lots arrive just before the drawdown."})
         stt = (scale.get("states") or {}).get("states") or []
         base_ = (scale.get("states") or {}).get("base") or 0
         good = [x for x in stt if x.get("sure") and x["vs"] == "better"]
@@ -943,7 +944,11 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
         comp["market_bound"] = bool(np.array_equal(nxt, pfcomp.lots_at(base_lots, np.array([1.0]), cap)[0]))
     tick(0.99, "When to scale up")
     scale = pfscale.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cap, now)
+    if scale is not None:
+        scale["_comp"] = comp                                     # (the advice reads both; dropped before the report)
     advice = advise(cx, quants, g0, goal_sets, now, m_now, m_now_unseen, auto, play, prof, sides, share, limit, capital, D, first, scale)
+    if scale is not None:
+        scale.pop("_comp", None)
     tick(0.95, "The report")
     tr = [traits(q["strategy"], q["trades"]) for q in quants]
     qrows = []
