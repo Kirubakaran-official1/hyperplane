@@ -362,6 +362,7 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
 
 
     {res.auto && <AutoSearch res={res} onAdd={onAdd} busy={pageBusy}/>}
+    <CardGuard id="pm-deep"><DeepResearch pid={p.id}/></CardGuard>
 
     <Research res={res} pid={p.id} lots={lots} label={label} quants={quants}/>
 
@@ -494,6 +495,71 @@ function LoseMap({ res, lots, label }) {
 }
 
 // ── the global auto search (step 2): the person's other quants that make this portfolio better, each at its best lots ──
+// ── the deep portfolio research (owner 2026-12-18: "the deepest way to bring the best portfolio … different combinations, even to 1 crore …
+// with steady diversification"): engine/pfdeep.py — WHICH of all your finished quants and their lots, on the Rust engine, with its proof against
+// your portfolio (and on the days it never saw, against your quants chosen the same way); "Make it a new portfolio" keeps yours as it is ──
+const DEEP_SAY = { balanced: "Profit for each rupee of fall, a steady curve, few losing months and the risk spread — the analysis's Balanced.",
+  steady: "The curve closest to a straight line going up, with the risk spread.", diverse: "The risk spread the widest (diversification ratio).",
+  kelly: "The most edge for each rupee risked, with the risk spread.", months: "The fewest losing months, with the risk spread." };
+function DeepResearch({ pid }) {
+  const [list, setList] = useState(null), [cur, setCur] = useState(null), [aim, setAim] = useState("balanced"), [depth, setDepth] = useState(1000000), [hold, setHold] = useState(15);
+  const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const load = () => api(`/api/portfolios/${pid}/deep`).then(r => { setList(r); return r; });
+  const open_ = async rid => { try { setCur(await api(`/api/portfolios/${pid}/deep/${rid}`)); } catch (e) { setErr(e.message); } };
+  useEffect(() => { load().then(r => { const d = r.items.find(x => x.status === "done"); if (d) open_(d.id); }).catch(e => setErr(e.message)); }, []);
+  const running = list && list.items.find(x => ["queued", "running"].includes(x.status));
+  useEffect(() => { if (!running) return; const t = setInterval(() => load().then(r => { const x = r.items.find(i => i.id === running.id); if (x && x.status === "done") open_(x.id); }).catch(() => {}), 2000);
+    return () => clearInterval(t); }, [running && running.id]);
+  const start = async () => { setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${pid}/deep`, { method: "POST", json: { aim, budget: depth, max_quants: hold } }); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const stop = async () => { try { await api(`/api/bt/runs/${running.id}`, { method: "POST", json: { action: "cancel" } }); await load(); } catch (e) { setErr(e.message); } };
+  const adopt = async () => { if (!window.confirm("Make a NEW portfolio of these quants at these lots? Yours stays as it is.")) return; setBusy(true);
+    try { const r = await api(`/api/portfolios/${pid}/deep/${cur.id}/adopt`, { method: "POST", json: {} }); go(`/pm/${r.id}`); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  if (!list) return err ? <div className="card c-pad" id="pm-deep"><div className="err">{err}</div></div> : null;
+  const R = cur && cur.result, cur_item = cur && list.items.find(x => x.id === cur.id);
+  const est = b => (list.rate ? ` · ~${mins(b / list.rate * 1.2)}` : "");
+  const row = (k, lab, f = v => n0(v)) => R && <tr key={k}><td>{lab}</td><td className="num"><b>{f(R.m[k])}</b></td><td className="num">{f(R.now[k])}</td></tr>;
+  return (<div className="card c-pad" id="pm-deep">
+    <div className="pm-sh"><h4>Find the best portfolio — deep research</h4><Info>Which of ALL your finished quants, and their lots, make the best portfolio for the aim — searched on the Rust engine
+      (up to 1 crore portfolios) with your drawdown limit, capital, the market's fill, no quant above a quarter of the risk and look-alike groups capped. Candidates: your other quants
+      that cover most of these days, earned in each third of the first 70 % of them and are not a variant of a better one (they move together ≥ 0.85). It chooses on made-up
+      histories and the first 70 %; the proof tests it against your portfolio, and on the last 30 % against your own quants chosen the same way.</Info></div>
+    <div className="pm-row">
+      <label className="pm-opt">Aim <span className="seg" id="pm-deep-aim">{[["balanced", "Steady and spread"], ["steady", "Steadiest"], ["diverse", "Most diversified"], ["kelly", "Best Kelly"], ["months", "Fewest losing months"]].map(([k, l]) =>
+        <button key={k} type="button" className={aim === k ? "on" : ""} data-aim={k} onClick={() => setAim(k)}>{l}</button>)}</span><Info>{DEEP_SAY[aim]}</Info></label></div>
+    <div className="pm-row">
+      <label className="pm-opt">Depth <span className="seg" id="pm-deep-depth">{[[1000000, "10 lakh"], [5000000, "50 lakh"], [10000000, "1 crore"]].map(([v, l]) =>
+        <button key={v} type="button" className={depth === v ? "on" : ""} data-depth={v} onClick={() => setDepth(v)}>{l}{est(v)}</button>)}</span></label>
+      <label className="pm-opt">At most <select id="pm-deep-hold" value={hold} onChange={e => setHold(+e.target.value)}>{[8, 12, 15, 20, 30].map(v => <option key={v} value={v}>{v} quants</option>)}</select></label>
+      {running ? <button type="button" className="sm" id="pm-deep-stop" onClick={stop}>Stop</button>
+        : <button type="button" className="primary sm" id="pm-deep-go" disabled={busy} onClick={start}>Find the best portfolio</button>}</div>
+    {running && <div className="pm-rprog" id="pm-deep-prog"><div className="pm-prog"><i style={{ width: `${Math.round(100 * (running.progress || 0))}%` }}/></div><small className="muted">{running.message || "Waiting for the engine…"}</small></div>}
+    {err && <div className="err" id="pm-deep-err">{err}</div>}
+    {list.items.length > 1 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-deep-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
+      {list.items.map(x => <option key={x.id} value={x.id} disabled={x.status !== "done"}>{new Date(x.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} · {x.aim} ·
+        {" "}{x.status === "done" ? `${x.seconds} s` : x.status}{x.stale ? " · the portfolio changed since" : ""}</option>)}</select></label></div>}
+    {R && <div id="pm-deep-out">
+      {cur_item && cur_item.stale && <p className="pm-say warn">Your portfolio (its quants, sizes or money) changed since this research — run it again.</p>}
+      <p className="pm-say" id="pm-deep-verdict"><b>{R.verdict}</b></p>
+      <small className="muted">{n0(R.evaluations)} portfolios in {mins(R.seconds)} on the {R.engine === "rust" ? "Rust" : "Python"} engine · {R.searched} quants searched ({R.candidates} of your other
+        quants cover the period; {R.dropped.not_steady || 0} not steady, {R.dropped.copy} variants of a better one, {R.dropped.no_profit} without profit left out) · days {R.days[0]} → {R.days[1]}</small>
+      <div className="pm-two-c">
+        <Proof row={{ key: "deep", proof: R.proof }}/>
+        <div className="tw"><table className="t" id="pm-deep-cmp"><thead><tr><th/><th className="num">Found</th><th className="num">Yours now</th></tr></thead><tbody>
+          {row("profit", "Profit", v => rs(v))}{row("dd", "Worst fall", v => rs(v))}{row("steady", "Steady curve (R²)", v => v.toFixed(3))}{row("kelly", "Kelly (out of 5)", v => Math.max(0, 5 * v).toFixed(2))}
+          {row("div_ratio", "Diversification ratio", v => v.toFixed(2))}{row("losing_months", "Losing months", v => n0(v))}{row("max_share", "Largest share of the risk", v => `${Math.round(100 * v)} %`)}</tbody></table></div>
+      </div>
+      <div className="tw"><table className="t" id="pm-deep-q"><thead><tr><th>Quant</th><th className="num">Your lots</th><th className="num">Found lots</th>
+        <th className="num">Kept in made-up histories <Info>Of 24 made-up histories, the share whose best portfolio held this quant — high = it is there for a reason, not by luck.</Info></th><th/></tr></thead>
+        <tbody>{R.quants.map(q => <tr key={q.id} data-q={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td><td className="num">{q.now || "—"}</td><td className="num"><b>{q.lots || "—"}</b></td>
+          <td className="num">{Math.round(100 * q.kept)} %</td><td>{q.lots > 0 && !q.mine ? <span className="up">added</span> : q.lots === 0 ? <span className="down">left out</span> : <span className="muted">kept</span>}
+            {q.at_cap ? <small className="pm-what">market limit</small> : null}</td></tr>)}</tbody></table></div>
+      <div className="pm-row"><button type="button" className="sm" id="pm-deep-adopt" disabled={busy} onClick={adopt}>Make it a new portfolio</button>
+        <small className="muted">A new portfolio with these quants and lots, analysed — yours stays as it is.</small></div>
+    </div>}
+  </div>);
+}
+
 function AutoSearch({ res, onAdd, busy }) {
   const a = res.auto, goal = (res.goals.find(g => g.key === a.goal) || {}).name || a.goal, base = a.base;
   const ask = list => window.confirm(`Add ${list.map(x => `Q${x.id} (${x.lots} lots)`).join(", ")} to this portfolio and analyse again?`) && onAdd(list);
@@ -644,8 +710,11 @@ function Grow({ res, pid, onSaved }) {
       <span className="seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
         onClick={() => setTab(k)}>{l}</button>)}</span></div>
     {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
-    {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">The market can not fill more lots of these quants than 1× — the size has no room to grow here. Profit to put back in
-      needs more quants or other instruments (“Quants that would make it better”), or a bigger market share per order.</p>}
+    {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">Compounding grows every quant together (the mix stays as built), and {C.bound_by ? `Q${C.bound_by.id} is already at
+      what its market fills (${C.bound_by.cap} lots)` : "a quant is already at what its market fills"} at 1× — so this mix has no room to grow. More room: a bigger market share per order,
+      fewer lots of that quant, or the deep research below (quants with room).</p>}
+    {C && !C.market_bound && C.bound_by && <p className="muted pm-say" id="pm-comp-room">Every quant grows together, so the mix (CE / PE, strategies, correlation) stays as built — the size
+      stops at {C.fmax}×, where Q{C.bound_by.id} reaches what its market fills ({C.bound_by.cap} lots).</p>}
     {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
     {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
       onShow={() => setTab("compare")}/></div>}
@@ -677,7 +746,7 @@ function Compare({ res, mine, found, onTab }) {
       <th className="num">Lowest <Info>The return OF your investment: how far under the money you started with the account ever went.</Info></th>
       <th className="num">Years ending below start <Info>Of 1,000 made-up years (blocks of 10 real days in a new order), the share that ended with less than the starting money.</Info></th>
       <th className="num">Floor hit <Info>Of 1,000 made-up years, the share that reached the protected floor — normal · a rougher market (every loss 1.5 × bigger).</Info></th>
-      <th className="num">Kelly <Info>Kelly of the account's daily returns (their average ÷ their variance) — higher = more growth for the swings taken.</Info></th><th>Safe?</th></tr></thead>
+      <th className="num">Kelly <Info>As on the quant pages, out of 5: the Kelly fraction × 5 — winning probability − losing probability ÷ (average winning day ÷ average losing day), the days as the account's returns. Near 5 good, about 1 average, below 1 weak. A larger size alone does not change it; it rises when the bigger size lands on the better days.</Info></th><th>Safe?</th></tr></thead>
       <tbody>{ways.map(x => <tr key={x.key} data-mode={x.key} className={`click ${w.key === x.key ? "on" : ""} ${x.key === "naive" ? "pm-trap" : ""} ${cant(x) ? "pm-cant" : ""}`} onClick={() => setSel(x.key)}>
         <td><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null} <Info>{x.words || x.say}</Info>
           {MODE_KEYS[x.key] && (cant(x)
@@ -728,7 +797,7 @@ function WayResult({ w, res, fixed }) {
       <span><small>Size</small><b>{w.start_f}× → {h.f_max}×</b><small>{h.ups} steps up · {h.downs} down · ends at {h.f_end}×</small></span>
       <span><small>A bad year (1 in 20)</small><b className={b.end_p5 >= C.C0 ? "up" : "down"}>{rs(b.end_p5)}</b><small>typical year {rs(b.end_med)}</small></span>
       <span><small>Years ending below the start</small><b className={b.p_loss > 2 ? "down" : ""}>{b.p_loss} %</b><small>floor touched {b.p_floor} % · rougher {b.rough_p_floor} %</small></span>
-      {h.kelly != null && <span><small>Kelly · pace</small><b>{h.kelly}</b><small>no compounding {fixed.hist.kelly != null ? fixed.hist.kelly : "—"} · {h.chg_month} size changes a month</small></span>}
+      {h.kelly != null && <span><small>Kelly (out of 5) · pace</small><b>{h.kelly}</b><small>no compounding {fixed.hist.kelly != null ? fixed.hist.kelly : "—"} · {h.chg_month} size changes a month</small></span>}
       {w.unseen && w.unseen.days > 0 && <span><small>Days the research never saw</small><b className={w.unseen.holds ? "up" : "down"}>{w.unseen.holds ? "✓ held up" : "✗ did not beat a fixed size"}</b>
         <small>{rs(w.unseen.profit)} vs {rs(w.unseen.fixed_profit)} fixed · from {w.unseen.from}</small></span>}
     </div>
@@ -835,7 +904,7 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
         {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Proof</b>{R.rows.length} finalists against no compounding</span>
         <small className="muted">{n0(R.tested)} strategies in {mins(R.seconds)} on the {R.engine === "rust" ? "Rust" : "Python"} engine{R.library ? ` · a library of ${n0(R.library.up + R.library.down)} conditions` : ""}
           {R.fixed ? ` · no compounding: worst fall ${R.fixed.hist.dd_pct} %, Kelly ${R.fixed.hist.kelly}, bad year ${R.fixed.boot.dd95} %` : ""}</small></div>
-      <div className="tw"><table className="t" id="pm-cres-t"><thead><tr><th>#</th><th>The strategy</th><th className="num">End</th><th className="num">Worst fall</th><th className="num">Kelly</th>
+      <div className="tw"><table className="t" id="pm-cres-t"><thead><tr><th>#</th><th>The strategy</th><th className="num">End</th><th className="num">Worst fall</th><th className="num">Kelly (out of 5)</th>
         <th className="num">Changes a month</th><th className="num">Proof <Info>Of 7 checks against no compounding: less fall, a higher Kelly and a higher end on the real history; held on the days
           the search never saw; better in most of 4 periods; a bad year's fall no deeper; safe in 1,000 made-up years. Click a row for each line.</Info></th><th>Safe?</th><th/></tr></thead>
         <tbody>{R.rows.map((r, i) => rowOf(r, i, false))}{R.saved && rowOf(R.saved, 0, true)}</tbody></table></div>

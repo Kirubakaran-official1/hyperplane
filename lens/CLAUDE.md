@@ -4535,3 +4535,50 @@ change mid-trade), a decent pace (the research: at most one step up every 3 – 
   300 genomes × all paths; the floor in a 3× market; deterministic; the proof lines; safest #1 vs no compounding; pace; improve; speed) ·
   `pfcomp_live_unit.py` (+ the 1× P&L rebuilt from each day's lots = the test; the fade monitor raises and settles) · `pfwatch_unit.py` ·
   `pf_ui.py` (+ Math, days ago, the source, proof rows, Kelly, Improve).
+
+## 2026-12-18 (round 10): the deep portfolio research; the live compounder counts every trading day; the Kelly that does not move with size; forward tests
+Owner: "same like the compound, the deepest way to bring the best portfolio — different combinations, even 1 crore — with steady diversification
+… the compound must work properly in real time, if I move to live it must follow … test all the proper cases, the forward test with our own
+sample broker, try the portfolio manager in live — is it compounding better … multiple years forward, multiple fades — how the portfolio
+handles that … a bugless product, because it is money".
+- **The deep portfolio research** (`engine/pfdeep.py`, bt_runs kind `pfdeep`, `runner` → `pfdeep.run`): WHICH of all your finished quants and their
+  lots — the analysis's own Rust search (`pf.search` = lc_pf_search: annealing on whole lots, 0 = left out) over your portfolio's quants + up to
+  `MAX_Q` 40 candidates (your other quants covering ≥ 70 % of the days; judged on the FIRST 70 % only — a positive daily Sharpe there and a
+  profit in each third of it; not a variant of a better one, ρ ≥ `COPY` 0.85), the made-up histories' picks blended, at most `max_quants`
+  (8 / 12 / 15 / 20 / 30, standard 15 — the ones carrying the most risk stay), sized by `pf.fit`. Aims: balanced ("steady and spread",
+  default), steady, diverse, kelly, months; depth 10 lakh / 50 lakh / 1 crore. The proof (7 lines) against your portfolio as it is — and the
+  fair unseen test: YOUR quants alone, chosen the same way on the first 70 % (the same search, the candidates held at 0), against the deep
+  pick, both on the last 30 %. The verdict says plainly when your own quants held up better lately ("Keep yours"). API: `POST/GET
+  /api/portfolios/{id}/deep`, `GET …/deep/{rid}`, `POST …/deep/{rid}/adopt` (a NEW portfolio, analysed; yours stays). Page: "Find the best
+  portfolio — deep research" (`#pm-deep`, under "Quants that would make it better"). Measured on the owner's portfolio 60 (9 quants, 160
+  candidates → 40 searched): 1 crore in 82 – 114 s; Balanced: ₹2.81 Cr vs ₹2.27 Cr, a fall of ₹1.65 L vs ₹2.12 L, 6 of 7 — but on the
+  last 30 % chosen fairly 9.8 vs 29.5 profit ÷ fall: the added quants earned their history more than their recent days (said so).
+- **The compound account's Kelly** (`pfcomp.kelly_of`, `kelly_days`; comp.rs reports the winning / losing days' Σ return and count, core
+  VERSION 29): as on the quant pages — win rate − (1 − win rate) ÷ (average winning day ÷ average losing day), the days as returns. The
+  earlier mean ÷ variance fell by itself whenever the size rose (× f → ÷ f), so compounding always looked worse and the live fade monitor
+  fired on growth; this one does not move with a plain larger size and rises only when the bigger size lands on the better days.
+- **The live compounder counts every TRADING day** (`pfwatch.compound`, `market_day`): a day when no quant of the portfolio traded has no
+  `live_dep_days` row and was skipped — the tested rule counts it (P&L 0), so "at most one step up every N days" drifted from the test (found
+  by the 3-year forward test). Now each close steps every trading day (a quant's row, or the feeds ticked — `live_feed_stats`; a holiday has
+  neither), the days kept in `compound.days` (a strategy's replay uses them).
+- **Forward tests** (scratchpad):
+  - `pf_forward_unit.py` — 3 years of forward days (blocks of a real 4-quant book, book1641.json) through the REAL pfwatch each close (the
+    alerts, the compounder, the lots), scenarios normal / one quant fades / every edge fades / a crash / fades and recovery × safe, balanced,
+    aggressive, your strategy: live = an independent replay every day, whole lots at the size, never more than a day under the floor, the
+    fading / drawdown alerts raised — 42 checks. Compounding ended higher than no compounding in every scenario (normal ₹2.33 Cr vs ₹1.10 Cr,
+    balanced); the modes took a deeper worst fall (more lots), your strategy (the "slope" preset) a SHALLOWER one where edges faded (3.8 %
+    vs 6.4 %, 4.2 % vs 11.9 %).
+  - `pf_live_forward.py` — a compounding portfolio through the WHOLE live path on the simulated broker (ticks → hub → the engine's step → Exec →
+    the account's Desk → `Sim`), every script a quant reads streaming (pair quants too), each day at the lots the compounder wrote the night
+    before; the realised P&L from the broker's fills → live_dep_days → pfwatch. Run in its own container (`docker run --network lens_default
+    --memory 6g`, the API's settings passed from the running container — lens-api itself is capped at 256 MB).
+  - `pfdeep_unit.py` — deterministic; another person's quants never loaded; within the limit / capital / max quants; the proof lines.
+- **Compounding keeps the book's mix** (owner, with a screenshot — "why did some quants not increase the lot size … if you compound you have to
+  compound in the same way … focusing on certain quants is not the right approach, everything must stay diversified"): the compounder used to
+  grow every quant to its own market limit and the others on past it (Q437 25 lots at 1× and at 6×, the rest 6×) — the mix bent towards the
+  quants with room. Now `pfcomp.fmax_of(lots1, cap)` = the largest size at which EVERY quant × f is within its market fill and 1,000 lots (the
+  first quant that can not grow stops the size) — used by the modes (`run`), `setup` (your strategy, the research) and live (`_pm_compound`).
+  `compound.bound_by` names that quant; the page says it ("the size stops at N×, where Q… reaches what its market fills"; at 1× already:
+  "this mix has no room to grow" + what gives room). The owner's portfolio 60: Q437's 25 lots at 1× = its market fill → no room to compound
+  this mix (honest). `pfcomp_prop_unit.py`: 500 random books — at every reachable size each quant has its starting lots × the size.
+

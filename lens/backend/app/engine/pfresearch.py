@@ -167,7 +167,7 @@ class Bench:
         self.cap = np.asarray(cap if cap is not None else np.full(len(lots1), 1e15), float)
         self.D = len(P)
         self.n_tr = max(C.BLOCK + 1, int(self.D * TRAIN))
-        self.U, self.fmax, self.money1 = C.setup(self.P, self.lots1, C0, L, K)
+        self.U, self.fmax, self.money1 = C.setup(self.P, self.lots1, C0, L, K, self.cap)
         self.seed, self.core, self.tested, self.sets = seed, C._rust(), 0, {}
         self.f0 = np.zeros((3, len(STEPS["max"])))
         self.prm = np.zeros((3, len(STEPS["max"]), 6))
@@ -217,7 +217,7 @@ class Bench:
         return np.ascontiguousarray(gen), np.ascontiguousarray(self.prm[G[:, 12], G[:, 11]]), np.ascontiguousarray(self.f0[G[:, 12], G[:, 11]])
 
     def run(self, G, name, n=NA):
-        """the genomes G (rows) on a set of paths → G × npath × 8 (end, low, floor hit, worst fall %, Σr, Σr², days, size changes)"""
+        """the genomes G (rows) on a set of paths → G × npath × 9 (end, low, floor hit, worst fall %, wins Σ / n, losses Σ / n, size changes)"""
         ix, rough, bits = self.paths(name, n)
         gen, prm, f0 = self.genes(G)
         return self.core.comp_gen(bits, self.lib.K, ix.shape[0], ix.shape[1], gen, prm, f0, self.P, self.lots1, self.cap, ix, rough, self.threads)
@@ -226,7 +226,7 @@ class Bench:
         """no compounding on the same paths: the starting lots all the way (the modes' "No compounding")"""
         ix, rough, _ = self.paths(name, n)
         lots = C.lots_at(self.lots1, np.array([1.0]), self.cap)[0]
-        out = np.zeros((ix.shape[0], 8))
+        out = np.zeros((ix.shape[0], 9))
         for p_ in range(ix.shape[0]):
             Pd = self.P[ix[p_]]
             if rough[p_] != 1.0:
@@ -236,16 +236,14 @@ class Bench:
             prev = np.concatenate([[self.C0], eq[:-1]])
             hi = np.maximum.accumulate(np.maximum(eq, self.C0))
             r = np.where(prev > 0, v / np.where(prev > 0, prev, 1), 0.0)
-            out[p_] = [eq[-1], min(self.C0, eq.min()), float(eq.min() <= self.C0 - self.L), float(((hi - eq) / hi).max()), r.sum(), (r * r).sum(), len(v), 0]
+            out[p_] = [eq[-1], min(self.C0, eq.min()), float(eq.min() <= self.C0 - self.L), float(((hi - eq) / hi).max()),
+                       r[r > 0].sum(), float((r > 0).sum()), r[r < 0].sum(), float((r < 0).sum()), 0]
         return out
 
 
 def kelly(o):
-    """Kelly (mean ÷ variance of the daily returns) from Σ r, Σ r², n"""
-    n = np.maximum(o[..., 6], 1.0)
-    m = o[..., 4] / n
-    v = o[..., 5] / n - m * m
-    return np.where(v > 1e-18, m / np.where(v > 1e-18, v, 1.0), 0.0)
+    """the account's Kelly (pfcomp.kelly_of — win rate and the average winning ÷ losing day) from a path's report"""
+    return C.kelly_of(o[..., 4], o[..., 5], o[..., 6], o[..., 7])
 
 
 def scores(B, H, S_, aim, FH, FS, W=None, FW=None):
@@ -263,18 +261,18 @@ def scores(B, H, S_, aim, FH, FS, W=None, FW=None):
     dd95 = 100 * np.quantile(nrm[:, :, 3], 0.95, axis=1)
     kh, kf = kelly(H), float(kelly(FH))
     k_med, fk_med = np.median(kelly(nrm), axis=1), float(np.median(kelly(FS[:n])))
-    chg = H[:, 7] / max(1.0, B.n_tr / 21.0)
+    chg = H[:, 8] / max(1.0, B.n_tr / 21.0)
     viol = np.maximum(p_loss - 2, 0) + np.maximum(p_floor - 1, 0) + np.maximum(r_floor - 5, 0) + 10 * H[:, 2] + 5 * np.maximum(chg - CHG_MAX, 0)
     fix_end, fix_dd = float(FH[0]), 100 * float(FH[3])
     fix_med, fix_dd95 = float(np.median(FS[:n, 0])), 100 * float(np.quantile(FS[:n, 3], 0.95))
     if aim == "safest":
-        need = (np.maximum(fix_end - H[:, 0], 0) / C0 * 100 + np.maximum(kf - kh, 0) / max(abs(kf), 1e-9) * 10
-                + np.maximum(fix_med - end_med, 0) / C0 * 100 + np.maximum(fk_med - k_med, 0) / max(abs(fk_med), 1e-9) * 10)
+        need = (np.maximum(fix_end - H[:, 0], 0) / C0 * 100 + np.maximum(kf - kh, 0) / max(abs(kf), 0.01) * 10
+                + np.maximum(fix_med - end_med, 0) / C0 * 100 + np.maximum(fk_med - k_med, 0) / max(abs(fk_med), 0.01) * 10)
         if W is not None:                                         # the historical proof's own test, inside the training days: each stretch
             kw, fkw = kelly(W), kelly(FW)                         # from the start money no deeper a fall and no lower a Kelly than no compounding
             need = need + (np.maximum(100 * (W[:, :, 3] - FW[None, :, 3]), 0).sum(axis=1)
-                           + (np.maximum(fkw[None, :] - kw, 0) / np.maximum(np.abs(fkw[None, :]), 1e-9) * 10).sum(axis=1))
-        J = (0.5 * fix_dd + 0.5 * fix_dd95) - (0.5 * 100 * H[:, 3] + 0.5 * dd95) + 0.05 * np.clip(kh / max(abs(kf), 1e-9), 0, 10) - 20 * need
+                           + (np.maximum(fkw[None, :] - kw, 0) / np.maximum(np.abs(fkw[None, :]), 0.01) * 10).sum(axis=1))
+        J = (0.5 * fix_dd + 0.5 * fix_dd95) - (0.5 * 100 * H[:, 3] + 0.5 * dd95) + 0.05 * np.clip(kh / max(abs(kf), 0.01), 0, 10) - 20 * need
     elif aim == "grow":
         J = end_med / C0
     elif aim == "steady":
@@ -592,7 +590,7 @@ def _aim_value(row, aim, C0, fixed):
     if aim == "steady":
         return (b["end_med"] - C0) / C0 / max(b["dd95"], 0.5) * 10
     if aim == "safest":
-        return (fixed["hist"]["dd_pct"] - h["dd_pct"]) + (fixed["boot"]["dd95"] - b["dd95"]) + 0.1 * (h.get("kelly", 0) - fixed["hist"].get("kelly", 0)) \
+        return (fixed["hist"]["dd_pct"] - h["dd_pct"]) + (fixed["boot"]["dd95"] - b["dd95"]) + 10 * (h.get("kelly", 0) - fixed["hist"].get("kelly", 0)) \
             - (100 if h["end"] < fixed["hist"]["end"] else 0)
     return b["end_p5"] / C0
 
@@ -625,8 +623,7 @@ def _window(B, S, lo, hi):
     def stats(v, e):
         prev = np.concatenate([[B.C0], e[:-1]])
         top = np.maximum.accumulate(np.maximum(e, B.C0))
-        rr = np.where(prev > 0, v / np.where(prev > 0, prev, 1), 0.0)
-        return round(float(e[-1] - B.C0), 0), round(100 * float(((top - e) / top).max()), 2), round(float(rr.mean() / rr.var()) if rr.var() > 0 else 0.0, 2)
+        return round(float(e[-1] - B.C0), 0), round(100 * float(((top - e) / top).max()), 2), round(C.kelly_days(v, prev), 2)
     return stats(pnl, eqs), stats(fx, B.C0 + np.cumsum(fx)), bool(r["hit"][0])
 
 
@@ -660,8 +657,8 @@ def fade(B, S, days, part=0.2):
         return {"days": 0, "faded": False}
     (p, dd, k), (fp, fdd, fk), hit = _window(B, S, lo, B.D)
     (p0, dd0, k0), (fp0, fdd0, fk0), _ = _window(B, S, 0, lo)
-    edge_then = (k0 - fk0) / max(abs(fk0), 1e-9)
-    edge_now = (k - fk) / max(abs(fk), 1e-9)
+    edge_then = (k0 - fk0) / max(abs(fk0), 0.01)
+    edge_now = (k - fk) / max(abs(fk), 0.01)
     # faded = it hit the floor, or it helped before (a higher Kelly than no compounding) and now it hurts (a lower Kelly AND a deeper fall)
     faded = bool(hit or (edge_then > 0 and edge_now < 0 and dd > fdd + 1e-9))
     return {"days": int(B.D - lo), "from": days[lo], "profit": p, "fixed_profit": fp, "dd_pct": dd, "fixed_dd_pct": fdd, "kelly": k, "fixed_kelly": fk,
@@ -673,12 +670,12 @@ def proof(row, fixed):
     h, b, fh, fb = row["hist"], row["boot"], fixed["hist"], fixed["boot"]
     u, ps = row.get("unseen") or {}, row.get("periods") or []
     lines = [
-        ("Less fall on the real history", h["dd_pct"] <= fh["dd_pct"] + 1e-9, f"{h['dd_pct']} % vs {fh['dd_pct']} %"),
-        ("A higher Kelly on the real history", h.get("kelly", 0) >= fh.get("kelly", 0) - 1e-9, f"{h.get('kelly')} vs {fh.get('kelly')}"),
+        ("No deeper fall on the real history", h["dd_pct"] <= fh["dd_pct"] + 1e-9, f"{h['dd_pct']} % vs {fh['dd_pct']} %"),
+        ("A Kelly at least as high on the real history", h.get("kelly", 0) >= fh.get("kelly", 0) - 1e-9, f"{h.get('kelly')} vs {fh.get('kelly')}"),
         ("Ends higher on the real history", h["end"] >= fh["end"], f"₹{h['end']:,.0f} vs ₹{fh['end']:,.0f}"),
         ("Held on the days the search never saw", bool(u.get("holds")),
          f"₹{u.get('profit', 0):,.0f} vs ₹{u.get('fixed_profit', 0):,.0f} · fall {u.get('dd_pct')} % vs {u.get('fixed_dd_pct')} %" if u.get("days") else "too few days"),
-        ("Better in most of 4 periods (less fall, Kelly not lower)", sum(p["better"] for p in ps) >= max(1, math.ceil(0.75 * len(ps))),
+        ("Better in most of 4 periods (no deeper fall, Kelly not lower)", sum(p["better"] for p in ps) >= max(1, math.ceil(0.75 * len(ps))),
          f"{sum(p['better'] for p in ps)} of {len(ps)}"),
         ("A bad year's fall no deeper than without compounding (1,000 made-up years)", b["dd95"] <= fb["dd95"] + 1e-9, f"{b['dd95']} % vs {fb['dd95']} %"),
         ("Safe by the rule in 1,000 made-up years and a rougher market", bool(row["safe"]),

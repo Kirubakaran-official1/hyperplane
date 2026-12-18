@@ -175,27 +175,38 @@ def compound(c, p, deps, market, today):
     last = cmp_.get("last_day")
     lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
     allrows = live_days(c, deps, lots1, cmp_["start"], today)
+    by = {str(r["day"]): r for r in allrows}
+    # every TRADING day is a step, a quiet one too (P&L 0) — as the tested rule counts its days (owner 2026-12-18 forward test: a day when no
+    # quant traded was skipped live, so "at most one step up every N days" drifted from the test). A weekday counts when a quant of the
+    # portfolio closed a trade or the market's feeds ticked (a holiday has neither)
+    ts = str(today)
+    # the trading days: a quant's row, the feeds ticked (today, live), or the market's stored daily candle (a day the live service missed is
+    # still counted once its candle is stored — the whole run is replayed every close, so it lands where the test has it)
+    idxs = sorted({d["idx"] for d in deps if d.get("idx")})
+    cal = {str(r["d"]) for r in c.execute("SELECT DISTINCT d FROM fyers_spot_daily WHERE idx = ANY(%s) AND d >= %s AND d <= %s",
+                                          (idxs, cmp_["start"], today)).fetchall()} if idxs else set()
+    seen = set(cmp_.get("days") or []) | set(by) | cal
+    if ts >= str(cmp_["start"]) and (ts in by or market_day(c, today)):
+        seen.add(ts)
+    days = sorted(d for d in seen if str(cmp_["start"]) <= d <= ts)
+    new = [d for d in days if not last or d > str(last)]
+    if not new and days == (cmp_.get("days") or []):
+        return 0
+    new = new or days[-1:]
+    rows = [by.get(d, {"day": d, "pnl": 0.0, "pnl1": 0.0}) for d in new]
     if cmp_.get("mode") == "custom":                             # your compound strategy: the whole live curve replayed (its indicators need it)
-        rows = [r for r in allrows if not last or str(r["day"]) > str(last)]
-        if not rows:
-            return 0
         cu = PC.Custom(cmp_["strategy"], prm, 1)
         f_before = float(cmp_["state"]["f"][0])
-        for r in allrows:
+        for d in days:
+            r = by.get(d, {"pnl": 0.0, "pnl1": 0.0})
             cu.day(np.array([r["pnl"]]), np.array([r["pnl1"]]))
         st = cu.st
-    else:
-        st = {k: np.array(v) if isinstance(v, list) else v for k, v in cmp_["state"].items()}
-        st["stopped"] = st["stopped"].astype(bool)
-        st["braked"] = st["braked"].astype(bool)
-        rows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s "
-                         + ("AND day > %s " if last else "") + "GROUP BY day ORDER BY day",
-                         ([d["dep"] for d in deps], cmp_["start"], today) + ((last,) if last else ())).fetchall()
-        if not rows:
-            return 0
-        f_before = float(st["f"][0])
-        for r in rows:
-            st = PC.step(st, np.array([float(r["pnl"])]), prm)
+    else:                                                        # a mode: replayed from its start too (the same days as the test, always)
+        f_before = float(cmp_["state"]["f"][0])
+        st = PC.start(1, prm)
+        for d in days:
+            st = PC.step(st, np.array([float(by.get(d, {"pnl": 0.0})["pnl"])]), prm)
+    cmp_["days"] = days
     f = float(st["f"][0])
     capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
     n = 0
@@ -235,11 +246,17 @@ def compound(c, p, deps, market, today):
         pass
     n += health(c, p, cmp_, allrows)
     cmp_["state"] = {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}
-    cmp_["last_day"] = str(rows[-1]["day"])
-    cmp_.setdefault("log", []).append({"day": str(rows[-1]["day"]), "eq": round(float(st["eq"][0]), 2), "f": f})
+    cmp_["last_day"] = str(new[-1])
+    cmp_.setdefault("log", []).append({"day": str(new[-1]), "eq": round(float(st["eq"][0]), 2), "f": f})
     cmp_["log"] = cmp_["log"][-400:]
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb) WHERE id = %s", (json.dumps(cmp_), p["id"]))
     return n
+
+
+def market_day(c, day):
+    """did the markets trade that day — the live feeds ticked (live_feed_stats)? (a weekday holiday has no ticks)"""
+    r = c.execute("SELECT coalesce(sum(ticks), 0) AS n FROM live_feed_stats WHERE day = %s", (day,)).fetchone()
+    return bool(r and r["n"] and r["n"] > 0)
 
 
 def live_days(c, deps, lots1, start, today):
@@ -273,8 +290,8 @@ def health(c, p, cmp_, rows):
         e = C0 + np.cumsum(x)
         prev = np.concatenate([[C0], e[:-1]])
         top = np.maximum.accumulate(np.maximum(e, C0))
-        rr = np.where(prev > 0, x / np.where(prev > 0, prev, 1), 0.0)
-        return float(e[-1] - C0), 100 * float(((top - e) / top).max()), float(rr.mean() / rr.var()) if len(rr) > 1 and rr.var() > 0 else 0.0, 100 * float((top[-1] - e[-1]) / top[-1])
+        from ..engine import pfcomp as PC_
+        return float(e[-1] - C0), 100 * float(((top - e) / top).max()), PC_.kelly_days(x, prev), 100 * float((top[-1] - e[-1]) / top[-1])
     p_, dd, k, now = stats(v)
     fp, fdd, fk, _ = stats(v1)
     faded = len(rows) >= CF_DAYS and k < fk and dd > fdd
@@ -284,7 +301,7 @@ def health(c, p, cmp_, rows):
     key = f"pf-cfade-{p['id']}"
     if faded:
         n += _say(c, uid, "pf_cfade", key, "warn", f"Compounding is not helping “{p['name']}” lately",
-                  {"text": f"Over {len(rows)} live days the compounded account made {_rs(round(p_))} with a worst fall of {dd:.2f} % and a Kelly of {k:.2f}; "
+                  {"text": f"Over {len(rows)} live days the compounded account made {_rs(round(p_))} with a worst fall of {dd:.2f} % and a Kelly of {k:.2f} out of 5; "
                            f"the same quants at the starting lots made {_rs(round(fp))}, fell {fdd:.2f} % at most, Kelly {fk:.2f}. Open the portfolio → Grow the size "
                            "→ Research → “Improve it” to search from your strategy, or switch the compounding to Safe.",
                    "kelly": round(k, 2), "fixed_kelly": round(fk, 2), "dd_pct": round(dd, 2), "fixed_dd_pct": round(fdd, 2)}, {"pm": p["id"]})

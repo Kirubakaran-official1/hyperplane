@@ -136,7 +136,7 @@ def execute(run_id, kind=""):
             from .. import inbox
             with connect() as c:
                 r = c.execute("SELECT r.id, r.kind, r.status, r.message, r.user_id, r.quant_id, coalesce(q.name, r.name) AS name, "
-                              "CASE WHEN r.kind IN ('portfolio', 'compres') THEN r.strategy ->> 'portfolio_id' END AS pm "
+                              "CASE WHEN r.kind IN ('portfolio', 'compres', 'pfdeep') THEN r.strategy ->> 'portfolio_id' END AS pm "
                               "FROM bt_runs r LEFT JOIN lens_quants q ON q.id = r.quant_id WHERE r.id = %s", (run_id,)).fetchone()
                 if r and r["user_id"]:
                     inbox.research_done(c, r)
@@ -251,6 +251,25 @@ def _execute(run_id):
                 return
             if r["kind"] == "optimise":
                 optimise_job(c, r, t0)
+                return
+            if r["kind"] == "pfdeep":                              # the deep portfolio research (engine/pfdeep.py, owner 2026-12-18)
+                from . import pfdeep
+
+                def dprog(f, msg):
+                    st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
+                    return st["status"] != "cancelled"
+                try:
+                    res = pfdeep.run(c, r["strategy"], dprog, user_id=r["user_id"], threads=speed(c)[1])
+                except pfdeep.Stop:
+                    c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
+                    return
+                except ValueError as e:
+                    c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s", (str(e)[:400], run_id))
+                    return
+                res["sig"] = r["strategy"].get("sig")
+                ms = int((time.monotonic() - t0) * 1000)
+                c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
+                          (json.dumps(res), res["verdict"][:400], ms, run_id))
                 return
             if r["kind"] == "compres":                             # the compound research (engine/pfresearch.py, owner 2026-12-18)
                 compres_job(c, r, run_id, t0)

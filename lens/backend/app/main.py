@@ -3491,7 +3491,8 @@ def _pm_compound(c, pid, uid, mode, capital):
     C0 = float(capital or p["settings"]["capital"])
     L = float(p["settings"]["limit"])
     U = _pc.unit_risk(P @ vec)
-    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, min(_pc.F_MAX, 1000.0 / max(1.0, float(vec.max()))), float((K @ vec).max()), vec)
+    capv_ = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float)
+    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_), float((K @ vec).max()), vec)
     strat = None
     if mode == "custom":                                         # your compound strategy (saved on this portfolio)
         strat = (p["settings"] or {}).get("compound_rules")
@@ -3552,6 +3553,103 @@ def _pm_book(c, p, uid):
     if res.get("version") != 2 or not res.get("compound"):
         raise HTTPException(409, "Analyse the portfolio again first")
     return run["id"], res, _pc.book_of(res)
+
+
+class PmDeepIn(Model):
+    aim: str = Field("balanced", pattern="^(steady|balanced|diverse|kelly|months)$")
+    budget: int = Field(10_00_000, ge=1_00_000, le=1_00_00_000)
+    max_quants: int = Field(15, ge=2, le=40)
+
+
+def _pm_sig(p):
+    """what a deep research was made on: the quants, their sizes, the capital and the limit (another = it asks to be run again)"""
+    return json.dumps([sorted((q["id"], q.get("size", 1)) for q in p["quants"]), (p["settings"] or {}).get("capital"), (p["settings"] or {}).get("limit"),
+                       (p["settings"] or {}).get("slippage_pct")], default=str)
+
+
+@app.post("/api/portfolios/{pid}/deep")
+def pm_deep(pid: int, body: PmDeepIn, u=Depends(current)):
+    """owner 2026-12-18: "the deepest way to bring the best portfolio … different combinations, even to 1 crore … with steady diversification" —
+    which of all your finished quants and their lots (engine/pfdeep.py on the Rust core); kept with what it was made on"""
+    _rate("pfdeep", str(u["id"]), 20, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        run = c.execute("SELECT id FROM bt_runs WHERE kind = 'pfdeep' AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
+                        "AND status IN ('queued', 'running')", (u["id"], pid)).fetchone()
+        if run:
+            return {"ok": True, "id": run["id"], "running": True}
+        ids = [q["id"] for q in p["quants"]]
+        rows = {r["id"]: r for r in c.execute("SELECT q.id, q.name, q.last_run_id, r.status FROM lens_quants q LEFT JOIN bt_runs r ON r.id = q.last_run_id "
+                                               "WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()}
+        not_run = [f"Q{i}" for i in ids if i not in rows or rows[i]["status"] != "done"]
+        if not_run:
+            raise HTTPException(409, "Run these quants' backtests first: " + ", ".join(not_run[:4]))
+        others = c.execute("SELECT q.id, q.name, q.last_run_id AS run_id FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id "
+                           "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 500", (u["id"], ids)).fetchall()
+        res = (c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s AND status = 'done'", (p["last_run_id"], u["id"])).fetchone() or {}).get("result") \
+            if p["last_run_id"] else None
+        now_lots = {}
+        if res and res.get("version") == 2:
+            g0 = next((g for g in (res.get("goals") or []) if g["key"] == (p["settings"] or {}).get("goal", "balanced")), None)
+            if g0:
+                now_lots = {str(q_["id"]): l_ for q_, l_ in zip(res["quants"], g0["lots"])}
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+        s_ = p["settings"] or {}
+        job = {"portfolio_id": pid, "aim": body.aim, "budget": body.budget, "max_quants": body.max_quants, "sig": _pm_sig(p), "now_lots": now_lots,
+               "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": next((q["size"] for q in p["quants"] if q["id"] == i), 1)} for i in ids],
+               "others": [dict(o) for o in others], **{k: s_[k] for k in ("capital", "limit", "fill_pct", "window", "slippage_pct", "slippage_q") if k in s_}}
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('pfdeep', %s, %s, %s) RETURNING id",
+                        (f"{p['name']} · deep portfolio research", json.dumps(job), u["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
+
+
+@app.get("/api/portfolios/{pid}/deep")
+def pm_deeps(pid: int, u=Depends(current)):
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        rows = c.execute("SELECT id, status, progress, message, created_at, ms, strategy ->> 'aim' AS aim, (strategy ->> 'budget')::bigint AS budget, "
+                         "strategy ->> 'sig' AS sig, result -> 'verdict' AS verdict, result -> 'seconds' AS seconds FROM bt_runs WHERE kind = 'pfdeep' "
+                         "AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s ORDER BY id DESC LIMIT 30", (u["id"], pid)).fetchall()
+        sp = c.execute("SELECT (result ->> 'evaluations')::float / greatest((result ->> 'seconds')::float, 0.1) AS rate FROM bt_runs WHERE kind = 'pfdeep' "
+                       "AND status = 'done' ORDER BY id DESC LIMIT 3").fetchall()
+    sig = _pm_sig(p)
+    return {"rate": max([r["rate"] for r in sp], default=None),
+            "items": [{**{k: r[k] for k in ("id", "status", "progress", "message", "created_at", "ms", "aim", "budget", "verdict", "seconds")}, "stale": r["sig"] != sig} for r in rows]}
+
+
+@app.get("/api/portfolios/{pid}/deep/{rid}")
+def pm_deep_one(pid: int, rid: int, u=Depends(current)):
+    with udb(u) as c:
+        _pm(c, pid, u["id"])
+        r = c.execute("SELECT id, status, progress, message, created_at, strategy ->> 'aim' AS aim, result FROM bt_runs WHERE id = %s AND kind = 'pfdeep' AND user_id = %s "
+                      "AND (strategy ->> 'portfolio_id')::bigint = %s", (rid, u["id"], pid)).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return dict(r)
+
+
+@app.post("/api/portfolios/{pid}/deep/{rid}/adopt")
+def pm_deep_adopt(pid: int, rid: int, u=Depends(current)):
+    """the deep research's portfolio as a NEW portfolio (yours stays as it is): its quants at its lots, your settings, its aim as the goal — analysed"""
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        r = c.execute("SELECT result FROM bt_runs WHERE id = %s AND kind = 'pfdeep' AND user_id = %s AND status = 'done' AND (strategy ->> 'portfolio_id')::bigint = %s",
+                      (rid, u["id"], pid)).fetchone()
+        if not r:
+            raise HTTPException(404, "Not found")
+        qs = [{"id": q["id"], "size": int(q["lots"])} for q in r["result"]["quants"] if q["lots"] > 0]
+        if len(qs) < 2:
+            raise HTTPException(409, "It holds fewer than two quants — nothing to make a portfolio of")
+        owned = {x["id"] for x in c.execute("SELECT id FROM lens_quants WHERE user_id = %s AND id = ANY(%s)", (u["id"], [q["id"] for q in qs])).fetchall()}
+        if len(owned) != len(qs):
+            raise HTTPException(409, "Some of its quants no longer exist — run the deep research again")
+        s_ = {k: v for k, v in (p["settings"] or {}).items() if k not in ("compound", "compound_rules")}
+        s_["goal"] = r["result"]["aim"] if r["result"]["aim"] in ("steady", "balanced", "diverse", "kelly", "months") else "balanced"
+        nid = c.execute("INSERT INTO lens_portfolios (user_id, name, quants, settings) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (u["id"], f"{p['name']} · deep {s_['goal']}"[:80], json.dumps(qs), json.dumps(s_))).fetchone()["id"]
+    pm_analyse(nid, u)
+    return {"ok": True, "id": nid}
 
 
 @app.post("/api/portfolios/{pid}/compound/research")
@@ -3679,10 +3777,10 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
 def pm_delete(pid: int, u=Depends(current)):
     with udb(u) as c:
         _pm(c, pid, u["id"])
-        if c.execute("SELECT 1 FROM bt_runs WHERE kind IN ('portfolio', 'compres') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
+        if c.execute("SELECT 1 FROM bt_runs WHERE kind IN ('portfolio', 'compres', 'pfdeep') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s "
                      "AND status IN ('queued', 'running')", (u["id"], pid)).fetchone():
             raise HTTPException(409, "It is being analysed — wait for it to finish")
-        c.execute("DELETE FROM bt_runs WHERE kind IN ('portfolio', 'compres') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (u["id"], pid))
+        c.execute("DELETE FROM bt_runs WHERE kind IN ('portfolio', 'compres', 'pfdeep') AND user_id = %s AND (strategy ->> 'portfolio_id')::bigint = %s", (u["id"], pid))
         c.execute("DELETE FROM lens_portfolios WHERE id = %s AND user_id = %s", (pid, u["id"]))
     return {"ok": True}
 

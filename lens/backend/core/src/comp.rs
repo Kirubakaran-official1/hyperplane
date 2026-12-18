@@ -664,9 +664,10 @@ struct Acct {
     low: f64,
     hit: bool,
     dd: f64,
-    sr: f64,
-    sr2: f64,
-    nr: f64,
+    sw: f64,                                                      // Σ of the winning days' returns, their count, Σ of the losing days', theirs
+    nw: f64,
+    sl: f64,
+    nl: f64,
     chg: f64,
     ef: (u64, f64),                                               // the last eff(size) worked out
 }
@@ -674,7 +675,7 @@ impl Acct {
     fn new(pr: &[f64], f0: f64) -> Acct {
         let (c0, lim, u0, flo_f, fmax, money1) = (pr[0], pr[1], pr[2], pr[3], pr[4], pr[5]);
         Acct { c0, lim, u: if 1e-9 > u0 { 1e-9 } else { u0 }, floor: c0 - flo_f * lim, fmax, money1, eq: c0, high: c0, f: f0, stopped: false, day: 0,
-               anchor: c0, last: 0.0, c1: c0, low: c0, hit: false, dd: 0.0, sr: 0.0, sr2: 0.0, nr: 0.0, chg: 0.0,
+               anchor: c0, last: 0.0, c1: c0, low: c0, hit: false, dd: 0.0, sw: 0.0, nw: 0.0, sl: 0.0, nl: 0.0, chg: 0.0,
                ef: (f64::NAN.to_bits(), 0.0) }
     }
     /// one day: v = today's profit at the size traded, v1 = at the starting lots; `rules` gives (step up, step down) from the base values
@@ -722,9 +723,13 @@ impl Acct {
         }
         if o > 0.0 {
             let r = v / o;
-            self.sr = self.sr + r;
-            self.sr2 = self.sr2 + r * r;
-            self.nr = self.nr + 1.0;
+            if r > 0.0 {
+                self.sw = self.sw + r;
+                self.nw = self.nw + 1.0;
+            } else if r < 0.0 {
+                self.sl = self.sl + r;
+                self.nl = self.nl + 1.0;
+            }
         }
         self.eq = c;
         self.high = high2;
@@ -738,17 +743,18 @@ impl Acct {
     }
 }
 
-/// a path's report: end, low, floor hit, worst fall %, Σ r, Σ r², days with a return, size changes
-const NOUT: usize = 8;
+/// a path's report: end, low, floor hit, worst fall %, the winning days' Σ return and count, the losing days' Σ return and count, size changes
+const NOUT: usize = 9;
 fn report(a: &Acct, o: &mut [f64]) {
     o[0] = a.eq;
     o[1] = a.low;
     o[2] = if a.hit { 1.0 } else { 0.0 };
     o[3] = a.dd;
-    o[4] = a.sr;
-    o[5] = a.sr2;
-    o[6] = a.nr;
-    o[7] = a.chg;
+    o[4] = a.sw;
+    o[5] = a.nw;
+    o[6] = a.sl;
+    o[7] = a.nl;
+    o[8] = a.chg;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -807,7 +813,7 @@ unsafe fn strats_of(enc: *const f64, off: *const i64, ns: usize, max_conds: usiz
 
 /// many compound strategies over the same paths, on `threads` threads. enc = the strategies one after the other (offsets `off`, ns + 1),
 /// prm = ns × 6 (C0, L, U, floor share, fmax, money1), f0 = the starting size of each, p = D × Q day profit at 1 lot, ix = npath × ndays rows,
-/// out = ns × npath × 8 (end, low, floor hit, worst fall %, Σ r, Σ r², n, size changes); cp / cf / ce (nullable) = the day profit, the size
+/// out = ns × npath × 9 (end, low, floor hit, worst fall %, Σ winning returns, wins, Σ losing returns, losses, size changes); cp / cf / ce (nullable) = the day profit, the size
 /// traded and the account of path 0 (ns × ndays). Status: 0 ok · −2 a strategy that does not decode / a row outside P · −9 a panic.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -934,7 +940,7 @@ pub unsafe extern "C" fn lc_comp_lib(enc: *const f64, nenc: usize, p: *const f64
 
 /// many genomes over the library's bitsets (lc_comp_lib) on `threads` threads. A genome (row of 15): up to 3 library conditions to step up
 /// (−1 = none), up to 2 to step down, one state condition each side (kind, level — on the account itself), up_by, down_by, every, min, max,
-/// and per genome its prm (6) and f0. out = G × npath × 8 as lc_comp. Status as lc_comp.
+/// and per genome its prm (6) and f0. out = G × npath × 9 as lc_comp. Status as lc_comp.
 pub const GL: usize = 15;
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]

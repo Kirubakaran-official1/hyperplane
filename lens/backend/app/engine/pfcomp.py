@@ -32,6 +32,22 @@ STEP, WAIT, F_MAX = 0.25, 5, 20.0
 YEAR, PATHS, BLOCK = 252, 1000, 10
 
 
+def fmax_of(lots1, cap=None):
+    """the largest size that keeps the book's MIX (owner 2026-12-18: "if you compound you have to compound in the same way … focusing on certain
+    quants is not the right approach, everything must stay diversified"): every quant × f within what its market fills and 1,000 lots — the
+    size stops where the FIRST quant can not grow, so no quant is left behind while the others grow (the analysis chose the mix, CE / PE,
+    strategies, correlation — compounding must not bend it)"""
+    l1 = np.asarray(lots1, float)
+    on = l1 > 0
+    if not on.any():
+        return 1.0
+    lim = min(F_MAX, 1000.0 / float(l1[on].max()))
+    if cap is not None:
+        c = np.asarray(cap, float)[on]
+        lim = min(lim, float((c / l1[on]).min()))
+    return max(1.0, math.floor(lim / STEP + 1e-9) * STEP)
+
+
 def unit_risk(s1, seed=20261217, n=2000, h=63):
     """U: the fall of a bad 3 months (1 in 100 of n made-up stretches of h days, blocks of 10 real days) at 1× — `s1` the day profit at 1×"""
     D = len(s1)
@@ -190,10 +206,7 @@ def _hist_stats(days, mon, pnl, eqs, fs, C0):
         run = run + 1 if v > 1e-6 else 0
         under = max(under, run)
     two = next((days[i] for i, e in enumerate(eqs) if e >= 2 * C0), None)
-    prev = np.concatenate([[C0], eqs[:-1]])
-    ok = prev > 0
-    rr = pnl[ok] / prev[ok]
-    kelly = float(rr.mean() / rr.var()) if len(rr) > 1 and rr.var() > 0 else 0.0
+    kelly = kelly_days(pnl, np.concatenate([[C0], eqs[:-1]]))
     nmon = int(mon[-1] - mon[0] + 1) if len(mon) else 1
     ups = int(np.sum(np.diff(fs) > 1e-9))
     downs = int(np.sum(np.diff(fs) < -1e-9))
@@ -204,6 +217,29 @@ def _hist_stats(days, mon, pnl, eqs, fs, C0):
             "under_days": int(under), "double_on": two, "ups": ups, "downs": downs, "stopped_on": stop, "f_end": round(float(fs[-1]), 2),
             "f_max": round(float(fs.max()), 2), "kelly": round(kelly, 2),
             "chg_month": round(float(np.sum(np.abs(np.diff(np.concatenate([[fs[0]], fs]))) > 1e-9)) / max(1, nmon), 2)}
+
+
+def kelly_of(sw, nw, sl, nl):
+    """Kelly as on the quant pages, from the account's days: win rate − (1 − win rate) ÷ (average winning day ÷ average losing day), the days
+    as returns (the day's profit ÷ the account before it). It does not move when the size is simply larger (both sides scale) — it rises only
+    when compounding puts the bigger size on the better days (owner 2026-12-18: "compounding can increase the Kelly")"""
+    sw, nw, sl, nl = (np.asarray(x, float) for x in (sw, nw, sl, nl))
+    n = nw + nl
+    wr = np.where(n > 0, nw / np.where(n > 0, n, 1), 0.0)
+    aw = np.where(nw > 0, sw / np.where(nw > 0, nw, 1), 0.0)
+    al = np.where(nl > 0, -sl / np.where(nl > 0, nl, 1), 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        k = np.where(al <= 0, wr, np.where(aw <= 0, 0.0, wr - (1 - wr) / np.where(al > 0, aw / np.where(al > 0, al, 1), 1)))
+    return np.where(n > 0, k, 0.0)
+
+
+def kelly_days(v, prev):
+    """the account's Kelly over a curve (v the day profits, prev the account before each day) on the QUANT PAGE's scale (owner 2026-12-18: "keep
+    all the Kelly out of 5 like the quant"): the Kelly fraction × 5, never below 0 — near 5 good, about 1 average, below 1 weak"""
+    v, prev = np.asarray(v, float), np.asarray(prev, float)
+    ok = prev > 0
+    r = np.where(ok, v / np.where(ok, prev, 1), 0.0)
+    return max(0.0, 5.0 * float(kelly_of(r[r > 0].sum(), float((r > 0).sum()), r[r < 0].sum(), float((r < 0).sum()))))
 
 
 def _boot(P_days, lots1, prm, cap, mode):
@@ -232,7 +268,7 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
     U = unit_risk(s1)
     # each quant stops at its own market limit inside lots_at (a capped quant only lowers the risk, so every rule still holds); the size itself
     # stops at F_MAX and where the biggest quant reaches 1,000 lots
-    fmax = min(F_MAX, 1000.0 / max(1.0, float(lots1.max())))
+    fmax = fmax_of(lots1, cap)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
     out = {"C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
     curves = {}
@@ -877,8 +913,8 @@ def lots_q(lots1, f, cap):
 
 
 def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
-    """the Python reference: one strategy over the paths ix (npath × days, rows of P) → end, low, floor hit, worst fall %, Σ r, Σ r², days, size
-    changes (r = the day's profit ÷ the account before it) (+ the curve of path 0: the day profit, the size traded, the account)"""
+    """the Python reference: one strategy over the paths ix (npath × days, rows of P) → end, low, floor hit, worst fall %, the winning days' Σ
+    return and count, the losing days', size changes (a return = the day's profit ÷ the account before it) (+ the curve of path 0)"""
     npath, days = ix.shape
     Pd = P if rough == 1.0 else np.where(P < 0, P * rough, P)
     cu = Custom(S, prm, npath)
@@ -886,7 +922,7 @@ def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
     hit = np.zeros(npath, bool)
     flo = prm["C0"] - prm["floor"] * prm["L"]
     dd = np.zeros(npath)
-    sr, sr2, nr, chg = np.zeros(npath), np.zeros(npath), np.zeros(npath), np.zeros(npath)
+    sw, nw, sl, nl, chg = np.zeros(npath), np.zeros(npath), np.zeros(npath), np.zeros(npath), np.zeros(npath)
     Q = len(lots1)
     cv = (np.zeros(days), np.zeros(days), np.zeros(days)) if curve else None
     for d in range(days):
@@ -904,13 +940,15 @@ def _sim_py(S, prm, P, lots1, cap, ix, rough, curve=False):
         chg = chg + s["moved"]
         with np.errstate(divide="ignore", invalid="ignore"):
             r = np.where(o > 0, v / np.where(o > 0, o, 1.0), 0.0)
-        sr, sr2, nr = np.where(o > 0, sr + r, sr), np.where(o > 0, sr2 + r * r, sr2), np.where(o > 0, nr + 1.0, nr)
+        win, los = (o > 0) & (r > 0), (o > 0) & (r < 0)
+        sw, nw = np.where(win, sw + r, sw), np.where(win, nw + 1.0, nw)
+        sl, nl = np.where(los, sl + r, sl), np.where(los, nl + 1.0, nl)
         if curve:
             cv[2][d] = s["eq"][0]
         low = np.where(s["eq"] < low, s["eq"], low)
         hit |= s["eq"] <= flo
         dd = np.maximum(dd, (s["high"] - s["eq"]) / s["high"])
-    return {"end": cu.st["eq"].copy(), "low": low, "hit": hit, "dd": dd, "sr": sr, "sr2": sr2, "nr": nr, "chg": chg, "curve": cv}
+    return {"end": cu.st["eq"].copy(), "low": low, "hit": hit, "dd": dd, "sw": sw, "nw": nw, "sl": sl, "nl": nl, "chg": chg, "curve": cv}
 
 
 # ── the Rust core: the strategy as numbers (comp.rs reads them in this order) ──
@@ -1003,11 +1041,11 @@ def is_safe(b):
     return bool(b["p_loss"] <= 2 and b["p_floor"] <= 1 and b["rough_p_floor"] <= 5)
 
 
-def setup(P_days, lots1, C0, L, money_days):
+def setup(P_days, lots1, C0, L, money_days, cap=None):
     """U, fmax, money1 for a book (shared by the modes, your strategy and the research)"""
     lots1 = np.asarray(lots1, float)
     U = unit_risk(P_days @ lots1)
-    fmax = min(F_MAX, 1000.0 / max(1.0, float(lots1.max())))
+    fmax = fmax_of(lots1, cap)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
     return U, fmax, money1
 
@@ -1031,7 +1069,7 @@ def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, thre
     """a compound strategy on the real history and on 1,000 made-up years → a row like the modes'"""
     S = check_strategy(S)
     lots1 = np.asarray(lots1, float)
-    U, fmax, money1 = setup(P_days, lots1, C0, L, money_days)
+    U, fmax, money1 = setup(P_days, lots1, C0, L, money_days, cap)
     prm = custom_params(S, C0, L, U, fmax, money1, lots1)
     D = len(P_days)
     capv = cap if cap is not None else np.full(len(lots1), 1e15)

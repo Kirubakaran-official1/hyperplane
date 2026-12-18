@@ -23,6 +23,9 @@ _Last updated: 2026-12-18_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-18 **Portfolio manager round 10**: the deep portfolio research (which of all your quants + lots, to 1 crore on Rust, with a fair unseen-days
+  proof); compounding grows every quant the same way (the mix never bends); the live compounder counts every trading day; the account Kelly that
+  does not move with size; a 3-year forward stress test with fades (42 checks) and a live forward on the simulated broker.
 - 2026-12-18 **Portfolio manager round 9**: the compound strategy as a quant on the P&L — any indicator against any other, Math, days ago; the research
   on Rust to 1 crore (a library of ~3,000 conditions worked out once, genomes combined), aim Safest (less fall, Kelly not lower, ends higher), the
   7-line historical proof, Improve my strategy, and the compounding fade monitor (backtest + live Inbox alerts; runs in lens-worker).
