@@ -270,7 +270,7 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
     # stops at F_MAX and where the biggest quant reaches 1,000 lots
     fmax = fmax_of(lots1, cap)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
-    out = {"C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
+    out = {"v": 3, "C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
     curves = {}
     for key, name, kind in [("fixed", "No compounding", "fixed"), ("naive", "Compound everything (no protection)", "naive")] + \
             [(k, MODES[k]["name"], "rule") for k in MODES]:

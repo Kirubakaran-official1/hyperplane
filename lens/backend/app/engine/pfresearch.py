@@ -556,7 +556,7 @@ def research(P, lots1, days, C0, L, cap, K, aim="safest", budget=BUDGETS["quick"
         saved_row["key"] = "saved"
         for k_ in ("curve", "months"):
             saved_row.pop(k_, None)
-    return {"aim": aim, "aim_name": AIMS[aim], "budget": budget, "tested": B.tested, "seconds": round(time.time() - t0, 1), "engine": "rust",
+    return {"v": 3, "aim": aim, "aim_name": AIMS[aim], "budget": budget, "tested": B.tested, "seconds": round(time.time() - t0, 1), "engine": "rust",
             "library": {"up": lib.nup, "down": lib.K - lib.nup, "families": len({f for f, _, _ in lib.items})}, "train_to": days[B.n_tr - 1],
             "unseen_from": days[B.n_tr] if B.n_tr < len(days) else None, "journey": journey, "gens": gens[-200:], "rows": rows, "fixed": fixed,
             "saved": saved_row, "seeded": seeded["name"] if seeded else None, "seed_j": seed_j, "best_mode": best_mode["key"] if best_mode else None,

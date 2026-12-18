@@ -710,6 +710,8 @@ function Grow({ res, pid, onSaved }) {
       <span className="seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
         onClick={() => setTab(k)}>{l}</button>)}</span></div>
     {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
+    {C && !(C.v >= 3) && <p className="pm-say warn" id="pm-grow-v">Made before compounding grew every quant the same way — in these numbers some quants grew past their
+      market's fill while others were held back. Press “Analyse again” for today's numbers.</p>}
     {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">Compounding grows every quant together (the mix stays as built), and {C.bound_by ? `Q${C.bound_by.id} is already at
       what its market fills (${C.bound_by.cap} lots)` : "a quant is already at what its market fills"} at 1× — so this mix has no room to grow. More room: a bigger market share per order,
       fewer lots of that quant, or the deep research below (quants with room).</p>}
@@ -729,7 +731,7 @@ function Grow({ res, pid, onSaved }) {
 function Compare({ res, mine, found, onTab }) {
   const C = res.compound, S = res.scale;
   const hot = S && S.rules.find(r => r.key === "hot"), full = S && S.rules.find(r => r.key === "full");
-  const ways = [...C.modes, ...(mine ? [{ ...mine, key: "custom", name: mine.name || "My strategy" }] : []), ...((found && found.rows) || []).slice(0, 3)];
+  const ways = [...C.modes, ...(mine ? [{ ...mine, key: "custom", name: mine.name || "My strategy" }] : []), ...((found && found.v >= 3 && found.rows) || []).slice(0, 3)];
   const [vis, setVis] = useState(() => new Set(["fixed", "safe", "balanced", "aggressive", "custom", "r1"]));
   const [sel, setSel] = useState(C.recommended);
   useEffect(() => { if (mine) { setVis(v => new Set([...v, "custom"])); setSel("custom"); } }, [mine]);
@@ -898,7 +900,8 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
         {" "}{meta.aims[x.aim] || x.aim}{x.improve ? " · improving yours" : ""} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
     {R && <div id="pm-cres-out">
       {stale && <p className="pm-say warn" id="pm-cres-old">Made on an older P&L of this portfolio — kept for reference; run it again for today's.</p>}
-      {!R.fixed && <p className="pm-say warn" id="pm-cres-v1">Made with the first version of the research (before the proof, Kelly and the pace) — run it again for those.</p>}
+      {!(R.v >= 3) && <p className="pm-say warn" id="pm-cres-v1">Made with an earlier version of the research — it let some quants grow past their market's fill while
+        others were held back, and used an older Kelly. Not shown on the chart; run the research again for today's.</p>}
       <p className={`pm-say ${R.rows[0] && R.rows[0].safe ? "" : "down"}`} id="pm-cres-verdict"><b>{R.verdict}</b></p>
       <div className="pm-journey" id="pm-cres-journey">{R.journey.map(j => <span key={j.step}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}</b>
         {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Proof</b>{R.rows.length} finalists against no compounding</span>
