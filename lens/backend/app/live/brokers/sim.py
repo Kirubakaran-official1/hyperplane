@@ -10,7 +10,7 @@ from .base import Broker, Network, OrderState, RateLimited, Rejected, SessionExp
 
 class Sim(Broker):
     name = "sim"
-    max_ops = 8
+    max_ops = 10
 
     def __init__(self):
         self.lock = threading.Lock()

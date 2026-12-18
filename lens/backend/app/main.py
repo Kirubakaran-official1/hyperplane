@@ -3419,7 +3419,7 @@ class PmLiveIn(Model):
     account_id: int | None = None
     shadow: bool = False                                         # live prices and the broker's checks, no real orders (as on the Live page)
     lots: dict[int, int] | None = None                           # 2026-12-17 the lots on the page (the goal chosen / edited) — else the saved sizes
-    compound: str | None = Field(None, pattern="^(safe|balanced|aggressive)$")   # 2026-12-17 auto-compound from the start
+    compound: str | None = Field(None, pattern="^(safe|balanced|aggressive|custom)$")   # 2026-12-17 auto-compound from the start (custom = your strategy)
 
 
 @app.post("/api/portfolios/{pid}/live")
@@ -3463,7 +3463,7 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
 
 class PmCompIn(Model):
     on: bool
-    mode: str = Field("safe", pattern="^(safe|balanced|aggressive)$")
+    mode: str = Field("safe", pattern="^(safe|balanced|aggressive|custom)$")
     capital: float | None = Field(None, gt=0, le=1e13)          # the account's money for this portfolio (else the portfolio's capital)
 
 
@@ -3491,17 +3491,70 @@ def _pm_compound(c, pid, uid, mode, capital):
     C0 = float(capital or p["settings"]["capital"])
     L = float(p["settings"]["limit"])
     U = _pc.unit_risk(P @ vec)
-    prm = _pc.params(mode, C0, L, U, min(_pc.F_MAX, 1000.0 / max(1.0, float(vec.max()))), float((K @ vec).max()), vec)
-    st = _pc.start(1, prm)
+    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, min(_pc.F_MAX, 1000.0 / max(1.0, float(vec.max()))), float((K @ vec).max()), vec)
+    strat = None
+    if mode == "custom":                                         # your compound strategy (saved on this portfolio)
+        strat = (p["settings"] or {}).get("compound_rules")
+        if not strat:
+            raise HTTPException(409, "Save a compound strategy first (Grow the size → Your compound strategy)")
+        strat = _pc.check_strategy(strat)
+        prm = _pc.custom_params(strat, C0, L, U, prm["fmax"], prm["money1"], vec)
+        st = _pc.Custom(strat, prm, 1).st
+    else:
+        st = _pc.start(1, prm)
     if float(st["f"][0]) <= 0:
         raise HTTPException(422, "At these lots a bad 3 months could already cross the protected floor — lower the lots or raise the capital")
     cap = {str(q_["id"]): q_.get("capacity_med") for q_ in res["quants"] if q_.get("capacity_med") is not None}
     cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm,
             "state": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}, "lots1": {str(k): v for k, v in lots1.items()},
-            "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"]}
+            "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"], **({"strategy": strat} if strat else {})}
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb), updated_at = now() WHERE id = %s AND user_id = %s",
               (json.dumps(cmp_), pid, uid))
     return cmp_
+
+
+class PmStratIn(Model):
+    strategy: dict
+    save: bool = False
+
+
+@app.get("/api/portfolios/compound/meta")
+def pm_comp_meta(u=Depends(current)):
+    """what a compound strategy may use: the values, the comparisons, the ready-made strategies"""
+    from .engine import pfcomp as _pc
+    return {"operands": _pc.OPERANDS, "ind": list(_pc.IND), "ops": list(_pc.OPS), "presets": _pc.PRESETS, "modes": {k: v["name"] for k, v in _pc.MODES.items()}}
+
+
+@app.post("/api/portfolios/{pid}/compound/test")
+def pm_comp_test(pid: int, body: PmStratIn, u=Depends(current)):
+    """owner 2026-12-18: "the compounding itself as a strategy — indicators on the P&L": your rules tested on the last analysis' history (the goal's
+    lots, the same 1×) and on 1,000 made-up years; save = kept on the portfolio (the next analysis shows it, live can use it)"""
+    import numpy as _np
+    from .engine import pfcomp as _pc
+    _rate("pfcomp", str(u["id"]), 120, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        run = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone() if p["last_run_id"] else None
+        res = (run or {}).get("result") or {}
+        if res.get("version") != 2 or not res.get("compound"):
+            raise HTTPException(409, "Analyse the portfolio again first")
+        try:
+            S = _pc.check_strategy(body.strategy)
+        except _pc.Bad as e:
+            raise HTTPException(422, str(e))
+        cmp_ = res["compound"]
+        P = _np.array(res["matrix"]["pnl"], float)
+        K = _np.array(res["matrix"]["money"], float)
+        cap = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else _np.inf for q_ in res["quants"]], float)
+        cap = _np.where(_np.isfinite(cap), _np.maximum(cap, 1.0), 1e15)
+        days = res["matrix"]["days"]
+        ym = [int(d[:4]) * 12 + int(d[5:7]) for d in days]
+        mon = _np.array([m_ - ym[0] for m_ in ym], int)
+        row = _pc.run_custom(P, _np.array(cmp_["lots1"], float), days, mon, float(cmp_["C0"]), float(cmp_["L"]), cap, K, S)
+        if body.save:
+            c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound_rules}', %s::jsonb), updated_at = now() "
+                      "WHERE id = %s AND user_id = %s", (json.dumps(S), pid, u["id"]))
+    return row
 
 
 @app.post("/api/portfolios/{pid}/compound")
@@ -3524,8 +3577,9 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
         _pm_check(c, body, u["id"])
         old = (c.execute("SELECT settings FROM lens_portfolios WHERE id = %s", (pid,)).fetchone() or {}).get("settings") or {}
         new = body.settings.model_dump()
-        if old.get("compound"):                                  # the live compounder's state is the server's own — never from the page
-            new["compound"] = old["compound"]
+        for k_ in ("compound", "compound_rules"):                # the live compounder's state and your saved compound strategy: the server's
+            if old.get(k_):                                      # own (set by their routes) — never from this page save
+                new[k_] = old[k_]
         c.execute("UPDATE lens_portfolios SET name = %s, quants = %s, settings = %s, updated_at = now() WHERE id = %s AND user_id = %s",
                   (body.name, json.dumps([q.model_dump() for q in body.quants]), json.dumps(new), pid, u["id"]))
     return {"ok": True, "id": pid}

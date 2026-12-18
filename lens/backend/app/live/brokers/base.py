@@ -67,7 +67,7 @@ def norm_status(s):
 class Broker:
     """one signed-in account at one broker. Calls are plain (blocking) — the order manager runs them in threads and paces them."""
     name = "broker"
-    max_ops = 8               # order actions a second (the brokers allow 10; Lens keeps 2 spare)
+    max_ops = 10              # order actions a second, per broker account (owner 2026-12-18: "keep the max order to 10, not 8" — the brokers' own limit)
 
     def login(self):
         raise NotImplementedError

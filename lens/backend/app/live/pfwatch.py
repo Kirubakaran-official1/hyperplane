@@ -170,18 +170,30 @@ def compound(c, p, deps, market, today):
     if market != ("MCX" if "MCX" in mks else "NSE"):              # once a day, after the last of its markets has closed
         return 0
     prm = cmp_["params"]
-    st = {k: np.array(v) if isinstance(v, list) else v for k, v in cmp_["state"].items()}
-    st["stopped"] = st["stopped"].astype(bool)
-    st["braked"] = st["braked"].astype(bool)
     last = cmp_.get("last_day")
-    rows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s "
-                     + ("AND day > %s " if last else "") + "GROUP BY day ORDER BY day",
-                     ([d["dep"] for d in deps], cmp_["start"], today) + ((last,) if last else ())).fetchall()
-    if not rows:
-        return 0
-    f_before = float(st["f"][0])
-    for r in rows:
-        st = PC.step(st, np.array([float(r["pnl"])]), prm)
+    if cmp_.get("mode") == "custom":                             # your compound strategy: the whole live curve replayed (its indicators need it)
+        allrows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s GROUP BY day ORDER BY day",
+                            ([d["dep"] for d in deps], cmp_["start"], today)).fetchall()
+        rows = [r for r in allrows if not last or str(r["day"]) > str(last)]
+        if not rows:
+            return 0
+        cu = PC.Custom(cmp_["strategy"], prm, 1)
+        f_before = float(cmp_["state"]["f"][0])
+        for r in allrows:
+            cu.day(np.array([float(r["pnl"])]))
+        st = cu.st
+    else:
+        st = {k: np.array(v) if isinstance(v, list) else v for k, v in cmp_["state"].items()}
+        st["stopped"] = st["stopped"].astype(bool)
+        st["braked"] = st["braked"].astype(bool)
+        rows = c.execute("SELECT day, sum(pnl) AS pnl FROM live_dep_days WHERE dep_id = ANY(%s) AND day >= %s AND day <= %s "
+                         + ("AND day > %s " if last else "") + "GROUP BY day ORDER BY day",
+                         ([d["dep"] for d in deps], cmp_["start"], today) + ((last,) if last else ())).fetchall()
+        if not rows:
+            return 0
+        f_before = float(st["f"][0])
+        for r in rows:
+            st = PC.step(st, np.array([float(r["pnl"])]), prm)
     f = float(st["f"][0])
     lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
     capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
@@ -210,8 +222,9 @@ def compound(c, p, deps, market, today):
                                   f"(the {cmp_['mode']} compounder protects the rest of your money). Every deployment of this portfolio is paused. "
                                   "Look at it again before starting it."}, {"pm": p["id"]}, key=f"pf-floor-{p['id']}", sev="alert") is not None)
     elif moved or abs(f - f_before) > 1e-9:
-        why = ("a new high — one step up" if f > f_before else "the brake (a fall from the high)" if bool(st["braked"][0])
-               else "the cushion above your protected floor got smaller")
+        why = ((f"your strategy “{cmp_['strategy']['name']}”" + (" — a step up" if f > f_before else " — a step down"))
+               if cmp_.get("mode") == "custom" else "a new high — one step up" if f > f_before else
+               "the brake (a fall from the high)" if bool(st["braked"][0]) else "the cushion above your protected floor got smaller")
         n += int(ib.post(c, uid, "live", "pf_comp", f"Auto-compound: “{p['name']}” to {f:g}× — {why}",
                          {"text": f"Account {_rs(round(float(st['eq'][0])))} (high {_rs(round(float(st['high'][0])))}). New lots from the next session: "
                                   + ("; ".join(moved) if moved else "no change yet")

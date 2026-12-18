@@ -45,7 +45,7 @@ def sha(s):
 
 
 class Noren(Broker):
-    max_ops = 8
+    max_ops = 10
 
     def __init__(self, broker, uid, secrets, public=None, base=None, token=None, actid=None, timeout=10):
         """secrets: api_key, password, totp_secret (sealed in live_accounts); public: vendor_code, algo_id. base: a URL (the stand-in in

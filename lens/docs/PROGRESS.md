@@ -23,6 +23,9 @@ _Last updated: 2026-12-18_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-18 **Portfolio manager round 7**: the order manager 10 orders a second per broker account (one queue each, multi-tenant); "Money you
+  need" (in trades + drawdown money + buffer, each quant's money and fall); your compound STRATEGY — EMA / SMA / RSI / ATR / ADX and more on the
+  account's own curve decide the steps, the floor and cushion always on; tested, saved, "My strategy" live. Needs `deploy.sh --live`.
 - 2026-12-18 **Portfolio manager round 6**: one "Grow the size" card (compounding + scaling + the trap + the evidence), "Safe can't start" said
   plainly, the playbook card gone (winners in Lens recommends), the deploy pop-up fixed, market share per order under Advanced, the order
   manager's account caps grow with the deployments (8 orders a second, one queue per account). Needs `deploy.sh --live` for lens-live.

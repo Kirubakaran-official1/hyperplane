@@ -4412,3 +4412,32 @@ else could earn more' — is it really needed … the worst experience deploying
   check is stale since 2026-12-14 — it fails the same on the old code.)
 - **Tests**: `pf_ui.py` (+ Advanced folded, one grow card, the dialog a centred pop-up + Esc, the trap row, the evidence), `pf_unit` 43,
   `pfcomp_unit` 29, `pfcomp_live_unit` 10, `pfwatch_unit` 14, `inbox_unit`; `pfscale_watch_unit` retired with the live step notices.
+
+## 2026-12-18 (round 7): orders 10 a second per broker account, the money you need, the compound STRATEGY (indicators on the P&L)
+Owner: "the order manager also multi-tenant, broker-wise — and keep the max orders at 10, not 8 … in the lots table the amount invested in each
+quant, handle the shared capital, and the total capital to invest — the drawdown money and any buffer … the compounding itself as a strategy:
+apply indicators on top of the P&L — EMA, SMA, RSI, ADX, ATR — whenever the condition is met it compounds some points … in the portfolio manager".
+- **Order manager**: one desk (queue) per broker ACCOUNT (`paper.py` dkey = the account id; a shadow its own) — every person's every
+  broker account is paced and capped on its own, a halt at one never touches another. The pace is now `max_ops` 10 a second (base / noren /
+  sim; was 8), the minute cap at most 10 × 60. `desk_caps_unit.py` 7 (+ never more than 10 actions in any second on an account; two
+  accounts paced apart: 2 × 35 actions in 3.0 s). Needs lens-live restarted.
+- **The money you need** (lots table, `#pm-need`): In trades (all the quants on their busiest day; with "Long and short share the capital"
+  the larger side) + Drawdown money (the bigger of the worst fall at these lots and a bad 3 months — 1 in 100 of 1,000 made-up 3-month
+  stretches, `bad3m`, worked out in the browser) + Buffer (a % of in trades, 10 % default, editable) = Money you need, against your capital
+  (free / short). Each quant: "Money · worst fall" alone at its lots.
+- **Your compound strategy** (`engine/pfcomp.py` `Custom`, `Ind`, `check_strategy`, `run_custom`, `PRESETS`): the account as a daily candle
+  (open = yesterday's account, close = today's, low = open + the day's loss, high = max(open, close)); values: the account, profit, the fall
+  from the high (% of the limit, growing with the account), profit since the last step (% of the capital), days since the last step, at a new
+  high, and EMA / SMA / RSI / ATR / ADX of the account (Wilder's smoothing, seeded with the plain average). "Step up when" all of ≤ 6
+  conditions (by up_by, at most every `every` days), "Step down when" any of ≤ 6 (by down_by); comparisons > < ≥ ≤ crosses above / below; size
+  min – max. ALWAYS ON whatever the rules say: the protected floor of the chosen mode (stop there), the cushion cap on the REAL size, the money,
+  the size cap. Ready-made: Trend — above its EMA · Momentum — RSI · Strong trend — ADX · Earn your way up.
+  API: `GET /api/portfolios/compound/meta`, `POST /api/portfolios/{id}/compound/test` {strategy, save} (the last analysis' matrix, the goal's
+  lots; save → `settings.compound_rules`, kept by every page save); the next analysis adds `compound.custom`. Live: mode `custom` — the
+  compounder replays the whole live curve through the same `Custom` each close (its indicators need it). Page: "Your compound strategy" in
+  Grow the size (`#pm-strat`: a ready-made one, conditions, steps, floor, Test on the history, Save), "My strategy" in the deploy dialog and
+  the live card.
+- **Tests**: `pfcomp_custom_unit.py` 16 (EMA / SMA / RSI / ATR / ADX = plain workings to 1e-9; 12 random strategies × normal and 3× rougher —
+  no safety rail broken on 300 accounts × 400 days; the presets run; RSI rules fire the right way; live replay = the batch; refusals);
+  `pfcomp_live_unit.py` 13 (+ "My strategy" on, live = the tested strategy on the same days, the lots follow); `pf_ui.py` (+ the money you need
+  adds up, the strategy builder tests and saves a ready-made one, "My strategy" offered and deployed).

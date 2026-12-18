@@ -940,6 +940,11 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
     if comp:
         comp["base"] = g0["key"]
         comp["lots1"] = [int(x) for x in base_lots]
+        if settings.get("compound_rules"):                                     # your compound strategy (owner 2026-12-18), tested the same way
+            try:
+                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"])
+            except pfcomp.Bad as e:
+                comp["custom_error"] = str(e)
         nxt = pfcomp.lots_at(base_lots, np.array([2.0]), cap)[0]               # can the market fill twice these lots at all?
         comp["market_bound"] = bool(np.array_equal(nxt, pfcomp.lots_at(base_lots, np.array([1.0]), cap)[0]))
     tick(0.99, "When to scale up")
@@ -1024,7 +1029,7 @@ def run(c, job, progress=None, user_id=None, threads=1):
     cc = caps(quants, tick)
     for q in quants:
         q["capacity"], q["capacity_med"] = cc[q["run_id"]]
-    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal", "slippage_pct", "slippage_q", "share") if k in job}
+    settings = {k: job[k] for k in ("capital", "limit", "fill_pct", "window", "budget", "goal", "slippage_pct", "slippage_q", "share", "compound_rules") if k in job}
     # the auto search's candidates: the person's other finished quants whose backtest covers most of the portfolio's period
     first_d = max(q["run_days"][0] for q in quants)
     last_d = min(q["run_days"][-1] for q in quants)

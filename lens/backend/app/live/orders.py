@@ -1,7 +1,7 @@
 """Lens Live — the order manager (2026-12-11; owner: "the order manager for all my live … SL, TSL and TP added to the broker the next second
 of the entry"). One Desk per broker account, shared by every deployment on it.
 
-  · Pacing: every order action (place / modify / cancel) goes through one queue per account, at most broker.max_ops (8) a second; exits and
+  · Pacing: every order action (place / modify / cancel) goes through one queue per account, at most broker.max_ops (10) a second; exits and
     cancels first, then stop changes, then entries. "Rate limited" → wait and try again; "session expired" → sign in again once and try again;
     a network drop → tried again (an order whose answer was lost is found again by its tag in the order book).
   · Entry: a LIMIT at the last price ± the entry buffer (on the contract's tick); not filled after `entry_cancel_s` → cancelled and placed
