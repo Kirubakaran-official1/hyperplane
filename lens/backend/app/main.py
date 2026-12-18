@@ -3492,7 +3492,7 @@ def _pm_compound(c, pid, uid, mode, capital):
     L = float(p["settings"]["limit"])
     U = _pc.unit_risk(P @ vec)
     capv_ = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float)
-    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_), float((K @ vec).max()), vec)
+    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_, P), float((K @ vec).max()), vec)
     strat = None
     if mode == "custom":                                         # your compound strategy (saved on this portfolio)
         strat = (p["settings"] or {}).get("compound_rules")

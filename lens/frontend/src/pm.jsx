@@ -712,11 +712,11 @@ function Grow({ res, pid, onSaved }) {
     {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
     {C && !(C.v >= 3) && <p className="pm-say warn" id="pm-grow-v">Made before compounding grew every quant the same way — in these numbers some quants grew past their
       market's fill while others were held back. Press “Analyse again” for today's numbers.</p>}
-    {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">Compounding grows every quant together (the mix stays as built), and {C.bound_by ? `Q${C.bound_by.id} is already at
-      what its market fills (${C.bound_by.cap} lots)` : "a quant is already at what its market fills"} at 1× — so this mix has no room to grow. More room: a bigger market share per order,
-      fewer lots of that quant, or the deep research below (quants with room).</p>}
-    {C && !C.market_bound && C.bound_by && <p className="muted pm-say" id="pm-comp-room">Every quant grows together, so the mix (CE / PE, strategies, correlation) stays as built — the size
-      stops at {C.fmax}×, where Q{C.bound_by.id} reaches what its market fills ({C.bound_by.cap} lots).</p>}
+    {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">This book can not grow without bending its risk: {C.bound_by ? `Q${C.bound_by.id} is already at what its
+      market fills (${C.bound_by.cap} lots) at 1×, and` : ""} one step more on the other quants would put more than a quarter of the risk on one quant, more than 40 % on one group of
+      look-alikes, or lower the diversification. More room: a bigger market share per order, fewer lots of that quant, or the deep research below (quants with room).</p>}
+    {C && !C.market_bound && C.fmax < 20 && <p className="muted pm-say" id="pm-comp-room">Every quant grows with the size{C.bound_by ? ` (Q${C.bound_by.id} stays at its market's fill, ${C.bound_by.cap} lots)` : ""};
+      the size stops at {C.fmax}× — past it the risk would bend (no quant above a quarter of it, no group of look-alikes above 40 %, the diversification kept), so the book stays diversified.</p>}
     {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
     {C && C.market_bound && tab === "research" && <p className="pm-say warn" id="pm-cres-bound">This mix can not grow past 1× (see above), so every compound strategy ends the same as no
       compounding here — give it room first, then research.</p>}

@@ -32,20 +32,53 @@ STEP, WAIT, F_MAX = 0.25, 5, 20.0
 YEAR, PATHS, BLOCK = 252, 1000, 10
 
 
-def fmax_of(lots1, cap=None):
-    """the largest size that keeps the book's MIX (owner 2026-12-18: "if you compound you have to compound in the same way … focusing on certain
-    quants is not the right approach, everything must stay diversified"): every quant × f within what its market fills and 1,000 lots — the
-    size stops where the FIRST quant can not grow, so no quant is left behind while the others grow (the analysis chose the mix, CE / PE,
-    strategies, correlation — compounding must not bend it)"""
+QCAP, GCAP, DR_KEEP = 0.25, 0.40, 0.90   # the analysis's own spread rules (engine/pf.py QCAP / GCAP)
+
+
+def fmax_of(lots1, cap=None, P=None):
+    """the largest size the compounder may reach (owner 2026-12-18: "if you compound you have to compound in the same way … everything must be
+    diversified properly — CE to PE, different correlation, different strategy"; then, with every way stuck at 1×: "even after the re-analyse
+    it shows the same as no compounding — why"). Every quant grows by the size f, a quant at its market's fill stays there — and the size
+    stops before the book's risk bends: no quant above max(¼, its share at 1×) + 3 points of the risk, no group of look-alikes above
+    max(40 %, its share at 1×) + 3 points, the diversification ratio not under 90 % of the 1× one (the analysis's own spread rules), never
+    above 1,000 lots or F_MAX. Without the day profits (P) only the strict rule: no quant held back at all"""
     l1 = np.asarray(lots1, float)
     on = l1 > 0
     if not on.any():
         return 1.0
-    lim = min(F_MAX, 1000.0 / float(l1[on].max()))
-    if cap is not None:
-        c = np.asarray(cap, float)[on]
-        lim = min(lim, float((c / l1[on]).min()))
-    return max(1.0, math.floor(lim / STEP + 1e-9) * STEP)
+    top = min(F_MAX, 1000.0 / float(l1[on].max()))
+    capv = np.full(len(l1), 1e15) if cap is None else np.asarray(cap, float)
+    strict = float((capv[on] / l1[on]).min())
+    if P is None or strict >= top:
+        return max(1.0, math.floor(min(top, strict) / STEP + 1e-9) * STEP)
+    P = np.asarray(P, float)
+    cov = np.cov(P.T) if P.shape[0] > 1 else np.eye(len(l1))
+    cov = np.atleast_2d(cov)
+    sig = np.sqrt(np.clip(np.diag(cov), 0, None))
+    corr = np.nan_to_num(np.corrcoef(P.T)) if P.shape[0] > 1 else np.eye(len(l1))
+    from .pm import groups
+    grp = np.zeros(len(l1), int)
+    for gi, g in enumerate(groups(np.atleast_2d(corr))):
+        for j in g:
+            grp[j] = gi
+
+    def spread(n):
+        cn = cov @ n
+        v = float(n @ cn)
+        if v <= 0:
+            return 0.0, 0.0, 0.0
+        sh = n * cn / v
+        return float(sh.max()), float(np.bincount(grp, weights=sh).max()), float(n @ sig) / math.sqrt(v)
+    q1, g1, d1 = spread(lots_at(l1, np.array([1.0]), capv)[0])
+    qlim, glim = max(QCAP, q1) + 0.03, max(GCAP, g1) + 0.03
+    best, f = 1.0, 1.0 + STEP
+    while f <= top + 1e-9:
+        q, g, d = spread(lots_at(l1, np.array([f]), capv)[0])
+        if q > qlim or g > glim or d < DR_KEEP * d1:
+            break
+        best = f
+        f += STEP
+    return best
 
 
 def unit_risk(s1, seed=20261217, n=2000, h=63):
@@ -268,9 +301,9 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
     U = unit_risk(s1)
     # each quant stops at its own market limit inside lots_at (a capped quant only lowers the risk, so every rule still holds); the size itself
     # stops at F_MAX and where the biggest quant reaches 1,000 lots
-    fmax = fmax_of(lots1, cap)
+    fmax = fmax_of(lots1, cap, P_days)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
-    out = {"v": 3, "C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
+    out = {"v": 4, "C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
     curves = {}
     for key, name, kind in [("fixed", "No compounding", "fixed"), ("naive", "Compound everything (no protection)", "naive")] + \
             [(k, MODES[k]["name"], "rule") for k in MODES]:
@@ -1045,7 +1078,7 @@ def setup(P_days, lots1, C0, L, money_days, cap=None):
     """U, fmax, money1 for a book (shared by the modes, your strategy and the research)"""
     lots1 = np.asarray(lots1, float)
     U = unit_risk(P_days @ lots1)
-    fmax = fmax_of(lots1, cap)
+    fmax = fmax_of(lots1, cap, P_days)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
     return U, fmax, money1
 

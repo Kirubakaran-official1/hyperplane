@@ -4581,4 +4581,13 @@ handles that … a bugless product, because it is money".
   `compound.bound_by` names that quant; the page says it ("the size stops at N×, where Q… reaches what its market fills"; at 1× already:
   "this mix has no room to grow" + what gives room). The owner's portfolio 60: Q437's 25 lots at 1× = its market fill → no room to compound
   this mix (honest). `pfcomp_prop_unit.py`: 500 random books — at every reachable size each quant has its starting lots × the size.
+- **…then the rule widened** (owner, after "Analyse again": "it shows the same as no compounding — why"): the strict rule (no quant held back
+  at all) blocked every portfolio whose goal lots already reach a quant's market fill at 1× — `pf.fit` sizes them right up to it, so most
+  books could never compound. `fmax_of(lots1, cap, P)` now: every quant grows with the size, one at its market's fill stays there, and the
+  size stops before the RISK bends — no quant above max(¼, its 1× share) + 3 points of the risk, no group of look-alikes above max(40 %, its
+  1× share) + 3 points, the diversification ratio ≥ 90 % of the 1× one (`QCAP`, `GCAP`, `DR_KEEP` — the analysis's own spread rules; the
+  covariance and groups from the day profits). Without a market limit it is still exact (every quant × the size). "Compound everything"
+  keeps the same limit. The owner's 9-quant book: up to 2.25× (Q437 stays at 25, the others 11 → 24, 39 → 87). Result versions: the
+  analysis' `compound.v` 4, the research `v` 4 (older ones are marked on the page). `pfcomp_prop_unit.py` rewritten for the rule (200 random
+  books: the risk stays spread at every reachable size; no market limit → exact).
 

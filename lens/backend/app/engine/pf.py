@@ -948,7 +948,7 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
             except pfcomp.Bad as e:
                 comp["custom_error"] = str(e)
         nxt = pfcomp.lots_at(base_lots, np.array([2.0]), cap)[0]               # can the market fill twice these lots at all?
-        comp["market_bound"] = bool(comp["fmax"] <= 1.0)              # a quant of the book is at its market fill already: the mix can not grow
+        comp["market_bound"] = bool(comp["fmax"] <= 1.0)              # the book can not grow without its risk bending (see pfcomp.fmax_of)
         on_ = base_lots > 0
         if on_.any():                                                   # which quant stops the mix growing (its market fill ÷ its lots is the smallest)
             ratio = np.where(on_, cap / np.where(on_, base_lots, 1), np.inf)
