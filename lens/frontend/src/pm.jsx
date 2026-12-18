@@ -357,7 +357,7 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
 
     <LoseMap res={resP} lots={lots} label={label}/>
 
-    {(res.compound || res.scale) && <Grow res={res} pid={p.id} onSaved={onLive}/>}
+    {(res.compound || res.scale) && <CardGuard id="pm-grow"><Grow res={res} pid={p.id} onSaved={onLive}/></CardGuard>}
 
 
 
@@ -622,6 +622,15 @@ function Advice({ res, onGoal, onAdd, busy }) {
 // Compare (every way on one chart + the chosen way's result like a quant's), Research (engine/pfresearch.py on the Rust core), Build your own
 // (engine/pfcomp.py Custom, any close-price indicator), Better moment? (engine/pfscale.py). The same rules run live. ──
 const MODE_KEYS = { safe: 1, balanced: 1, aggressive: 1 };
+class CardGuard extends React.Component {
+  constructor(p) { super(p); this.state = { err: null }; }
+  static getDerivedStateFromError(err) { return { err }; }
+  componentDidCatch(err) { console.warn("card failed", err); }
+  render() {
+    return this.state.err ? <div className="card c-pad" id={this.props.id}><p className="pm-say warn">This part could not be shown ({String(this.state.err.message || this.state.err).slice(0, 120)}).
+      The rest of the page is fine — press “Analyse again”, or tell us if it stays.</p></div> : this.props.children;
+  }
+}
 const WAY_COL = { fixed: "var(--t2)", safe: "var(--c1)", balanced: "var(--c7)", aggressive: "var(--c2)", naive: "var(--c8)", custom: "var(--c4)", r1: "var(--c5)", r2: "var(--c3)", r3: "var(--c6)" };
 function Grow({ res, pid, onSaved }) {
   const C = res.compound, S = res.scale;
@@ -742,6 +751,7 @@ const AIM_SAY = { safest: "The smallest fall — while still ending higher than 
 const mins = s => (s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 function Proof({ row }) {
   const pr = row.proof;
+  if (!pr) return null;
   return (<div className="pm-proof" data-proof={row.key}>
     <ul>{pr.lines.map(x => <li key={x.text} className={x.ok ? "ok" : "no"}><i aria-hidden="true">{x.ok ? "✓" : "✗"}</i><span>{x.text}</span><small>{x.say}</small></li>)}</ul>
     {row.periods && row.periods.length > 0 && <div className="tw"><table className="t pm-periods"><thead><tr><th>Period (each from the start money)</th><th className="num">Profit</th>
@@ -779,17 +789,18 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
   const last = list.items.find(x => x.status === "done");
   const R = cur && cur.result, stale = cur && list.fp && cur.job.fp !== list.fp;
   const est = b => (list.rate ? ` · ~${mins(b / list.rate)}` : "");
-  const rowOf = (r, i, saved) => <React.Fragment key={r.key}><tr data-row={r.key} className={`click ${open === r.key ? "on" : ""} ${saved ? "pm-saved" : ""}`} onClick={() => setOpen(open === r.key ? null : r.key)}>
+  const rowOf = (r, i, saved) => <React.Fragment key={r.key}><tr data-row={r.key} className={`click ${open === r.key ? "on" : ""} ${saved ? "pm-saved" : ""}`} onClick={() => r.proof && setOpen(open === r.key ? null : r.key)}>
     <td>{saved ? "yours" : i + 1}</td><td className="pm-words">{r.words}</td>
     <td className={`num ${r.hist.profit >= 0 ? "up" : "down"}`}>{rs(r.hist.end)}<small className="pm-what">{r.hist.ret_pct >= 0 ? "+" : ""}{r.hist.ret_pct} %</small></td>
-    <td className="num">{r.hist.dd_pct} %<small className="pm-what">bad year {r.boot.dd95} %</small></td><td className="num">{r.hist.kelly}</td>
-    <td className="num">{r.hist.chg_month}</td>
-    <td className={`num ${r.proof.passed >= r.proof.of - 1 ? "up" : r.proof.passed >= r.proof.of / 2 ? "" : "down"}`}><b>{r.proof.passed}/{r.proof.of}</b>{r.fade && r.fade.faded ? <small className="pm-what warn">fading lately</small> : null}</td>
+    <td className="num">{r.hist.dd_pct} %<small className="pm-what">bad year {r.boot.dd95} %</small></td><td className="num">{r.hist.kelly != null ? r.hist.kelly : "—"}</td>
+    <td className="num">{r.hist.chg_month != null ? r.hist.chg_month : "—"}</td>
+    {r.proof ? <td className={`num ${r.proof.passed >= r.proof.of - 1 ? "up" : r.proof.passed >= r.proof.of / 2 ? "" : "down"}`}><b>{r.proof.passed}/{r.proof.of}</b>{r.fade && r.fade.faded ? <small className="pm-what warn">fading lately</small> : null}</td>
+      : <td className="num muted" title="Made before the proof existed — run the research again">—</td>}
     <td>{r.safe ? <span className="up">✓</span> : <span className="down">✗</span>}</td>
     <td className="pm-acts" onClick={e => e.stopPropagation()}>{!saved && i < 3 && <button type="button" className="lnk" onClick={onShow}>On the chart</button>}
       {!saved && <button type="button" className="lnk" data-use={r.key} onClick={() => onUse(r.strategy)}>Edit it</button>}
       {!saved && r.safe && <button type="button" className="lnk" data-save={r.key} onClick={() => save(r.strategy, `Research #${i + 1}`)}>Save as mine</button>}</td></tr>
-    {open === r.key && <tr className="pm-proof-row"><td colSpan={9}><Proof row={r}/></td></tr>}</React.Fragment>;
+    {open === r.key && r.proof && <tr className="pm-proof-row"><td colSpan={9}><Proof row={r}/></td></tr>}</React.Fragment>;
   return (<div id="pm-cres">
     <p className="muted pm-res-say">Lens finds the compound strategy for your aim: research → mutation → optimization over ~3,000 conditions on your P&L and their combinations, on the Rust engine —
       then each pick's proof against no compounding.{" "}
@@ -818,6 +829,7 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
         {" "}{meta.aims[x.aim] || x.aim}{x.improve ? " · improving yours" : ""} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
     {R && <div id="pm-cres-out">
       {stale && <p className="pm-say warn" id="pm-cres-old">Made on an older P&L of this portfolio — kept for reference; run it again for today's.</p>}
+      {!R.fixed && <p className="pm-say warn" id="pm-cres-v1">Made with the first version of the research (before the proof, Kelly and the pace) — run it again for those.</p>}
       <p className={`pm-say ${R.rows[0] && R.rows[0].safe ? "" : "down"}`} id="pm-cres-verdict"><b>{R.verdict}</b></p>
       <div className="pm-journey" id="pm-cres-journey">{R.journey.map(j => <span key={j.step}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}</b>
         {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Proof</b>{R.rows.length} finalists against no compounding</span>
