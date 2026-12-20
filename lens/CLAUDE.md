@@ -4988,3 +4988,9 @@ Owner's GUIDE UPDATE: "currently only Case 1 is covered … bring the other case
   by Stochastic now filled / Time Of Day ± 1 s; Q783–Q786 every case with its own rows, legs, adjustments, leg refs of its own case, one count;
   a made-up 2-case quant), `qf_cases_ui.py` (16, QF on a stand-in page `qf_mock.html` that numbers legs unlike the plan's guess: Add Case, scoped
   panels, real leg numbers in Close and rows, a broken row reused, the open leg's full settings, QF.check every case).
+- **v7, the same day (the first multi-case fill's GUIDE UPDATE):** Qubit numbers legs PER CASE (Case 2's first leg = "Case 2 Leg 1") → `legest`
+  starts at 1 in every case (the case's legs, then its action rows); leg conditions take every operator (only Time Of Day is limited);
+  `QF.check()` counts "leg rows" and "close rows" apart (`isClose`: a Close action row has a "Delete Leg" button too; the walk up stops where a
+  block holds more than one); `QF.next()` defaults to 15 s and answers "BUSY" while another call still runs in the page (`QF.busy`; QF.done /
+  QF.go / QF.check too) — a call that timed out on Claude's side keeps running. Tests: `qm6_plan.mjs`, `qf_cases_ui.py` (18: the stand-in now
+  numbers per case, skips one at Add Adjustment, a BUSY second call, leg / close rows counted apart).

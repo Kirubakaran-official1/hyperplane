@@ -7,14 +7,17 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 6,
+  version: 7,
   learned: "2026-12-21",
   // only for steps done by hand (the program does the rest)
   text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
   (never Copy Case), wait for "Case N", select it. Each case has its own Entry When / Exit When, legs and adjustments; the indicators are one list
   for all cases. Edit signal, Add Leg, Delete Leg N, Add Adjustment and Add/Modify Leg belong to the SELECTED case's visible panel.
-- Leg numbers are Qubit's own count across the whole run (e.g. Leg 2, 4, 5, 7). The program reads each leg's number as it makes the row and
-  uses it for Close actions and "Case N Leg M …" conditions; \`await QF.check()\` lists them ("LEG NUMBERS").
+- Leg numbers are Qubit's own count PER CASE (Case 2's first leg is "Case 2 Leg 1"; the case's legs, then its adjustment action rows; gaps can
+  happen). The program reads each leg's number as it makes the row and uses it for Close actions and "Case N Leg M …" conditions;
+  \`await QF.check()\` lists them ("LEG NUMBERS") and counts leg rows and Close rows apart (a Close row has a "Delete Leg" button too).
+- Leg conditions ("Case 2 Leg 1 Profit %", "Case 2 Leg 1 Already Exited", "Case N Leg M Duration After Entry") take every operator, Crosses
+  Above / Below and Equal Or Above / Below included; only Time Of Day is limited to Equal To / Is Above / Is Below.
 - Dates (the last step, your own clicks): duration box → Last year (To = Qubit's latest day) → box again → Custom → change the Start Date only
   (month select "Jan"…"Dec", year select "2022", day cells named like "Choose Monday, June 13th, 2022") → Apply. After picking a day the page
   can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position.
@@ -73,8 +76,9 @@ ${QM_RULES}
 
 HOW:
 1. Run the code block below with the javascript tool, exactly as it is. It answers "QF ready: N steps".
-2. Run \`await QF.next()\` again and again until it answers "ALL DONE". Each call works up to 20 s and answers a few short lines. Do not look
-   at the page between calls. (If a call times out, use \`await QF.next(8000)\`.)
+2. Run \`await QF.next()\` again and again until it answers "ALL DONE". Each call works up to 15 s and answers a few short lines. Do not look
+   at the page between calls. A call that timed out on your side keeps running in the page: wait about 15 s and call again — it answers
+   "BUSY" while the first is still running (never two at once).
 3. "MANUAL step …" → do just that step by hand (find the element by its label, use the HELP below), then \`await QF.done()\`.
    "ERROR step …" → the message names the field and what exists; fix that one thing by hand, then \`await QF.done()\`. To redo a step
    instead: \`await QF.go(step number)\`. If the page reloaded: run the code block again, then \`await QF.go(step number)\`.

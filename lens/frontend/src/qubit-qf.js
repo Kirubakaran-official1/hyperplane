@@ -63,6 +63,10 @@
   const closeSels = () => [...D.querySelectorAll("select")].filter(x => vis(x) && [...x.options].some(o => /\bLeg \d+$/.test(txt(o))) && ![...x.options].some(o => o.value === "CloseLeg"));
   const edits = () => [...D.querySelectorAll('button[aria-label="Edit signal"]')].filter(vis);
   const legDels = () => [...D.querySelectorAll('button[aria-label^="Delete Leg"]')].filter(vis);
+  // GUIDE UPDATE 2026-12-21: a Close action row has a "Delete Leg" button too — a real leg row is one that is not a Close row
+  // (walks up only while the block holds this one "Delete Leg" button — past that it is another row's)
+  const isClose = b => { for (let e = b.parentElement; e && e.querySelectorAll('button[aria-label^="Delete Leg"]').length === 1; e = e.parentElement) {
+    const s = [...e.querySelectorAll("select")].find(x => [...x.options].some(o => o.value === "CloseLeg")); if (s) return s.value === "CloseLeg"; } return false; };
   const boxes = sc => [...sc.querySelectorAll("input")].filter(i => i.placeholder === "Select an option...");
   const closed = async (g, what) => { if (!await until(() => !dlg() || dlg() !== g, 5000)) throw Error(what + ": the dialog did not close — " + txt(g).slice(0, 160)); await sleep(150); };
   const numeric = v => /^-?[0-9.]+$/.test(String(v));
@@ -295,6 +299,7 @@
     return "ok expiry";
   };
   QF.check = async () => {
+    if (QF.busy) return BUSY();
     const t0 = D.body.innerText, i = t0.indexOf("Indicators"), j = t0.indexOf("Add Indicator", i);
     const cards = t0.slice(i, j), miss = (QF.plan.inds || []).filter(x => x.name && !cards.includes(x.name)).map(x => x.name);
     const cs = cases(QF.plan), n = cs.length, out = ["DATES shown: " + shown() + " (plan start " + short(parse(QF.plan.from)) + "; To = Qubit's latest day)",
@@ -303,8 +308,9 @@
       if (n > 1) await QF.case(c);
       const t = D.body.innerText, m = t.search(/Copy Case \d+/), k = m >= 0 ? m : t.indexOf("Case " + c), e = t.indexOf("Advanced Options", k);
       const want = cs[c - 1];
-      out.push("CASE " + c + ": legs " + legDels().length + " (plan " + (want.legs || []).length + " + " + (want.adj || []).reduce((s, a) => s + a.acts.filter(x => x.open).length, 0) +
-        " opened by adjustments) · adjustments " + Math.max(0, edits().length - 2) + " (plan " + (want.adj || []).length + ") · legs to close not chosen " +
+      const dl = legDels(), nClose = dl.filter(isClose).length;
+      out.push("CASE " + c + ": leg rows " + (dl.length - nClose) + " (plan " + (want.legs || []).length + " + " + (want.adj || []).reduce((s, a) => s + a.acts.filter(x => x.open).length, 0) +
+        " opened by adjustments) · close rows " + nClose + " (plan " + (want.adj || []).reduce((s, a) => s + a.acts.filter(x => x.close).length, 0) + ") · adjustments " + Math.max(0, edits().length - 2) + " (plan " + (want.adj || []).length + ") · legs to close not chosen " +
         (closeSels().filter(x => !x.value).length || "none") + "\n" + t.slice(k, e > k ? e : k + 4000).replace(/\n+/g, " · ").slice(0, n > 1 ? 3500 : 5000));
     }
     return out.join("\n");
@@ -341,7 +347,15 @@
     add("dates", () => QF.dates(p.from));
     return "QF ready: " + S.length + " steps";
   };
-  QF.next = async (ms = 20000) => {
+  // GUIDE UPDATE 2026-12-21: a call that timed out on Claude's side keeps running in the page — a second call would fill at the same time.
+  // So: 15 s a call, and a call refuses to start while another one runs (QF.busy).
+  const BUSY = () => "BUSY: a QF call is still running in the page (step " + (QF.i + 1) + ": " + L((QF.steps[QF.i] || {}).d || "") + ") — wait about 15 s, then call the same again";
+  QF.next = async (ms = 15000) => {
+    if (QF.busy) return BUSY();
+    QF.busy = true;
+    try { return await run(ms); } finally { QF.busy = false; }
+  };
+  const run = async ms => {
     const t0 = Date.now(), out = [];
     while (QF.i < QF.steps.length && Date.now() - t0 < ms) {
       const s = QF.steps[QF.i];
@@ -353,7 +367,7 @@
     }
     return out.join("\n") + (QF.i >= QF.steps.length ? "\nALL DONE — now await QF.check()" : "\n… " + (QF.steps.length - QF.i) + " steps left: await QF.next()");
   };
-  QF.done = () => { QF.i++; return QF.next(); };
-  QF.go = n => { QF.i = n - 1; return QF.next(); };
+  QF.done = () => { if (QF.busy) return BUSY(); QF.i++; return QF.next(); };
+  QF.go = n => { if (QF.busy) return BUSY(); QF.i = n - 1; return QF.next(); };
   QF.at = () => (QF.i + 1) + " / " + QF.steps.length + ": " + L((QF.steps[QF.i] || {}).d || "");
 })();

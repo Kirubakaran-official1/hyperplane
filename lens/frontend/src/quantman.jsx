@@ -301,9 +301,9 @@ export function qubitPlan(s, name) {
   }
   if (misnamed.length) notes.push(`Names that differ from their settings (the plan keeps Lens's settings and the names as they are — the name only labels it): ${misnamed.join("; ")}.`);
   // every case (GUIDE UPDATE 2026-12-21: "never write 'add the other cases by hand'"): each its own Entry / Exit rows, legs and adjustments; the
-  // indicators are one shared list (above). Qubit numbers EVERY leg row of the run on one count across the cases — each case's legs, then each
-  // adjustment action row (a close too) — e.g. Leg 2, 4, 5, 7: every leg is written {L<case>.<Lens leg number>} and QF puts in the number
-  // Qubit gives the row (QF.legmap); `legest` = the expected number when QF could not read it.
+  // indicators are one shared list (above). Qubit numbers the leg rows PER CASE (GUIDE UPDATE 2026-12-21, the first multi-case fill: Case 2's first
+  // leg is "Case 2 Leg 1") — the case's legs, then each adjustment action row (a close too); gaps can happen. Every leg is written
+  // {L<case>.<Lens leg number>} and QF puts in the number Qubit gives the row (QF.legmap); `legest` = the expected number if QF could not read it.
   const legOf = (l, ci) => {
     const L = { seg: l.segment === "future" ? "future" : "option", exp: Q_EXP[l.expiry], lots: l.lots, side: l.action === "sell" ? "Sell" : "Buy" };
     const why = [];
@@ -321,9 +321,10 @@ export function qubitPlan(s, name) {
     if (l.reentry) why.push(`Re-Entry: ${(RE_OPTS.find(r => r[0] === `${l.reentry.after}:${l.reentry.mode}`) || [0, ""])[1]}, ${l.reentry.times} times`);
     return [L, why];
   };
-  const legest = {}; let qn = 0;
+  const legest = {};
   const caseOut = cases.map((c, ci) => {
     const C = ci + 1;
+    let qn = 0;
     c.legs.forEach((_, k) => { legest[`${C}.${k + 1}`] = String(++qn); });
     let ln = c.legs.length;
     const adjPlan = (c.adjustments || []).map(a => ({ a, acts: (a.actions || []).map(x => {

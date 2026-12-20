@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-21 **Copy for Claude v7**: leg numbers per case, leg / close rows counted apart in QF.check, one QF call at a time (BUSY), 15 s a call.
 - 2026-12-21 **Copy for Claude (Qubit) — every case**: the plan and QF fill every case with its own legs and adjustments (Add Case, Qubit's own leg numbers), guide v6 (Stochastic / Stochastic RSI filled, Time Of Day ± 1 s, dates the simple way, row recovery).
 - 2026-12-21 **Live portfolio round 3**: auto-compound on the live page with its rules ✓/✗ and values, compound / de-compound counts and transactions, warnings on type changes, compounding tied to one live copy (its total profit only); every quant's transactions + charts on the page; every live order NRML. Open question to the owner: 1-lot quants and the size going to 0× after one brake.
 - 2026-12-21 **Live portfolios round 2**: portfolio page without live info, deploy many times (Paper / Shadow / Live real orders), each live portfolio one row in Live → Deployments (opens to its quants, Pause / Resume / Stop all), single-quant Pause / Stop, auto-compound on the live page.
