@@ -66,6 +66,17 @@ INSERT INTO live_portfolios (user_id, portfolio_id, name)
 UPDATE live_deployments d SET live_pf_id = (SELECT max(lp.id) FROM live_portfolios lp WHERE lp.user_id = d.user_id AND lp.portfolio_id = d.portfolio_id)
   WHERE d.portfolio_id IS NOT NULL AND d.live_pf_id IS NULL;
 """
+# owner 2026-12-21: a LIVE QUANT — each deployment is its own quant (id L<n>), edited while stopped; every change is a version (any version can be
+# restored; trades carry the version they ran on). Version 1 of every deployment = what it holds now (an in-place conversion: nothing else moves)
+COMMANDS_SCHEMA += """
+ALTER TABLE live_deployments ADD COLUMN IF NOT EXISTS version int NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS live_versions (dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, version int NOT NULL,
+  at timestamptz NOT NULL DEFAULT now(), kind text NOT NULL, note text NOT NULL DEFAULT '', name text, strategy jsonb NOT NULL, mode text NOT NULL,
+  account_id bigint, lot_mult int NOT NULL, settings jsonb NOT NULL, PRIMARY KEY (dep_id, version));
+INSERT INTO live_versions (dep_id, version, at, kind, note, name, strategy, mode, account_id, lot_mult, settings)
+  SELECT d.id, d.version, coalesce(d.created_at, now()), 'created', 'as deployed', d.name, d.strategy, d.mode, d.account_id, d.lot_mult, coalesce(d.settings, '{}'::jsonb)
+  FROM live_deployments d WHERE NOT EXISTS (SELECT 1 FROM live_versions v WHERE v.dep_id = d.id);
+"""
 SCHEMA += COMMANDS_SCHEMA
 
 

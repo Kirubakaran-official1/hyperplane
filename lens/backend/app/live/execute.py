@@ -36,9 +36,9 @@ class Exec:
         self.voids = 0          # today's entries not taken that the deployment waited past (looking for its next entry: _wait_next)
         self.not_placed = 0     # today's trades not placed at the broker (shown on the run page; the Transactions tab keeps each one)
         self.col = "shoonya" if account["broker"] == "shoonya" else "flattrade"
-        # owner 2026-12-21: "keep every strategy as NRML orders, to avoid the broker's auto square-off" — every order goes NRML (Noren prd M), whatever
-        # the deployment's old product setting says (a lower-case "nrml" used to fall through to MIS); a per-quant choice comes back with the new design
-        self.product = "M"
+        # the live quant's own product (owner 2026-12-21: NRML / MIS per live quant, default NRML; a positional quant is always NRML — clean_settings);
+        # anything but a clear "MIS" goes NRML (a lower-case "nrml" once fell through to MIS)
+        self.product = "I" if str(self.s.get("product") or "NRML").strip().upper() == "MIS" else "M"
         self.busy = set()
         self.pending = {}       # (tno, k) → an Event set when its entry is finished (an exit decided meanwhile waits for it)
 

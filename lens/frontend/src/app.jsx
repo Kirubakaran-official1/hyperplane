@@ -43,6 +43,7 @@ function route() {
   if (p === "/") return { page: "dash" };
   if (p === "/quants") return { page: "quants", market: "nse" };
   if (p === "/commodity") return { page: "quants", market: "mcx" };
+  if ((m = p.match(/^\/live\/(\d+)\/edit$/))) return { page: "build", live: +m[1] };     // a live quant's strategy, edited (2026-12-21)
   if (p === "/quants/new") return { page: "build", from: +new URLSearchParams(window.location.search).get("from") || null, market: new URLSearchParams(window.location.search).get("market") === "mcx" ? "mcx" : "nse" };
   if ((m = p.match(/^\/quants\/(\d+)\/edit$/))) return { page: "result", quant: +m[1] };          // an old address: a quant no longer changes
   if ((m = p.match(/^\/quants\/(\d+)$/))) return { page: "result", quant: +m[1] };
@@ -232,7 +233,7 @@ export function App({ me, onOut, reload }) {
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);
     return () => { window.removeEventListener("popstate", f); window.removeEventListener("lens-route", f); };
   }, [upd]);
-  const title = { dash: "Dashboard", quants: "Quants", build: r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox" }[r.page];
+  const title = { dash: "Dashboard", quants: "Quants", build: r.live ? `Edit live quant L${r.live}` : r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox" }[r.page];
   const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
   return (
     <div className={`shell ${mini ? "mini" : ""}`}>
@@ -256,7 +257,7 @@ export function App({ me, onOut, reload }) {
         <main className="page" id="page">
           {r.page === "dash" && <Dashboard/>}
           {r.page === "quants" && <Quants market={r.market} key={r.market}/>}
-          {r.page === "build" && <Builder from={r.from} market={r.market} key={`${r.from || "new"}-${r.market}`}/>}
+          {r.page === "build" && <Builder from={r.from} market={r.market} live={r.live} key={`${r.live ? `L${r.live}` : r.from || "new"}-${r.market}`}/>}
           {r.page === "result" && <Result quant={r.quant} run={r.run} me={me} key={`${r.quant}-${r.run}`}/>}
           {r.page === "portfolio" && <Portfolio ids={r.ids} key={r.ids.join(",")}/>}
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}

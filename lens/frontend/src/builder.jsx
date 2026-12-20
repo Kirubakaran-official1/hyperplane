@@ -657,16 +657,23 @@ function TargetPair({ v, onChange, units, id }) {
   return <div className="row" id={id}>{one("sl", "Stop loss")}{one("tp", "Take profit")}</div>;
 }
 
-export function Builder({ from, market }) {
+// live (2026-12-21): a live quant's own strategy — loaded from the deployment, saved as its next version (POST /api/live/deployments/<id>/edit);
+// no new quant, no folder, no templates; Cancel goes back to the live quant
+export function Builder({ from, market, live }) {
   const [info, setInfo] = useState(null), [fs, setFs] = useState([]), [s, setS] = useState(null), [name, setName] = useState(""), [folder, setFolder] = useState("");
-  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from ? null : 1), [tplMode, setTplMode] = useState(() => !from && agentTabOwned() ? "agent" : "manual");
+  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from || live ? null : 1), [tplMode, setTplMode] = useState(() => !from && !live && agentTabOwned() ? "agent" : "manual");
   // the tab that started the LENS Agent opens on it until the run ends (a reload takes the tab's lock back; a duplicated tab stays free)
-  useEffect(() => { const r = agentTabRid(); if (!from && r) claimAgentTab(r).then(ok => { if (ok) setTplMode("agent"); }); }, []);
+  useEffect(() => { const r = agentTabRid(); if (!from && !live && r) claimAgentTab(r).then(ok => { if (ok) setTplMode("agent"); }); }, []);
+  const [lv, setLv] = useState(null), [vnote, setVnote] = useState("");
   const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null), [imp, setImp] = useState(null);
   useEffect(() => {
-    Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null]).then(([i, f, q]) => {
+    Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null, live ? api(`/api/live/deployments/${live}`) : null]).then(([i, f, q, d]) => {
       setInfo(i); setFs(f); ALL = i.data || {};
-      if (q) { setS(fit(q.strategy, i.data[q.strategy.index], i.catalogue)); setName(`${q.name} (copy)`.slice(0, 80)); setFolder(q.folder_id ? String(q.folder_id) : ""); }
+      if (d) {
+        setLv(d); setPeriod(null);
+        if (!i.data[d.strategy.index]) { setErr(`This Lens has no ${d.strategy.index} data — the live quant's strategy can't be shown in the builder`); return; }
+        setS(fit(d.strategy, i.data[d.strategy.index], i.catalogue)); setName(d.name);
+      } else if (q) { setS(fit(q.strategy, i.data[q.strategy.index], i.catalogue)); setName(`${q.name} (copy)`.slice(0, 80)); setFolder(q.folder_id ? String(q.folder_id) : ""); }
       else {
         // a new quant of the tab it was started from: an index / stock quant, or a commodity quant (the Quant – Commodity tab)
         const want = market === "mcx" ? "mcx" : "nse";
@@ -680,7 +687,7 @@ export function Builder({ from, market }) {
         setS(withPeriod(fit(starter(idx, from < d.first ? d.first : from, d.last, d, sesOf(i.data, idx)), d, i.catalogue), 1, d, i.catalogue)); setName(want === "mcx" ? "My commodity quant" : "My first quant");
       }
     }).catch(e => setErr(e.message));
-  }, [from, market]);
+  }, [from, market, live]);
   useEffect(() => { if (!toast) return; const h = setTimeout(() => setToast(null), 2400); return () => clearTimeout(h); }, [toast]);
   if (!s || !info) return <p className="muted">{err || "Loading…"}</p>;
   const cat = info.catalogue, data = info.data[s.index], mkt = mktOf(info.data, s.index), ses = SES[mkt];
@@ -724,6 +731,10 @@ export function Builder({ from, market }) {
       // a target with a unit but no number is left out (not an error)
       const clean = t => t && Object.fromEntries(Object.entries(t).filter(([, v]) => v && v.value !== "" && v.value != null));
       const strat = { ...s, name, cases: s.cases.map(c => c.targets ? { ...c, targets: clean(c.targets) } : c) };
+      if (live) {                                                 // the live quant's next version (the server checks it is stopped and valid for live)
+        await api(`/api/live/deployments/${live}/edit`, { method: "POST", json: { strategy: strat, name, note: vnote.trim() } });
+        go(`/live/${live}?saved=1`); return;
+      }
       const r = await api("/api/quants", { method: "POST", json: { name, strategy: strat, folder_id: folder === "" ? null : +folder, run: true } });
       go(`/quants/${r.id}`);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
@@ -752,11 +763,13 @@ export function Builder({ from, market }) {
     const ok = await copyText(quantText(name, strat));
     setToast({ k: Date.now(), text: ok ? "Copied — in the other Lens: Create quant → Import, paste" : "Copy did not work in this browser" });
   };
-  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className={`bld${tplMode === "agent" && !from ? " b-agent" : ""}`} id="builder">
+  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className={`bld${tplMode === "agent" && !from && !live ? " b-agent" : ""}`} id="builder">
     <div className="card c-pad">
-      <div className="row b-io"><span className="muted small">Move a quant between Lens accounts (laptop ↔ server):</span>
+      {lv ? <div className="note-box" id="b-live-note">Editing live quant <b>L{lv.id}</b> (version {lv.version}{lv.quant_id ? `, from Q${lv.quant_id}` : ""}) — Save makes version {lv.version + 1};
+        the backtest quant Q{lv.quant_id} stays as it is. {["stopped", "error"].includes(lv.status) ? "" : <b className="down">It is {lv.status} — stop it before saving.</b>}</div>
+      : <div className="row b-io"><span className="muted small">Move a quant between Lens accounts (laptop ↔ server):</span>
         <button type="button" className="ghost sm" id="b-copyjson" onClick={copyNow}>Copy settings</button>
-        <button type="button" className="ghost sm" id="b-import" onClick={() => setImp({ text: "", err: "" })}>Import</button></div>
+        <button type="button" className="ghost sm" id="b-import" onClick={() => setImp({ text: "", err: "" })}>Import</button></div>}
       {imp && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setImp(null)}><div className="modal" id="b-import-pop" role="dialog" aria-modal="true">
         <div className="modal-h"><h3>Import a quant</h3></div>
         <div className="modal-b"><p className="muted small">Paste the text from <b>Copy settings</b> (a quant's result page or this builder, in any Lens). It fills this builder;
@@ -768,13 +781,13 @@ export function Builder({ from, market }) {
           <button type="button" className="primary" id="b-import-ok" disabled={!imp.text.trim()} onClick={doImport}>Import</button></div>
       </div></div>}
       <div className="g2">
-        <label className="fld">Quant name<input id="b-name" value={name} onChange={e => setName(e.target.value)} maxLength={80}/></label>
-        <label className="fld">Folder<select id="b-folder" value={folder} onChange={async e => {
+        <label className="fld">{live ? "Live quant name" : "Quant name"}<input id="b-name" value={name} onChange={e => setName(e.target.value)} maxLength={80}/></label>
+        {!live && <label className="fld">Folder<select id="b-folder" value={folder} onChange={async e => {
           if (e.target.value === "__new") {
             const n = window.prompt("New folder name"); if (!n || !n.trim()) return;
             try { const r = await api("/api/folders", { method: "POST", json: { name: n.trim() } }); setFs(await api("/api/folders")); setFolder(String(r.id)); } catch (x) { setErr(x.message); }
           } else setFolder(e.target.value); }}>
-          <option value="">No folder</option>{fs.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}<option value="__new">+ New folder…</option></select></label>
+          <option value="">No folder</option>{fs.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}<option value="__new">+ New folder…</option></select></label>}
         <label className="fld">{mkt === "mcx" ? "Commodity" : "Instrument"}<select id="b-index" value={s.index} onChange={e => {
             const v = e.target.value, ns = sesOf(info.data, v);           // (the trading hours follow the instrument's market)
             set({ index: v, ...(mktOf(info.data, v) !== mkt ? { options: { ...s.options, start: ns.start, end: ns.end } } : {}) }); }}>
@@ -795,7 +808,7 @@ export function Builder({ from, market }) {
           ? (data.refreshing ? " — newer downloads are being added now (a few minutes)" : " — newer downloads are added within 30 minutes") : " · in step with the downloads"}.</span>}</small>
     </div>
 
-    {!from && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode} data={info && info.data[s.index]}/>}
+    {!from && !live && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode} data={info && info.data[s.index]}/>}
     <div className="card c-pad" id="b-indicators">
       <div className="c-h"><h3>Indicators</h3>
         {/* owner 2026-11-27: "a button to remove the unused indicators, with a pop-up warning — okay from the user" */}
@@ -877,10 +890,14 @@ export function Builder({ from, market }) {
     </div>
 
     {err && <div className="err-box" role="alert" id="b-err">{err}</div>}
-    <div className="row bld-foot"><button type="button" className="ghost" onClick={() => window.history.length > 1 ? window.history.back() : go("/quants")}>Cancel</button>
+    {live ? <div className="row bld-foot"><button type="button" className="ghost" onClick={() => go(`/live/${live}`)}>Cancel</button>
+      <span style={{ flex: 1 }}/>
+      <input id="b-vnote" placeholder="What did you change? (optional — the changes are listed by themselves)" value={vnote} maxLength={200} onChange={e => setVnote(e.target.value)} style={{ minWidth: 300 }}/>
+      <button type="button" className="primary" id="b-save-live" disabled={busy || !data || !lv} onClick={save}>{busy ? "Saving…" : `Save as version ${lv ? lv.version + 1 : ""}`}</button></div>
+    : <div className="row bld-foot"><button type="button" className="ghost" onClick={() => window.history.length > 1 ? window.history.back() : go("/quants")}>Cancel</button>
       <span style={{ flex: 1 }}/>
       <small className="muted">Runs as a new quant with its own id.</small>
-      <button type="button" className="primary" id="b-run" disabled={busy || !data} onClick={save}>Run backtest</button></div>
+      <button type="button" className="primary" id="b-run" disabled={busy || !data} onClick={save}>Run backtest</button></div>}
     {toast && <div key={toast.k} className="b-toast" id="b-moved" role="status" aria-live="polite">{toast.text}</div>}
     {sg && <SuggestPop s={s} side={sg} ci={cix} onClose={() => setSg(null)} onAdd={b => { const n = addBlock(s, cix, sg, b), d0 = info.data[s.index], f = fit(period ? withPeriod(n, period, d0, cat) : n, d0, cat); note(s, f); setS(f); }}/>}
     {prune && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setPrune(null)}>

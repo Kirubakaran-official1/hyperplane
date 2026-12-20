@@ -451,7 +451,7 @@ def live_health(u=Depends(current)):
 # ── Lens Live deployments (Phase 4, 2026-12-11): one quant on Paper (or, later, one broker account), its own job in lens-live; own rows only ──
 MAX_DEPLOY = 20
 DEP_COLS = ("id, quant_id, name, mode, account_id, lot_mult, settings, status, note, live_pf_id, hold_day, hold_minute, state, created_at, started_at, stopped_at, "
-            "updated_at, ready_at")
+            "updated_at, ready_at, version")
 
 
 def _phase(r, idx):
@@ -511,6 +511,7 @@ def _dep_out(r, full=False):
     on_day = st.get("day") == today
     out = {k: r[k] for k in ("id", "quant_id", "name", "mode", "account_id", "lot_mult", "status", "created_at", "started_at", "stopped_at")}
     out["live_pf_id"] = r.get("live_pf_id")                        # a live portfolio's deployment (2026-12-20): the Deployments tab leaves it out
+    out["version"] = r.get("version") or 1                         # the live quant's version (2026-12-21)
     out["phase"], out["phase_text"] = _phase(r, r.get("idx") or (r.get("strategy") or {}).get("index"))
     from .inbox import notify_on as _notify_on
     out["notify"] = _notify_on({"mode": r["mode"], "settings": r.get("settings") or {}})     # the Inbox switch (2026-12-15)
@@ -552,6 +553,288 @@ def deployments(u=Depends(current)):
                  acc_label=r["acc_label"], shadow=shadow, kind="Shadow" if r["mode"] == "live" and shadow else r["mode"].title())
         out.append(o)
     return {"deployments": out, "max": MAX_DEPLOY}
+
+
+# ── live quants (owner 2026-12-21: "edit the live quant — lots, conditions, anything … Qubit makes a separate quant for each live with its id; stop,
+# edit, restart … every change a version, go to any version … a backtest from the live … NRML / MIS, buffers, every deploy setting on it"). Each
+# deployment IS the live quant (L<id>): its own strategy copy, lots, mode / account, order settings; edited only while stopped and holding nothing;
+# every save → live_versions (the full content + "what changed"), restore = a new version with an old one's content. ──
+class LiveEditIn(Model):
+    name: str | None = Field(None, min_length=1, max_length=80)
+    strategy: dict | None = None
+    mode: str | None = Field(None, pattern="^(paper|live)$")
+    account_id: int | None = None
+    lot_mult: int | None = Field(None, ge=1, le=1000)
+    settings: dict | None = None
+    note: str = Field("", max_length=200)
+
+
+class LiveVerIn(Model):
+    version: int = Field(..., ge=1)
+    note: str = Field("", max_length=200)
+
+
+class LiveCopyIn(Model):
+    name: str | None = Field(None, min_length=1, max_length=80)
+
+
+class LiveBtIn(Model):
+    version: int | None = Field(None, ge=1)
+
+
+LIVE_EDIT_COLS = f"{DEP_COLS}, strategy, user_id"
+
+
+def _live_editable(c, did, uid, write=True):
+    r = c.execute(f"SELECT {LIVE_EDIT_COLS} FROM live_deployments WHERE id = %s AND user_id = %s" + (" FOR UPDATE" if write else ""), (did, uid)).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    if write and r["status"] not in ("stopped", "error"):
+        raise HTTPException(409, "Stop it first — a live quant is edited only while stopped (Stop → Edit → Start again)")
+    if write and (r.get("state") or {}).get("carry"):
+        raise HTTPException(409, "It still holds a position overnight — close it first, then edit")
+    return r
+
+
+def _pct_t(x):
+    return "none" if not x else f"{x.get('value')}{'%' if x.get('unit') == 'pct' else ' ₹' if x.get('unit') == 'rs' else ' pts'}"
+
+
+def _live_diff(old, new):
+    """what changed between two live-quant contents, in short words (the version's note)"""
+    out = []
+    if old["name"] != new["name"]:
+        out.append(f"name → {new['name']}")
+    def where(r):
+        return "Paper" if r["mode"] == "paper" else ("Shadow" if (r["settings"] or {}).get("shadow") else "Live") + (f" (account {r['account_id']})" if r.get("account_id") else "")
+    if where(old) != where(new):
+        out.append(f"{where(old)} → {where(new)}")
+    if int(old["lot_mult"] or 1) != int(new["lot_mult"] or 1):
+        out.append(f"lots × {old['lot_mult']} → {new['lot_mult']}")
+    so, sn = old["settings"] or {}, new["settings"] or {}
+    for k in sorted(set(so) | set(sn)):
+        if k != "shadow" and so.get(k) != sn.get(k):
+            out.append(f"{k.replace('_', ' ')} {so.get(k)} → {sn.get(k)}")
+    a, b = old["strategy"] or {}, new["strategy"] or {}
+    if a != b:
+        ia = {x.get("id"): x for x in a.get("indicators") or []}
+        ib_ = {x.get("id"): x for x in b.get("indicators") or []}
+        for k in ib_:
+            if k not in ia:
+                out.append(f"indicator added: {ib_[k].get('name') or k}")
+            elif ia[k] != ib_[k]:
+                pa, pb = ia[k].get("params") or {}, ib_[k].get("params") or {}
+                ch = [f"{p} {pa.get(p)} → {pb.get(p)}" for p in sorted(set(pa) | set(pb)) if pa.get(p) != pb.get(p)]
+                if ia[k].get("tf") != ib_[k].get("tf"):
+                    ch.append(f"interval {ia[k].get('tf')} → {ib_[k].get('tf')} min")
+                out.append(f"{ib_[k].get('name') or k}: " + (", ".join(ch) if ch else "changed"))
+        out += [f"indicator removed: {ia[k].get('name') or k}" for k in ia if k not in ib_]
+        ca, cb = a.get("cases") or [], b.get("cases") or []
+        if len(ca) != len(cb):
+            out.append(f"cases {len(ca)} → {len(cb)}")
+        for n, (x, y) in enumerate(zip(ca, cb), 1):
+            for part, word in (("entry", "entry conditions"), ("exit", "exit conditions"), ("adjustments", "adjustments"), ("targets", "transaction targets")):
+                if (x.get(part) or None) != (y.get(part) or None):
+                    out.append(f"Case {n} {word} changed")
+            la, lb = x.get("legs") or [], y.get("legs") or []
+            if len(la) != len(lb):
+                out.append(f"Case {n} legs {len(la)} → {len(lb)}")
+            for m, (l1, l2) in enumerate(zip(la, lb), 1):
+                for f_, w_ in (("sl", "stop loss"), ("tp", "take profit")):
+                    if l1.get(f_) != l2.get(f_):
+                        out.append(f"Case {n} Leg {m} {w_} {_pct_t(l1.get(f_))} → {_pct_t(l2.get(f_))}")
+                if l1.get("trail") != l2.get("trail"):
+                    out.append(f"Case {n} Leg {m} trailing changed")
+                if l1.get("lots") != l2.get("lots"):
+                    out.append(f"Case {n} Leg {m} lots {l1.get('lots')} → {l2.get('lots')}")
+                rest = [f_ for f_ in set(l1) | set(l2) if f_ not in ("sl", "tp", "trail", "lots") and l1.get(f_) != l2.get(f_)]
+                if rest:
+                    out.append(f"Case {n} Leg {m} " + ", ".join(sorted(f_.replace("_", " ") for f_ in rest)) + " changed")
+        oa, ob = a.get("options") or {}, b.get("options") or {}
+        ch = [k for k in sorted(set(oa) | set(ob)) if oa.get(k) != ob.get(k)]
+        if ch:
+            out.append("trading options: " + ", ".join(f"{k.replace('_', ' ')} {oa.get(k)} → {ob.get(k)}" for k in ch if not isinstance(ob.get(k), (dict, list))
+                                                       ) or "trading options changed")
+        if a.get("index") != b.get("index"):
+            out.append(f"instrument {a.get('index')} → {b.get('index')}")
+        if not out:
+            out.append("strategy changed")
+    return out
+
+
+def _live_check(c, u, new):
+    """a live quant's content as it would be deployed: the strategy valid for live, the settings in range, the account the person's"""
+    from .live import paper as _paper
+    try:
+        s = _strat.normalize(new["strategy"])
+    except _strat.Invalid as e:
+        raise HTTPException(422, f"The strategy: {e}")
+    why = _paper.paper_ready(s)
+    if why:
+        raise HTTPException(422, why)
+    try:
+        new["settings"] = _paper.clean_settings(new["settings"], bool(s["options"].get("positional")))
+    except _paper.Bad as e:
+        raise HTTPException(422, str(e))
+    if new["mode"] == "live":
+        if not new.get("account_id"):
+            raise HTTPException(422, "Choose the broker account for Live (or Shadow)")
+        if not c.execute("SELECT 1 FROM live_accounts WHERE id = %s AND user_id = %s", (new["account_id"], u["id"])).fetchone():
+            raise HTTPException(404, "No such account")
+    else:
+        new["account_id"] = None
+        new["settings"]["shadow"] = False
+    return new
+
+
+def _live_save(c, u, r, new, kind, note="", src=None):
+    """→ (version, changes): the deployment row = new; its version + 1 with the full content and what changed"""
+    ch = _live_diff(r, new)
+    if not ch and kind == "edit":
+        raise HTTPException(409, "Nothing changed")
+    v = int(r.get("version") or 1) + 1
+    words = "; ".join(ch)[:900]
+    c.execute("UPDATE live_deployments SET name = %s, strategy = %s, mode = %s, account_id = %s, lot_mult = %s, settings = %s, version = %s, updated_at = now() "
+              "WHERE id = %s", (new["name"], json.dumps(new["strategy"]), new["mode"], new["account_id"], new["lot_mult"], json.dumps(new["settings"]), v, r["id"]))
+    c.execute("INSERT INTO live_versions (dep_id, version, kind, note, name, strategy, mode, account_id, lot_mult, settings) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+              (r["id"], v, kind, (note.strip() + (" — " if note.strip() and words else "") + words)[:1000] or "no change", new["name"], json.dumps(new["strategy"]),
+               new["mode"], new["account_id"], new["lot_mult"], json.dumps(new["settings"])))
+    c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'version', %s::jsonb)",
+              (r["id"], datetime.now(fy.IST).date(), json.dumps({"version": v, "kind": kind, "from": src, "note": (note.strip() or words)[:300]})))
+    return v, ch
+
+
+def _content(r):
+    return {"name": r["name"], "strategy": r["strategy"], "mode": r["mode"], "account_id": r.get("account_id"), "lot_mult": int(r["lot_mult"] or 1),
+            "settings": dict(r.get("settings") or {})}
+
+
+@app.post("/api/live/deployments/{did}/edit")
+def live_edit(did: int, body: LiveEditIn, u=Depends(current)):
+    """edit a stopped live quant: any of name, strategy, mode / account, lots, order settings → a new version"""
+    _live_user(u)
+    _rate("live_edit", str(u["id"]), 200, 3600)
+    with udb(u) as c:
+        r = _live_editable(c, did, u["id"])
+        new = _content(r)
+        if body.name is not None:
+            new["name"] = body.name
+        if body.strategy is not None:
+            new["strategy"] = body.strategy
+        if body.mode is not None:
+            new["mode"] = body.mode
+            new["account_id"] = body.account_id
+        elif body.account_id is not None:
+            new["account_id"] = body.account_id
+        if body.lot_mult is not None:
+            new["lot_mult"] = body.lot_mult
+        if body.settings is not None:
+            new["settings"] = {**new["settings"], **body.settings}
+        new = _live_check(c, u, new)
+        v, ch = _live_save(c, u, r, new, "edit", body.note)
+    return {"ok": True, "version": v, "changes": ch}
+
+
+@app.get("/api/live/deployments/{did}/versions")
+def live_versions(did: int, u=Depends(current)):
+    _live_user(u)
+    with udb(u) as c:
+        r = _live_editable(c, did, u["id"], write=False)
+        rows = c.execute("SELECT version, at, kind, note, name, mode, account_id, lot_mult, settings FROM live_versions WHERE dep_id = %s ORDER BY version DESC",
+                         (did,)).fetchall()
+    return {"current": int(r.get("version") or 1), "status": r["status"], "versions": [
+        {**{k: x[k] for k in ("version", "at", "kind", "note", "name", "mode", "account_id", "lot_mult")},
+         "shadow": bool((x["settings"] or {}).get("shadow")), "product": (x["settings"] or {}).get("product") or "NRML"} for x in rows]}
+
+
+@app.get("/api/live/deployments/{did}/versions/{v}")
+def live_version(did: int, v: int, u=Depends(current)):
+    _live_user(u)
+    with udb(u) as c:
+        _live_editable(c, did, u["id"], write=False)
+        x = c.execute("SELECT * FROM live_versions WHERE dep_id = %s AND version = %s", (did, v)).fetchone()
+    if not x:
+        raise HTTPException(404, "No such version")
+    return x
+
+
+@app.post("/api/live/deployments/{did}/restore")
+def live_restore(did: int, body: LiveVerIn, u=Depends(current)):
+    """go back to any version: a NEW version with that version's whole content (nothing is lost — the later ones stay listed)"""
+    _live_user(u)
+    with udb(u) as c:
+        r = _live_editable(c, did, u["id"])
+        x = c.execute("SELECT * FROM live_versions WHERE dep_id = %s AND version = %s", (did, body.version)).fetchone()
+        if not x:
+            raise HTTPException(404, "No such version")
+        if body.version == int(r.get("version") or 1):
+            raise HTTPException(409, f"Version {body.version} is the one it holds now")
+        new = _live_check(c, u, _content(x))
+        v, ch = _live_save(c, u, r, new, "restore", body.note or f"back to version {body.version}", src=body.version)
+    return {"ok": True, "version": v, "changes": ch}
+
+
+@app.post("/api/live/deployments/{did}/copy")
+def live_copy(did: int, body: LiveCopyIn, u=Depends(current)):
+    """a new live quant with this one's content (stopped, its version 1) — e.g. to run it on another account"""
+    _live_user(u)
+    with udb(u) as c:
+        r = _live_editable(c, did, u["id"], write=False)
+        nm = (body.name or f"{r['name']} (copy)")[:80]
+        n = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings, status) "
+                      "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'stopped') RETURNING id",
+                      (u["id"], r["quant_id"], nm, json.dumps(r["strategy"]), r["mode"], r.get("account_id"), r["lot_mult"], json.dumps(r.get("settings") or {}))).fetchone()["id"]
+        c.execute("INSERT INTO live_versions (dep_id, version, kind, note, name, strategy, mode, account_id, lot_mult, settings) VALUES (%s, 1, 'copy', %s, %s, %s, %s, %s, %s, %s)",
+                  (n, f"copy of L{did} version {r.get('version') or 1}", nm, json.dumps(r["strategy"]), r["mode"], r.get("account_id"), r["lot_mult"],
+                   json.dumps(r.get("settings") or {})))
+        c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'version', %s::jsonb)",
+                  (n, datetime.now(fy.IST).date(), json.dumps({"version": 1, "kind": "copy", "note": f"copy of L{did} version {r.get('version') or 1}"})))
+    return {"ok": True, "id": n}
+
+
+@app.post("/api/live/deployments/{did}/backtest")
+def live_backtest(did: int, body: LiveBtIn, u=Depends(current)):
+    """a backtest of the live quant (its version now, or any version) — a NEW quant from its start date to the latest data; the live quant itself
+    never changes"""
+    _live_user(u)
+    with udb(u) as c:
+        r = _live_editable(c, did, u["id"], write=False)
+        v = body.version or int(r.get("version") or 1)
+        x = c.execute("SELECT strategy FROM live_versions WHERE dep_id = %s AND version = %s", (did, v)).fetchone()
+        if not x:
+            raise HTTPException(404, "No such version")
+    s = dict(x["strategy"])
+    s["to"] = "2099-12-31"                                       # (fit_dates keeps it inside the stored data — up to the latest day)
+    res = quant_new(QuantIn(name=f"L{did} v{v} · {r['name']}"[:80], strategy=s, run=True, fit_dates=True), u)
+    return {**res, "version": v}
+
+
+class LivePfSet(Model):
+    settings: dict
+    lot_mult: int | None = Field(None, ge=1, le=1000)
+    note: str = Field("", max_length=200)
+
+
+@app.post("/api/live/portfolios/{lid}/settings")
+def live_pf_settings(lid: int, body: LivePfSet, u=Depends(current)):
+    """the same order settings (NRML / MIS, buffers …) for every live quant of a live portfolio — each a new version; all must be stopped"""
+    _live_user(u)
+    with udb(u) as c:
+        _lpf(c, lid, u["id"])
+        ids = [x["id"] for x in c.execute("SELECT id FROM live_deployments WHERE live_pf_id = %s AND user_id = %s ORDER BY id", (lid, u["id"])).fetchall()]
+        rows = [_live_editable(c, i, u["id"]) for i in ids]
+        done = []
+        for r in rows:
+            new = _content(r)
+            new["settings"] = {**new["settings"], **body.settings}
+            if body.lot_mult is not None:
+                new["lot_mult"] = body.lot_mult
+            new = _live_check(c, u, new)
+            if not _live_diff(r, new):
+                continue
+            v, ch = _live_save(c, u, r, new, "edit", body.note)
+            done.append({"id": r["id"], "version": v, "changes": ch})
+    return {"ok": True, "changed": len(done), "of": len(ids), "items": done}
 
 
 @app.get("/api/live/deployments/{did}")
@@ -626,6 +909,10 @@ def _deploy_one(c, u, body, portfolio_id=None, live_pf_id=None):
                        body.lot_mult, json.dumps(settings), portfolio_id, live_pf_id)).fetchone()
         c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'deployed', %s::jsonb)",
                   (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult, "portfolio_id": portfolio_id})))
+        c.execute("INSERT INTO live_versions (dep_id, version, kind, note, name, strategy, mode, account_id, lot_mult, settings) "
+                  "VALUES (%s, 1, 'created', %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",       # the live quant's version 1 (2026-12-21)
+                  (r["id"], f"deployed from Q{q['id']}", name[:80], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
+                   body.lot_mult, json.dumps(settings)))
     return r["id"]
 
 
@@ -770,8 +1057,12 @@ def _dep_history(c, did, idx, mode):
         eq.append([d_, round(run_, 2)]); dd.append([d_, round(run_ - pk, 2)])
     done = [t for t in out if t["pnl"] is not None]
     txn = _txn_map(c, did)
+    vers = [(x["at"].astimezone(fy.IST).strftime("%Y-%m-%d %H:%M:%S"), x["version"]) for x in
+            c.execute("SELECT version, at FROM live_versions WHERE dep_id = %s ORDER BY version", (did,)).fetchall()]
     for t in out:
         t["txn"] = None if t.get("apart") else txn.get((t["day"], t["no"]))
+        k_ = f"{t['day']} {t.get('entry_time') or '00:00'}"
+        t["version"] = next((v_ for a_, v_ in reversed(vers) if a_[:len(k_)] <= k_), vers[0][1] if vers else 1)
     return {"trades": list(reversed(out)), "equity": eq, "drawdown": dd, "daily": [[d_, v] for d_, v in sorted(daily.items())],
             "summary": {"closed": len(done), "pnl": round(cum, 2), "won": sum(1 for t in done if t["pnl"] > 0), "lost": sum(1 for t in done if t["pnl"] < 0),
                         "max_dd": round(min([x[1] for x in dd] or [0.0]), 2)}}
@@ -846,6 +1137,10 @@ def _log_rows(c, did, idx, mode):
                 d.get("tno"), d.get("k"))
         elif kd == "live_failed":
             add(e["at"], day, "alert", "A live entry failed — the trade was not taken; no new trades today", d.get("tno"))
+        elif kd == "version":                                     # a live quant's new version (2026-12-21)
+            add(e["at"], day, "control", {"edit": f"Version {d.get('version')} saved", "restore": f"Version {d.get('version')} saved — back to version {d.get('from')}",
+                                          "copy": "Made as a copy"}.get(d.get("kind"), f"Version {d.get('version')}")
+                + (f" — {d.get('note')}" if d.get("note") else ""))
         elif kd in ("deployed", "pause", "resume", "stop", "start"):
             lm = int(d.get("lot_mult") or 1)
             add(e["at"], day, "control", {"deployed": "Deployed" + (f" · {lm}× lots" if lm > 1 else ""),
@@ -3494,7 +3789,7 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
 def live_pfs(u=Depends(current)):
     with udb(u) as c:
         lps = c.execute("SELECT id, portfolio_id, name, created_at FROM live_portfolios WHERE user_id = %s ORDER BY id DESC", (u["id"],)).fetchall()
-        deps = c.execute("SELECT id, live_pf_id, quant_id, name, mode, account_id, lot_mult, status, settings ->> 'shadow' AS shadow, started_at "
+        deps = c.execute("SELECT id, live_pf_id, quant_id, name, mode, account_id, lot_mult, status, settings ->> 'shadow' AS shadow, started_at, version "
                          "FROM live_deployments WHERE user_id = %s AND live_pf_id IS NOT NULL ORDER BY id", (u["id"],)).fetchall()
         ids = [d["id"] for d in deps]
         rows = c.execute("SELECT dep_id, day, pnl, trades FROM live_dep_days WHERE dep_id = ANY(%s) ORDER BY day", (ids,)).fetchall() if ids else []

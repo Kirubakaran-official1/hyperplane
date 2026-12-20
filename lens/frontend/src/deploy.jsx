@@ -11,6 +11,7 @@ import { CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, OUTS, SIGN, STRIK
 import { LiveData } from "./live.jsx";
 import { NotifyToggle } from "./inbox.jsx";
 import { DrawdownChart, EquityChart, TradeChart } from "./charts.jsx";
+import { QuantDetails } from "./details.jsx";
 
 // owner 2026-12-11 ("keep this as the default") — the same defaults as the server's (paper.SETTINGS)
 const DEFAULTS = { product: "NRML", entry_buffer_pct: 1, entry_cancel_s: 120, entry_retries: 3, entry_every_s: 3, exit_buffer_pct: 2, exit_retries: 5,
@@ -27,13 +28,25 @@ function Num({ id, label, k, s, set, step = 1, min, max, unit, info }) {
     <span className="dp-in"><input id={id} type="number" step={step} min={min} max={max} value={s[k] ?? ""} onChange={e => set({ ...s, [k]: e.target.value === "" ? null : +e.target.value })}/>{unit && <em>{unit}</em>}</span></label>;
 }
 
-export function DeployDialog({ quant, name, positional, onClose }) {
-  const [accs, setAccs] = useState(null), [mode, setMode] = useState("paper"), [acc, setAcc] = useState(null), [lot, setLot] = useState(1);
-  const [s, setS] = useState({ ...DEFAULTS }), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [dname, setDname] = useState("");
+// edit (2026-12-21) = a live quant (its deployment row): the same form filled with its own settings, saved as its next version; pfEdit = {lid, name, n}:
+// a live portfolio's order settings for all its quants (each a new version) — Where / Size are not shown then
+export function DeployDialog({ quant, name, positional, onClose, edit, pfEdit, onDone }) {
+  const [accs, setAccs] = useState(null), [mode, setMode] = useState(edit ? edit.mode : "paper"), [acc, setAcc] = useState(edit ? edit.account_id : null), [lot, setLot] = useState(edit ? edit.lot_mult : 1);
+  const [s, setS] = useState({ ...DEFAULTS, ...((edit && edit.settings) || {}) }), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [dname, setDname] = useState(edit ? edit.name : "");
+  const [note, setNote] = useState("");
   useEffect(() => { api("/api/brokers").then(d => setAccs((d.accounts || []).filter(a => a.role === "orders"))).catch(() => setAccs([])); }, []);
   useEffect(() => { const k = e => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
   const send = async () => {
     setBusy(true); setErr("");
+    if (edit || pfEdit) {
+      if (!edit || edit.mode !== "live" || s.shadow ? false : !window.confirm(`Save these settings for ${edit.name}? It sends REAL orders on its account when you start it.`)) { setBusy(false); return; }
+      try {
+        const r = edit ? await api(`/api/live/deployments/${edit.id}/edit`, { method: "POST", json: { name: dname.trim() || edit.name, mode, account_id: mode === "live" ? acc : null, lot_mult: lot, settings: s, note: note.trim() } })
+          : await api(`/api/live/portfolios/${pfEdit.lid}/settings`, { method: "POST", json: { settings: s, note: note.trim() } });
+        onDone && onDone(r);
+      } catch (e) { setErr(e.message); setBusy(false); }
+      return;
+    }
     try {
       const r = await api("/api/live/deployments", { method: "POST", json: { quant_id: quant, name: dname.trim() || null, mode, account_id: mode === "live" ? acc : null, lot_mult: lot, settings: s } });
       go(`/live/${r.id}`);
@@ -42,9 +55,12 @@ export function DeployDialog({ quant, name, positional, onClose }) {
   const seg = (k, opts, id) => <span className="seg sm" id={id}>{opts.map(([v, l]) => <button key={String(v)} type="button" className={s[k] === v ? "on" : ""} onClick={() => setS({ ...s, [k]: v })}>{l}</button>)}</span>;
   return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
     <div className="modal dp-modal" role="dialog" aria-label="Deploy" id="dp-modal">
-      <div className="modal-h"><h3>Deploy {name}</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+      <div className="modal-h"><h3>{edit ? <>Edit trading settings · L{edit.id} <small className="muted">version {edit.version} → {edit.version + 1}</small></>
+        : pfEdit ? <>Order settings for every quant of {pfEdit.name}</> : <>Deploy {name}</>}</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
       <div className="modal-b">
-        <div className="dp-sec"><h4>Where it trades</h4>
+        {pfEdit && <p className="muted" id="dp-pf-note">The order settings below go to all {pfEdit.n} quants of this live portfolio — each saves a new version (a quant
+          already holding them is left as it is). Lots, account and mode stay each quant's own (Edit on a quant).</p>}
+        {!pfEdit && <div className="dp-sec"><h4>Where it trades</h4>
           <div className="dp-where">
             <button type="button" id="dp-paper" className={`dp-opt ${mode === "paper" ? "on" : ""}`} onClick={() => setMode("paper")}>
               <b>Paper</b><small>Follows the live market and takes every decision, without sending anything to a broker.</small></button>
@@ -59,12 +75,12 @@ export function DeployDialog({ quant, name, positional, onClose }) {
           {mode === "live" && !s.shadow && (() => { const a = (accs || []).find(x => x.id === acc);
             return a && !a.connected ? <p className="dp-warn" id="dp-live-note">This account is not signed in today: Brokers → {a.name} → Connect (its session ends every day — SEBI's daily sign-in).</p>
               : <p className="dp-warn" id="dp-live-note">Real orders on {a ? `${a.name} ${a.client_id}` : "this account"}: entries as limit orders, the stop loss and target placed at the broker as soon as an entry fills, the trailing stop moving that stop order. The broker accepts them only from the IP registered with it.</p>; })()}
-        </div>
-        <div className="dp-sec"><h4>Size</h4>
+        </div>}
+        {!pfEdit && <div className="dp-sec"><h4>Size</h4>
           <label className="fld inl">Name<Info label="About the name">Each Deploy is its own live copy of this quant (its own account, lots and orders) — deploy it as many times as you like. Empty = the quant's name (+ #2, #3 … for more copies).</Info>
             <input id="dp-name" maxLength={80} value={dname} placeholder={name || "The quant's name"} onChange={e => setDname(e.target.value)}/></label>
           <label className="fld inl">Lot multiplier<Info label="About the lot multiplier">Every leg's lots × this number. 1 = the quant's own lots.</Info>
-            <input id="dp-lot" type="number" min={1} max={1000} value={lot} onChange={e => setLot(Math.max(1, Math.min(1000, +e.target.value || 1)))}/></label></div>
+            <input id="dp-lot" type="number" min={1} max={1000} value={lot} onChange={e => setLot(Math.max(1, Math.min(1000, +e.target.value || 1)))}/></label></div>}
         <div className="dp-sec"><h4>Entry timing</h4>
           <label className="fld inl"><span className="dp-lab">Place entry orders<Info label="About entry timing" wide>When the orders that open a position are sent: the trade's legs, an adjustment's new legs and time-of-day entries.
             <table className="info-t" id="dp-entryat-info"><thead><tr><th>Choice</th><th>Decided on</th><th>Order sent</th><th>Same as the backtest?</th></tr></thead>
@@ -75,8 +91,9 @@ export function DeployDialog({ quant, name, positional, onClose }) {
             {seg("entry_at", [["59", "1 s before (:59)"], ["00", "At the close (:00)"], ["01", "1 s after (:01)"]], "dp-entryat")}</label></div>
         <details className="dp-sec dp-adv" id="dp-adv"><summary><h4>Order settings</h4><small>used for real orders · Paper keeps them for later</small></summary>
           <div className="dp-grid">
-            <label className="fld"><span className="dp-lab">Product<Info label="About the product">Every live order goes as NRML (normal / carry forward) for now, so the broker never squares a position off by itself — Lens closes it by the quant's own rules.</Info></span>
-              <span className="chip run" id="dp-product">NRML · every order</span></label>
+            <label className="fld"><span className="dp-lab">Product<Info label="About the product">NRML (normal / carry forward, the default): the broker never squares a position off by itself — Lens closes it by the quant's own rules. MIS = intraday: the broker squares it off before the close. A positional quant (held overnight) is always NRML.</Info></span>
+              <span className="seg sm" id="dp-product">{[["NRML", "NRML"], ["MIS", "MIS"]].map(([v, l]) => <button key={v} type="button" data-p={v} className={s.product === v ? "on" : ""}
+                disabled={v === "MIS" && positional} title={v === "MIS" && positional ? "A positional quant holds overnight: NRML only" : ""} onClick={() => setS({ ...s, product: v })}>{l}</button>)}</span></label>
             <Num id="dp-ebuf" label="Entry limit buffer" k="entry_buffer_pct" s={s} set={setS} step={0.1} min={0} max={10} unit="%" info="Brokers take only limit orders from algos: an entry is a limit at the last price + this % (a sell: −), so it fills like a market order but never far away."/>
             <Num id="dp-ecancel" label="Cancel unfilled entry after" k="entry_cancel_s" s={s} set={setS} min={5} max={600} unit="s" info="An entry still open after this many seconds is cancelled and tried again (below)."/>
             <Num id="dp-eretry" label="Entry retries" k="entry_retries" s={s} set={setS} min={0} max={10} unit="times" info="How many times a cancelled entry is placed again at the new last price."/>
@@ -95,11 +112,55 @@ export function DeployDialog({ quant, name, positional, onClose }) {
               <Info label="About squaring off on a failed entry">When one leg cannot be entered (not filled, or refused by the broker), the legs already filled are closed, so no half trade is left open. The quant then looks for its next entry from the next minute — only the day's max loss stops it for the day.</Info></label>
             <Num id="dp-maxloss" label="Stop for the day after a loss of" k="day_max_loss" s={s} set={setS} min={0} unit="₹" info="Optional. Once the day's loss reaches this, the deployment closes what is open and takes no new trades today."/>
           </div></details>
+        {(edit || pfEdit) && <label className="fld inl">What did you change?<input id="dp-note" maxLength={200} value={note} placeholder="optional — the changes are listed by themselves" onChange={e => setNote(e.target.value)}/></label>}
         {err && <div className="err-box" role="alert" id="dp-err">{err}</div>}
       </div>
-      <div className="modal-f"><button type="button" className="ghost" onClick={onClose}>Cancel</button>
-        <button type="button" className="primary" id="dp-go" disabled={busy || (mode === "live" && !s.shadow && !((accs || []).find(x => x.id === acc) || {}).connected)} onClick={send}>{busy ? "Deploying…" : mode === "paper" ? "Deploy on Paper" : s.shadow ? "Deploy in Shadow" : "Deploy with real orders"}</button></div>
+      {(edit || pfEdit) ? <div className="modal-f"><button type="button" className="ghost" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary" id="dp-save" disabled={busy || (!pfEdit && mode === "live" && !acc)} onClick={send}>{busy ? "Saving…" : edit ? `Save as version ${edit.version + 1}` : "Save for all"}</button></div>
+      : <div className="modal-f"><button type="button" className="ghost" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary" id="dp-go" disabled={busy || (mode === "live" && !s.shadow && !((accs || []).find(x => x.id === acc) || {}).connected)} onClick={send}>{busy ? "Deploying…" : mode === "paper" ? "Deploy on Paper" : s.shadow ? "Deploy in Shadow" : "Deploy with real orders"}</button></div>}
     </div></div>);
+}
+
+// a live quant's versions (2026-12-21: "every change a version, go to any version … a backtest from the live"): each with what changed; View (read-only),
+// Go to this version (a new version with its content — only while stopped), Backtest (a new quant from that version)
+function Versions({ d, onClose, onChanged }) {
+  const [v, setV] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [view, setView] = useState(null);
+  const load = () => api(`/api/live/deployments/${d.id}/versions`).then(setV).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, [d.id]);
+  useEffect(() => { const k = e => e.key === "Escape" && !view && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [view]);
+  const stopped = ["stopped", "error"].includes(d.status);
+  const restore = async n => {
+    if (!window.confirm(`Go back to version ${n}? Its whole content (strategy, lots, mode, account, order settings) becomes version ${v.current + 1}; the later versions stay in the list.`)) return;
+    setBusy(true); setErr("");
+    try { await api(`/api/live/deployments/${d.id}/restore`, { method: "POST", json: { version: n } }); await load(); onChanged(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const backtest = async n => {
+    setBusy(true); setErr("");
+    const w = window.open("", "_blank");
+    try { const r = await api(`/api/live/deployments/${d.id}/backtest`, { method: "POST", json: { version: n } }); if (w) w.location = `/quants/${r.id}`; else go(`/quants/${r.id}`); }
+    catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); }
+  };
+  const open = async n => { try { const x = await api(`/api/live/deployments/${d.id}/versions/${n}`); setView(x); } catch (e) { setErr(e.message); } };
+  const KIND = { created: "Deployed", edit: "Edited", restore: "Went back", copy: "Copied" };
+  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div className="modal wide" role="dialog" aria-label="Versions" id="dp-versions">
+      <div className="modal-h"><h3>Versions · L{d.id} {d.name}</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+      <div className="modal-b">
+        <p className="muted small">Every change is a version. Going back to one makes a new version with its content{stopped ? "" : " — stop the live quant first"}. Backtest runs any version as a new quant (the live quant itself never changes).</p>
+        {!v ? <p className="muted">{err || "Loading…"}</p> : <div className="tw dp-tall"><table className="t" id="dp-ver-t"><thead><tr><th>Version</th><th>When</th><th>What</th><th>Changes</th><th className="num">Lots ×</th><th>Mode</th><th>Product</th><th/></tr></thead>
+          <tbody>{v.versions.map(x => <tr key={x.version} data-ver={x.version} className={x.version === v.current ? "dp-t1" : ""}>
+            <td><b>v{x.version}</b>{x.version === v.current && <span className="chip run" style={{ marginLeft: 6 }}>now</span>}</td>
+            <td className="mono">{hhmmss(x.at)}</td><td>{KIND[x.kind] || x.kind}</td><td className="dp-why" title={x.note}>{x.note}</td>
+            <td className="num">{x.lot_mult}</td><td>{x.mode === "paper" ? "Paper" : x.shadow ? "Shadow" : "Live"}</td><td>{x.product}</td>
+            <td><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+              <button type="button" className="ghost sm" onClick={() => open(x.version)}>View</button>
+              <button type="button" className="ghost sm" disabled={busy} onClick={() => backtest(x.version)}>Backtest</button>
+              {x.version !== v.current && <button type="button" className="ghost sm" disabled={busy || !stopped} title={stopped ? "" : "Stop it first"} onClick={() => restore(x.version)}>Go to this version</button>}</span></td></tr>)}</tbody></table></div>}
+        {err && <div className="err-box" role="alert" id="dp-ver-err">{err}</div>}
+      </div></div>
+    {view && <QuantDetails strategy={view.strategy} name={`L${d.id} · version ${view.version} · ${view.name || d.name}`} onClose={() => setView(null)}/>}
+  </div>);
 }
 
 function Chip({ st }) { const [c, l] = STATUS[st] || ["", st]; return <span className={`chip ${c}`} data-status={st}>{l}</span>; }
@@ -160,7 +221,7 @@ function Deployments() {
   const groups = {}, items = [];
   rows.forEach(r => { if (r.live_pf_id) { if (!groups[r.live_pf_id]) { groups[r.live_pf_id] = []; items.push({ g: r.live_pf_id }); } groups[r.live_pf_id].push(r); } else items.push({ r }); });
   const depRow = (r, sub) => <tr key={r.id} data-dep={r.id} className={`dp-row${sub ? " dp-sub" : ""}`} onClick={() => go(`/live/${r.id}`)}>
-        <td>{sub && <span className="dp-ind" aria-hidden="true">└</span>}<b>{r.name}</b><small className="muted"> · Q{r.quant_id}</small></td>
+        <td>{sub && <span className="dp-ind" aria-hidden="true">└</span>}<b>{r.name}</b><small className="muted"> · L{r.id} · v{r.version || 1} · from Q{r.quant_id}</small></td>
         <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip" title={r.acc_label || ""}>{r.shadow ? "Shadow · " : ""}{r.broker || "Account"} {r.client || r.account_id}</span>}
           <small className="muted"> · {r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
         <td><PhaseChip d={r}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
@@ -267,7 +328,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function RunPage({ id }) {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [ask, setAsk] = useState(null), [busy, setBusy] = useState(false);
   const [tab, setTabS] = useState(tabOf), [sq, setSq] = useState(null), [sqRun, setSqRun] = useState({}), [sqMsg, setSqMsg] = useState(null), [legLog, setLegLog] = useState(null);
+  const [editSet, setEditSet] = useState(false), [verOpen, setVerOpen] = useState(false), [saved, setSaved] = useState(() => new URLSearchParams(window.location.search).get("saved") === "1");
   const alive = React.useRef(true);
+  useEffect(() => { if (!saved) return; const u = new URL(window.location.href); u.searchParams.delete("saved"); window.history.replaceState(window.history.state, "", u); }, []);
   // owner 2026-12-15: "if any issues occurred, give the cross button to remove the warning" — hidden until its text changes (kept per deployment)
   const hideKey = `lens.dp.hide.${id}`;
   const [hid, setHid] = useState(() => { try { return JSON.parse(localStorage.getItem(`lens.dp.hide.${id}`) || "{}"); } catch { return {}; } });
@@ -280,6 +343,13 @@ function RunPage({ id }) {
   const txnOf = no => (d.txn || {})[`${d.day}:${no}`];
   const legsOpen = open.flatMap(t => t.legs.filter(l => l.exit == null && !l.failed).map(l => ({ ...l, no: t.no, txn: txnOf(t.no) })));   // (a leg never placed at the broker is never open)
   const on = ["running", "paused"].includes(d.status), live = d.mode === "live" && !(d.settings || {}).shadow;
+  const stoppedNow = ["stopped", "error"].includes(d.status) && !(d.state || {}).carry;
+  const backtestNow = async () => { setBusy(true); setErr(""); const w = window.open("", "_blank");
+    try { const r = await api(`/api/live/deployments/${id}/backtest`, { method: "POST", json: {} }); if (w) w.location = `/quants/${r.id}`; else go(`/quants/${r.id}`); }
+    catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); } };
+  const copyNow = async () => { const n = window.prompt("Name of the new live quant (a stopped copy of this one, its own version 1)", `${d.name} (copy)`); if (!n || !n.trim()) return;
+    setBusy(true); setErr(""); try { const r = await api(`/api/live/deployments/${id}/copy`, { method: "POST", json: { name: n.trim().slice(0, 80) } }); go(`/live/${r.id}`); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const act = async a => { setBusy(true); try { await api(`/api/live/deployments/${id}`, { method: "POST", json: a === "stop" && legsOpen.length ? { action: a, by: "square off all" } : { action: a } }); setAsk(null); if (a === "delete") go("/live"); else await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   // a leg squared off: the request, then its answer (the live service acts within ~2 s; up to 90 s with a slow broker)
   const square = async l => {
@@ -308,10 +378,17 @@ function RunPage({ id }) {
   return (<>
     <div className="card c-pad dp-head">
       <div className="c-h"><button type="button" className="ghost sm" onClick={() => go("/live")} aria-label="Back to Live">‹</button>
-        <h3>{d.name}</h3><span className="chip" title="The quant's id">Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<PhaseChip d={d}/>
+        <h3>{d.name}</h3><span className="chip run" id="dp-lid" title="This live quant's own id">L{d.id}</span><span className="chip" id="dp-ver" title="Its version — every change is a new version">v{d.version || 1}</span>
+        <span className="chip" title="The backtest quant it was deployed from">from Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<PhaseChip d={d}/>
         <span className="dp-acts" id="dp-acts">
           <NotifyToggle d={d} label/>
-          <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>The quant</button>
+          <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>Backtest quant</button>
+          <span className="dp-editg" id="dp-editg">
+            <button type="button" className="ghost sm" id="dp-edit-set" disabled={!stoppedNow} title={stoppedNow ? "Lots, mode / account, NRML / MIS, buffers …" : "Stop it first — a live quant is edited only while stopped"} onClick={() => setEditSet(true)}>Edit settings</button>
+            <button type="button" className="ghost sm" id="dp-edit-strat" disabled={!stoppedNow} title={stoppedNow ? "Indicators, conditions, legs, adjustments, times" : "Stop it first — a live quant is edited only while stopped"} onClick={() => go(`/live/${id}/edit`)}>Edit strategy</button>
+            <button type="button" className="ghost sm" id="dp-versions-b" onClick={() => setVerOpen(true)}>Versions</button>
+            <button type="button" className="ghost sm" id="dp-backtest" disabled={busy} title="Backtest this version as a new quant" onClick={backtestNow}>Backtest</button>
+            <button type="button" className="ghost sm" id="dp-copy" disabled={busy} title="A new stopped live quant with this one's content" onClick={copyNow}>Copy</button></span>
           {d.status === "running" && <button type="button" className="ghost sm" id="dp-pause" disabled={busy} onClick={() => setAsk("pause")}>Pause</button>}
           {d.status === "paused" && <button type="button" className="ghost sm" id="dp-resume" disabled={busy} onClick={() => act("resume")}>Resume</button>}
           {on && <button type="button" className={`ghost sm ${legsOpen.length ? "bk-danger" : ""}`} id="dp-stop" disabled={busy} onClick={() => setAsk("stop")}
@@ -324,6 +401,8 @@ function RunPage({ id }) {
           : `Live on ${d.account ? `${d.account.broker} ${d.account.client_id}` : "the broker"}: real orders — entries as limits, the stop loss at the broker as soon as an entry fills, the trailing stop moving that stop.`}
         {d.held && d.status !== "stopped" ? " Paused for today: no new trades until the next trading day." : ""}</small>
     </div>
+    {saved && <div className="note-box dp-msg" id="dp-saved"><span>Version {d.version} saved — Start again to trade it. Versions lists every change.</span>
+      <button type="button" className="x" onClick={() => setSaved(false)} aria-label="Close">×</button></div>}
     {(err || d.error) && <div className={d.stale && !err ? "note-box" : "err-box"} role="alert" id="dp-error">{err || d.error}</div>}
     {d.day_stop && hid.day_stop !== d.day_stop && <div className="note-box dp-msg" id="dp-daystop"><span>{d.day_stop}</span>
       <button type="button" className="x" id="dp-daystop-x" onClick={() => hide("day_stop", d.day_stop)} aria-label="Hide this note">×</button></div>}
@@ -382,6 +461,9 @@ function RunPage({ id }) {
           : "It is closed at its live price now."} The leg is then closed in Lens too and is never entered again; the other legs carry on.</p></div>
       <div className="modal-f"><button type="button" className="ghost" onClick={() => setSq(null)}>Cancel</button>
         <button type="button" className="primary bk-danger" id="dp-sq-ok" onClick={() => square(sq)}>Square off this leg</button></div></div></div>}
+    {editSet && <DeployDialog edit={d} positional={!!(((d.strategy || {}).options || {}).positional)} onClose={() => setEditSet(false)}
+      onDone={() => { setEditSet(false); setSaved(true); load(); }}/>}
+    {verOpen && <Versions d={d} onClose={() => setVerOpen(false)} onChanged={() => { load(); setSaved(true); }}/>}
     {legLog && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setLegLog(null)}><div className="modal wide" role="dialog" aria-label="The leg's log" id="dp-leglog">
       <div className="modal-h"><h3>Log · #{legLog.txn} Leg {legLog.leg}<small className="muted"> · {legLog.name}</small></h3><button type="button" className="x" onClick={() => setLegLog(null)} aria-label="Close">×</button></div>
       <div className="modal-b"><LogView id={id} txn={legLog.txn} leg={legLog.leg} compact/></div></div></div>}

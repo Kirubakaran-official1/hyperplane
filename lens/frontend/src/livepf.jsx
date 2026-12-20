@@ -5,7 +5,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api, inr } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart } from "./charts.jsx";
-import { LiveHistory } from "./deploy.jsx";
+import { LiveHistory, DeployDialog } from "./deploy.jsx";
 
 const kind = d => d.mode === "paper" ? "Paper" : d.shadow === "true" ? "Shadow" : "Live";
 const modeOf = ds => [...new Set(ds.map(kind))].join(" + ");
@@ -27,6 +27,7 @@ function series(ds) {
 }
 
 function Actions({ lp, reload }) {
+  const [pfSet, setPfSet] = useState(false);
   const [msg, setMsg] = useState(""), [busy, setBusy] = useState(false), [mode, setMode] = useState(""), [acc, setAcc] = useState(""), [accs, setAccs] = useState([]);
   const ds = lp.deployments, allStopped = ds.every(d => d.status === "stopped" || d.status === "error");
   useEffect(() => { api("/api/brokers").then(r => setAccs((r && (r.accounts || r)) || [])).catch(() => {}); }, []);
@@ -49,8 +50,11 @@ function Actions({ lp, reload }) {
         {accs.map(a => <option key={a.id} value={a.id}>{a.label || `${a.broker || ""} ${a.client_id || a.id}`}</option>)}</select>}
       {mode && <button type="button" className="primary sm" disabled={busy || (mode === "live" && !acc)}
         onClick={() => act("mode", { mode, account_id: acc ? +acc : null }, mode === "live" ? "Switch this live portfolio to LIVE — real orders at the broker when you start it?" : "")}>Apply</button>}
+      <button type="button" className="ghost sm" id="lpf-setall" disabled={busy} onClick={() => setPfSet(true)}>Edit settings for all</button>
       <button type="button" className="sm lnk danger" disabled={busy} onClick={() => act("delete", {}, `Delete the live portfolio “${lp.name}” and its stopped deployments? The portfolio itself and its quants stay.`)}>Delete</button></span>}
     {msg && <small className="muted">{msg}</small>}
+    {pfSet && <DeployDialog pfEdit={{ lid: lp.id, name: lp.name, n: ds.length }} onClose={() => setPfSet(false)}
+      onDone={r => { setPfSet(false); setMsg(`Saved on ${r.changed} of ${r.of} quants (each a new version)`); reload(); }}/>}
   </div>);
 }
 
@@ -70,6 +74,7 @@ function QuantAct({ d, reload }) {
       onClick={() => act("stop", `Stop ${d.name} only? The other quants of this live portfolio go on.${live ? " Its open position is closed." : ""}`)}>Stop</button>}
     {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" disabled={busy}
       onClick={() => act("start", live ? `Start ${d.name} again with REAL orders?` : "")}>Start</button>}
+    {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" title="Edit this live quant: settings, strategy, versions" onClick={() => go(`/live/${d.id}`)}>Edit</button>}
     {msg && <small className="down">{msg}</small>}</span>);
 }
 
@@ -168,7 +173,7 @@ function Detail({ lp, reload }) {
         return <tr key={d.id} className="click" style={live ? undefined : { opacity: 0.45 }} onClick={() => go(`/live/${d.id}`)}>
           <td onClick={e => e.stopPropagation()}><input type="checkbox" checked={live} aria-label={`Include ${d.name}`} disabled={live && on.length <= 1}
             onChange={() => setOff(o => { const n = new Set(o); if (n.has(d.id)) n.delete(d.id); else n.add(d.id); return n; })}/></td>
-          <td>{d.name}<small className="muted">Q{d.quant_id}</small></td><td>{kind(d)}{d.account ? ` · ${d.account}` : ""}</td><td className="num">{d.lot_mult}</td>
+          <td>{d.name}<small className="muted"> L{d.id} · v{d.version || 1} · from Q{d.quant_id}</small></td><td>{kind(d)}{d.account ? ` · ${d.account}` : ""}</td><td className="num">{d.lot_mult}</td>
           <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td>{d.status}</td><td><QuantAct d={d} reload={reload}/></td></tr>; })}</tbody></table></div></div>
     <Compound lp={lp}/>
     <LiveHistory id={lp.id} d={{ mode: "paper", settings: {} }} src={`/api/live/portfolios/${lp.id}/trades`} multi/>

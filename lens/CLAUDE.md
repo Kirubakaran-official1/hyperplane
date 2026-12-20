@@ -4994,3 +4994,36 @@ Owner's GUIDE UPDATE: "currently only Case 1 is covered … bring the other case
   block holds more than one); `QF.next()` defaults to 15 s and answers "BUSY" while another call still runs in the page (`QF.busy`; QF.done /
   QF.go / QF.check too) — a call that timed out on Claude's side keeps running. Tests: `qm6_plan.mjs`, `qf_cases_ui.py` (18: the stand-in now
   numbers per case, skips one at Add Adjustment, a BUSY second call, leg / close rows counted apart).
+
+## 2026-12-21: Live quants — each deployment its own quant (L<id>), edited while stopped, every change a version
+Owner: "the option to edit the live quant — lots, conditions, anything … Qubit makes a separate quant for each live with its id … stop, edit, restart, or
+create a new live quant from the existing one … every change a version, go to any version … from the live, create a backtest … NRML / MIS, buffers,
+every deploy setting on the live quant … the 5 live quants of the portfolio the same way". Chosen defaults: the existing deployments are converted in
+place (their trades, logs, broker tags and compounding kept); edits only while stopped (as Qubit).
+- **Data** (`paper.COMMANDS_SCHEMA`): `live_deployments.version` (default 1) and `live_versions` (dep_id, version, at, kind created / edit / restore /
+  copy, note = your words + what changed, name, strategy, mode, account_id, lot_mult, settings; row security via the deployment, `db.OWN`). Every
+  deployment gets its version 1 at start-up (an INSERT … WHERE NOT EXISTS — the in-place conversion) and `_deploy_one` writes it for new ones.
+  The deployment row already held its own strategy copy and settings; the live service rebuilds a deployment when `updated_at` changes, so an
+  edit (saved while stopped) is what the next Start trades.
+- **API** (main.py, all `_live_user`, own rows only): `POST /api/live/deployments/{id}/edit` {name, strategy, mode, account_id, lot_mult, settings,
+  note} — only when stopped / error and not holding overnight (`_live_editable`), the content checked as a deploy (`_live_check`: normalize +
+  paper_ready, `clean_settings` incl. MIS refused for positional, the account the person's) → `_live_save` (version + 1, `_live_diff` words: lots,
+  mode / account, each setting, indicators' settings, each case's conditions / adjustments / targets, each leg's SL / TP / trailing / lots, the
+  trading options), refuses "Nothing changed"; `GET …/versions`, `GET …/versions/{v}`; `POST …/restore` {version} (a NEW version with that one's
+  whole content; the current one refused); `POST …/copy` {name} (a new stopped live quant, its version 1 "copy of L… version n");
+  `POST …/backtest` {version} (a new quant "L<id> v<n> · name" from that version, its start to the latest data — `quant_new(fit_dates)`); `POST
+  /api/live/portfolios/{lid}/settings` {settings} (order settings for every quant, each a version; all must be stopped; unchanged quants skipped).
+  Trades carry `version` (the version whose time is before the trade's entry — versions change only while stopped); the log has "Version n saved —
+  …" (`live_events` kind `version`).
+- **NRML / MIS per live quant** again (`execute.Exec.product`: "MIS" → I, anything else → M; positional = NRML only); the deploy window offers both.
+- **Screens:** the live quant page shows `L<id>`, `v<n>`, "from Q…" and Backtest quant · Edit settings · Edit strategy (both disabled unless stopped) ·
+  Versions · Backtest · Copy; Edit settings = the deploy window in edit mode (`DeployDialog edit=`, "Save as version n+1", a note); Edit strategy =
+  `/live/<id>/edit` → the builder in live mode (`Builder live=`: the live copy, no folder / templates / Run backtest, "Save as version n+1" + note →
+  back with "Version n saved"); `Versions` (deploy.jsx): every version with what changed, View (`QuantDetails`), Backtest, Go to this version.
+  Lists show "L<id> · v<n> · from Q…"; the live portfolio page: Edit per quant and **Edit settings for all** (`DeployDialog pfEdit=`).
+- Tests (scratchpad): `lq_test.py` (26 API: v1 at deploy, refused while running, settings / strategy versions with words, invalid / MIS-positional /
+  nothing changed / no account / another's account refused, restore = v1's content, copy, backtest a version run to done, another person 404, the log,
+  trades tagged by version, settings for all), `lq_engine.py` (the edit changes `updated_at`; on Q732's 8 Dec v1 and the edited SL 3 % decide
+  differently and the row's decisions = the edited version's — the old replay gate skips quants whose indicators name their own script), `lq_ui.py`
+  (27 browser: chips, disabled while running, edit settings → v2, builder live mode → v3, versions / view / go back → v4 / backtest in a new tab /
+  copy, Start again disables editing, settings for all, the list, phone, console); earlier suites again: lpf_test, lpc_test, omgr_unit, lpf_ui2, lpc_ui.
