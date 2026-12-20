@@ -5050,3 +5050,10 @@ place (their trades, logs, broker tags and compounding kept); edits only while s
   Guide v8. Test `qm795.mjs` (13: only the 23 quants reading a CPR width / an at-or duration row change; Q795: the alias out, the copy with
   Narrow Range 0.018, adjustment 7 row 1 "… Is Narrow" = True, ≤ 52 min → isBelow 3121 s, no manual step, steps 1–71 as before; the fallback
   Math on a made-up quant).
+- **The manual steps from the plan (same day, owner: "in the manual steps why is it not fixed … don't use % or any other symbols in the name —
+  Qubit eliminates those symbols"):** `quantmanSteps(s, name)` is now written from `qubitPlan` — the same indicators (names as Qubit keeps them,
+  Qubit's field labels, select values, Candle Interval, Field), every case's Entry / Exit rows in Qubit's words (Is Above … Equal To, ± 1 s times,
+  durations in seconds, a CPR width as the copy's Is Narrow), legs (side, expiry, option / future, lots, spot strike or premium, Item, SL / TP
+  unit and value, trailing X / Y) with the expected leg numbers, adjustments (Close Leg n / Open Leg n), the by-hand list, Expiry and the NOTES as
+  "Good to know". Every fix to the plan reaches the manual steps too. Tests `qm_manual.mjs` (10 on all 254 quants: every Name letters / digits /
+  spaces, no "·" Lens wording or "Width %" typed into Qubit, Q795's copy / Is Narrow / 3121 seconds, both cases of Q783), `qm_ui.py` (renders).

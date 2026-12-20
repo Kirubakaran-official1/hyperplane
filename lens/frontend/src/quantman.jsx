@@ -52,75 +52,52 @@ export function mathSteps(expr) {
 }
 
 // a line: [label, value] or [label, [value, value …]] (several copyable parts in one row)
-export function quantmanSteps(s) {
-  const raw = s.indicators || [], o = s.options || {};
-  const taken = new Set(), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
-  const nm = {};
-  for (const x of raw) nm[x.id] = uniq(qmName(x.type === "prev" ? pvName(x.name || x.id, x.n) : (x.name || x.id)));
-  const inds = raw.map(x => ({ ...x, name: nm[x.id] }));            // (opText reads the Quantman names)
-  const items = [s.index, ...new Set(inds.map(x => x.script).concat((s.cases || []).flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
-  const item = k => Math.max(1, items.indexOf(k || s.index) + 1);
-  const blocks = [];
-  blocks.push({ title: "Create the quant", lines: [["Instruments", `${items.join(" - ")} (${items.length > 1 ? "Pair" : "Single"})`], ["Start date", s.from],
-    ["End date", qubitEnd(s.to) === s.to ? s.to : `${qubitEnd(s.to)} (Qubit's data ends about a month back; Lens ran to ${s.to})`]] });
-  const prevMade = {};
-  const val = (t, ctx) => {                                        // an operand as Quantman reads it (a value n candles back: its Previous value item)
-    if (t && t.ago) {
-      const n = Math.min(t.ago, PV_MAX), key = `${t.ind}|${t.out}|${n}`;
-      if (!prevMade[key]) {
-        prevMade[key] = uniq(qmName(`${nm[t.ind] || t.ind} Prev ${n}`));
-        ctx.push({ title: `Previous value · ${prevMade[key]}`, lines: [["Type", "Previous Value"], ["Name", prevMade[key]],
-          ["Indicator Name", opText({ ind: t.ind, out: t.out }, inds)], ["Period", t.ago > PV_MAX ? `${PV_MAX} (Lens reads ${t.ago} back — Quantman goes to ${PV_MAX})` : String(n)]] });
-      }
-      return prevMade[key];
-    }
-    return opText(t, inds);
+// owner 2026-12-21 ("in the manual steps why is it not fixed … don't use % or any other symbols in the name — Qubit eliminates those symbols"): the
+// manual steps are written FROM THE SAME PLAN Claude fills (qubitPlan) — every fix there (a CPR width as Is Narrow, Time Of Day / durations ± 1 s,
+// PV capped at 5, Stochastic, every case …) is here too, and every name is the one Qubit keeps (letters, digits, spaces). The leg numbers are the
+// expected ones (Qubit counts per case: the legs, then each adjustment action row).
+const OPW = { isAbove: "Is Above", isBelow: "Is Below", crossesAbove: "Crosses Above", crossesBelow: "Crosses Below", equalOrAbove: "Equal Or Above",
+  equalOrBelow: "Equal Or Below", equalTo: "Equal To" };
+const EXPW = { "1-weekly": "Current week", "2-weekly": "Next week", "1-monthly": "Current month", "2-monthly": "Next month" };
+const UNITW = { "Percent-self": "%", "Amount-self": "₹", "Points-self": "Pts" };
+export function quantmanSteps(s, name) {
+  const { plan: P, notes } = qubitPlan(s, qmName(name || s.name || "Quant"));
+  const L = v => String(v).replace(/\{L([\d.]+)\}/g, (m, n) => P.legest[n] || n);
+  const rowLines = (rows, head) => !rows.length ? [[head, "Is Empty"]] : rows.flatMap((r, k) => [
+    ...(k && r.j ? [["Join", r.j]] : []),
+    r.manual ? [`${head} ${k + 1}`, `By hand: ${L(r.manual)}`]
+      : [`${head} ${k + 1}`, [L(r.l), OPW[r.op] || r.op, r.dur ? `${r.dur[0]} ${r.dur[1]}` : r.t ? r.t : L(r.r)]]]);
+  const legLines = (g, no, pre = "") => {
+    if (g.manual) return [[`${pre}Leg ${no}`, `By hand: ${L(g.manual)}`]];
+    const strike = g.seg === "future" ? [] : g.mode === "EquityBasedStrikeIndex-" ? [`Spot based · strike ${g.strike} (0 = ATM, minus = ITM)`]
+      : g.mode ? [`${{ "PremiumBased-Nearest": "Premium nearest", "PremiumBased-GreaterThan": "Premium greater than", "PremiumBased-LesserThan": "Premium lesser than" }[g.mode] || g.mode} ${g.prem}`] : [];
+    return [[`${pre}Leg ${no}`, [g.side, EXPW[g.exp] || g.exp, g.seg === "future" ? "Future" : `Option ${g.cp}`, `${g.lots} lot${+g.lots === 1 ? "" : "s"}`, ...strike, ...(g.item != null ? [`Item ${+g.item + 1}`] : [])]],
+      ...(g.sl ? [[`Leg ${no} Stop Loss`, [UNITW[g.sl[0]] || g.sl[0], String(g.sl[1])]]] : []), ...(g.tp ? [[`Leg ${no} Take Profit`, [UNITW[g.tp[0]] || g.tp[0], String(g.tp[1])]]] : []),
+      ...(g.trail ? [[`Leg ${no} Trailing Stop Loss`, [`X ${g.trail[0]}`, `Y ${g.trail[1]}`]]] : [])];
   };
-  for (const x of inds) {
-    const ctx = [];
-    if (x.type === "math") {
-      const steps = mathSteps(exprOf(x));
-      const sn = steps.map((_, k) => k === steps.length - 1 ? x.name : uniq(`${x.name} ${k + 1}`));
-      const label = r => r.s != null ? sn[r.s] : val(r.o, ctx);
-      const parts = steps.map(st => [label(st.a), label(st.b)]);
-      blocks.push(...ctx);
-      steps.forEach((st, k) => blocks.push({ title: `Math · ${sn[k]}${steps.length > 1 ? ` (step ${k + 1} of ${steps.length})` : ""}`,
-        lines: [["Type", "Math"], ["Name", sn[k]], ["Math", [parts[k][0], QSIGN[st.op], parts[k][1]]]] }));
-      continue;
-    }
-    if (x.type === "prev") {
-      blocks.push({ title: `Previous value · ${x.name}`, lines: [["Type", "Previous Value"], ["Name", x.name], ["Indicator Name", opText({ ind: x.of, out: x.out }, inds)],
-        ["Period", x.n > PV_MAX ? `${PV_MAX} (Lens reads ${x.n} back — Quantman goes to ${PV_MAX})` : String(x.n)]] });
-      continue;
-    }
-    if (x.type === "signal") {
-      blocks.push({ title: `Signal · ${x.name}`, lines: [["Type", "Signal"], ["Name", x.name], ...condLines(x.cond, inds, 0)] });
-      continue;
-    }
-    const fld = x.source === "fut" ? "Future" : x.source === "opt" ? "Option" : "Equity";
-    const ps = Object.entries(x.params || {}).filter(([p]) => !(x.type === "stochastic" && p === "k_smooth"))
-      .map(([p, v]) => [(KINDS[x.type] || [0, 0, {}])[2][p] || p, String(CHOICE_L[v] && typeof v === "string" ? CHOICE_L[v] : v)]);
-    blocks.push({ title: `${TYPE(x.type)} · ${x.name}`, lines: [["Type", TYPE(x.type)], ["Name", x.name], ...ps,
-      ["Fields", `${fld} ${x.source === "opt" && x.option ? `${EXP_TXT[x.option.expiry]} · ${STRIKE_TXT(x.option.strike)} ${x.option.cp}` : `Item ${item(x.script)}`}`],
-      ...(DAILY.includes(x.type) ? [] : [["Candle Interval", (TF.find(t => t[0] === x.tf) || [0, `${x.tf} minutes`])[1]]]),
-      ["Chart Type", x.chart === "heikin_ashi" ? "Heikin Ashi" : "Candle"]] });
+  const blocks = [];
+  blocks.push({ title: "Create the quant", lines: [["Run Name", P.name], ["Instruments", `${P.inst.join(" - ")} (${P.inst.length > 1 ? "Pair" : "Single"})`], ["Start date", P.from],
+    ["End date", P.to === s.to ? P.to : `${P.to} (Qubit's data ends about a month back; Lens ran to ${s.to})`], ...(P.feat.length ? [["Features (tick)", P.feat]] : [])] });
+  for (const x of P.inds) {
+    if (x.manual) { blocks.push({ title: `By hand · ${x.name}`, lines: [["Do this", L(x.manual)]] }); continue; }
+    if (x.math) { blocks.push({ title: `Math · ${x.name}`, lines: [["Type", "Math"], ["Name", x.name], ["Math", x.math.map(String)]] }); continue; }
+    if (x.pv) { blocks.push({ title: `PV · ${x.name}`, lines: [["Type", "PV (Previous Value)"], ["Name", x.name], ["Indicator Name", x.pv[0]], ["Period", String(x.pv[1])]] }); continue; }
+    if (x.sig) { blocks.push({ title: `Signal · ${x.name}`, lines: [["Type", "Signal"], ["Name", x.name], ...rowLines(x.sig, "Condition")] }); continue; }
+    blocks.push({ title: `${x.opt} · ${x.name}`, lines: [["Type", x.opt], ["Name", x.name], ...Object.entries(x.fields || {}).map(([k, v]) => [k, String(v)]),
+      ...(x.sels && x.sels.length ? [["Options (selects)", x.sels.map(String)]] : []), ...(x.iv ? [["Candle Interval", x.iv]] : []),
+      ...(x.hhmm ? [["Start · End", [`${x.hhmm[0].join(":")}`, `${x.hhmm[1].join(":")}`]]] : []), ["Field", x.field || "Equity (default)"]] });
   }
-  (s.cases || []).forEach((c, ci) => {
-    const cn = c.name || `Case ${ci + 1}`;
-    blocks.push({ title: `${cn} · Entry When`, lines: condLines(c.entry, inds, ci), note: hasMix(c.entry) ? "AND / OR are read left to right (as Quantman)." : null });
-    blocks.push({ title: `${cn} · Exit When`, lines: condLines(c.exit, inds, ci), note: hasMix(c.exit) ? "AND / OR are read left to right (as Quantman)." : null });
-    blocks.push({ title: `${cn} · Legs`, lines: c.legs.flatMap((l, i) => legLines(l, i + 1)) });
-    if (c.targets && (c.targets.sl || c.targets.tp)) blocks.push({ title: `${cn} · Transaction targets`, lines: [["StopLoss", pct(c.targets.sl) || "—"], ["StopGain", pct(c.targets.tp) || "—"]] });
-    let nx = c.legs.length;
-    const all = caseLegs(c);
-    (c.adjustments || []).forEach((a, k) => blocks.push({ title: `${cn} · Adjustment ${k + 1}${a.name && a.name !== `Adjustment ${k + 1}` ? ` · ${a.name}` : ""}`,
-      lines: [...condLines(a.when, inds, ci, "Adjust When"), ...(a.actions || []).flatMap(x => x.do === "close"
-        ? [["Close Leg", `Leg ${x.leg}${all.find(m => m.no === x.leg) ? ` (${all.find(m => m.no === x.leg).desc})` : ""}`]] : legLines(x.leg, ++nx, "Open "))] }));
+  P.cases.forEach((c, ci) => {
+    const cn = `Case ${ci + 1}`, C = ci + 1;
+    blocks.push({ title: `${cn} · Entry When`, lines: rowLines(c.entry, "Condition"), note: ci ? `Add Case (not Copy Case), then select ${cn}.` : null });
+    blocks.push({ title: `${cn} · Exit When`, lines: rowLines(c.exit, "Condition") });
+    blocks.push({ title: `${cn} · Legs`, lines: c.legs.flatMap((g, k) => legLines(g, P.legest[`${C}.${k + 1}`] || k + 1)) });
+    c.adj.forEach((a, k) => blocks.push({ title: `${cn} · Adjustment ${k + 1}`, lines: [...rowLines(a.when, "Adjust When"),
+      ...a.acts.flatMap(x => x.close ? [["Close Leg", `${cn} Leg ${L(x.close)}`]] : legLines(x.open, P.legest[x.key] || x.no, "Open "))] }));
   });
-  // (Qubit has no fills or 09:15 setting — owner's screen guide 2026-12-13; only the daily targets are entered)
-  if (o.daily && (o.daily.sl || o.daily.tp)) blocks.push({ title: "Daily targets", lines: [["Daily StopLoss", `₹${o.daily.sl || "—"}`], ["Daily StopGain", `₹${o.daily.tp || "—"}`]] });
-  blocks.push({ title: "Expiry", lines: [["Strategy Type", o.positional ? `Positional · close ${o.positional.days_before} day(s) before expiry` : "Intraday"],
-    ["Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`], ["Max Transactions Per Day", String(o.max_trades_per_day ?? "—")]] });
+  if (P.manual.length) blocks.push({ title: "Also set by hand", lines: P.manual.map((m, k) => [`${k + 1}`, L(m)]) });
+  blocks.push({ title: "Expiry", lines: [["Trade During", `${P.exp.sh}:${P.exp.sm} - ${P.exp.eh}:${P.exp.em}`], ["Max Transactions Per Day", String(P.exp.max)]] });
+  if (notes.length) blocks.push({ title: "Good to know (nothing to enter)", lines: notes.map((n, k) => [`${k + 1}`, n]) });
   return blocks;
 }
 
@@ -473,7 +450,7 @@ function Val({ v, k, copied, setCopied }) {
 // owner 2026-12-13 ("I click and get the quant information + the prompt that can take over the screen and create the quant in Qubit"): Copy for
 // Claude = the rules + the learned screen guide (quantman-guide.js) + these steps (owner 2026-12-14: one button only — the "Teach Claude" button was removed)
 export function QuantmanGuide({ strategy, name, lens, onClose }) {
-  const blocks = useMemo(() => quantmanSteps(strategy), [strategy]);
+  const blocks = useMemo(() => quantmanSteps(strategy, name), [strategy, name]);
   const [done, setDone] = useState({}), [copied, setCopied] = useState(null);
   const text = b => `${b.title}\n${b.lines.map(([l, v]) => `${l}: ${Array.isArray(v) ? v.join(" ") : v}`).join("\n")}`;
   const qmn = qmName(name);
