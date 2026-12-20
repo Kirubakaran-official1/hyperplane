@@ -5041,3 +5041,12 @@ place (their trades, logs, broker tags and compounding kept); edits only while s
   day's max loss — in words). Header button `#dp-details` on the live quant page; Versions → View shows that version's own settings; the live
   portfolio page's quant rows open the live quant (Open / Edit). Test `lqd_ui.py` (11: the strategy sections word for word = the backtest quant's
   window, the live settings, a version's own settings, phone, console).
+- **v8, Q795's fill (same day):** Qubit's Math offers a CPR's Pivot, BC, TC, R 1–R 5, S 1–S 5 only. `qubitPlan`: a case row "CPR width below /
+  at or below / above / at or above a number" (the width directly, or a Math that is just one CPR's width — `wAlias`) → a copy of that CPR with
+  Narrow (Wide) Range = the number (`wCopy`, appended to the indicators, a NOTES line) and the row "<copy> Is Narrow / Is Wide" equalTo True; the
+  alias Math is left out when only such rows read it (`aliasNeed`); a width read any other way (another Math, a Signal, against an indicator) →
+  three Math items TC − BC, ÷ Pivot, × 100 after the CPR (`wNeed`, label `<cpr> Width`, a NOTES line: Lens's TC is the upper edge, Qubit's may sit
+  below BC). Duration rows "at or below / at or above N minutes" → isBelow / isAbove N × 60 ± 1 seconds; QF's unit select matches "second(s)".
+  Guide v8. Test `qm795.mjs` (13: only the 23 quants reading a CPR width / an at-or duration row change; Q795: the alias out, the copy with
+  Narrow Range 0.018, adjustment 7 row 1 "… Is Narrow" = True, ≤ 52 min → isBelow 3121 s, no manual step, steps 1–71 as before; the fallback
+  Math on a made-up quant).

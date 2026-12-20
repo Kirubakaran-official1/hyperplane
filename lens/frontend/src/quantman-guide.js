@@ -7,7 +7,7 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 7,
+  version: 8,
   learned: "2026-12-21",
   // only for steps done by hand (the program does the rest)
   text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
@@ -29,7 +29,10 @@ export const QM_GUIDE = {
 - Time Of Day offers only equalTo / isAbove / isBelow: "at or below T" = isBelow T + 1 second, "at or above T" = isAbove T − 1 second (the plan
   already does it).
 - "Case N Leg M Duration After Entry" (and After Exit): the operator select (isAbove / isBelow) comes first, then a number box and a unit select
-  (hours / minutes / seconds).
+  (hours / minutes / seconds). "At or below N minutes" is planned as isBelow N × 60 + 1 seconds, "at or above N" as isAbove N × 60 − 1 seconds.
+- In a Math item a CPR offers only Pivot, BC, TC, R 1–R 5 and S 1–S 5 (no Width %, no Is Wide / Is Narrow). The plan turns "CPR width below /
+  above a number" into a copy of that CPR with Narrow / Wide Range = the number and its "Is Narrow" / "Is Wide" = True in the row (Is Wide /
+  Is Narrow exist in the condition list); any other use of the width is built as (TC − BC) ÷ Pivot × 100 in three Math items.
 - Act on the VISIBLE dialog only; refs change when a dialog opens or closes — find them again. Click options by their exact text.
 - React boxes: a number / text box = focus, type with the keyboard, click a blank spot in the dialog (Tab can jump into a dropdown).
   Native selects = form_input(ref, VALUE). Searchable boxes = click, type a word, click the option with exactly that text.

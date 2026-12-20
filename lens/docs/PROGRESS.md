@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-21 **Copy for Claude v8**: CPR width rows → a CPR copy's Is Narrow / Is Wide (Qubit's Math has no width); at-or duration rows in seconds ± 1.
 - 2026-12-21 **View details on every live quant**: the backtest quant's window + a Live settings card (mode, account, lots, NRML / MIS, entry timing, buffers …); versions show their own settings.
 - 2026-12-21 **Entry timing :59** is the default for every quant; all existing live quants (running ones too) set to :59, each as a version.
 - 2026-12-21 **Live quants**: each deployment its own quant L<id> with versions — edit settings (lots, mode, NRML / MIS, buffers) and the strategy (the builder) while stopped, every change a version, go to any version, backtest any version, copy; live portfolio settings for all. Existing deployments converted in place.

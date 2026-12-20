@@ -187,6 +187,37 @@ export function qubitPlan(s, name) {
   if (inst.length > 2) notes.push(`This quant reads ${inst.length} instruments (${inst.join(", ")}); the plan sets only the first two — set the rest by hand.`);
   const itemOf = sc => (!sc || sc === s.index) ? 1 : inst.indexOf(sc) + 1;
   const inds = [], label = {}, bool = new Set();             // label[id|out] = the text the condition list shows; bool = true / false items
+  // the CPR width (GUIDE UPDATE 2026-12-21, Q795: Qubit's Math offers a CPR's Pivot, BC, TC, R 1–R 5, S 1–S 5 only — no Width %, no Is Wide /
+  // Is Narrow). A case row "width below / above a number" → a copy of that CPR with Narrow (Wide) Range = the number, read as its Is Narrow (Is Wide)
+  // = True — the test Lens's own narrow / wide flags map to. A width read any other way → TC − BC, ÷ Pivot, × 100 (three Math items, a NOTES line:
+  // Lens's TC is the upper edge, Qubit's may sit below BC). A Math that is just one CPR's width is an alias of it (left out when only such rows read it).
+  const W_OPS = { below: "narrow", at_or_below: "narrow", above: "wide", at_or_above: "wide" };
+  const isW = o => !!(o && !o.ago && o.ind && byId[o.ind] && byId[o.ind].type === "cpr" && o.out === "width");
+  const wAlias = {};
+  for (const x of raw) if (x.type === "math") { const e = exprOf(x); if (e.length === 1 && isW(e[0])) wAlias[x.id] = e[0].ind; }
+  const wOf = o => !o || o.ago ? null : isW(o) ? o.ind : (o.ind && wAlias[o.ind]) || null;
+  const wRow = t => !!(t && W_OPS[t.op] && wOf(t.left) && t.right && "num" in t.right && +t.right.num >= 0);
+  const wNeed = new Set(), aliasNeed = new Set();           // CPRs whose width is read another way; aliases read another way
+  const eachOp = (v, f) => { if (Array.isArray(v)) v.forEach(y => eachOp(y, f)); else if (v && typeof v === "object") { if ("ind" in v) f(v); Object.values(v).forEach(y => eachOp(y, f)); } };
+  const seeOther = o => { if (isW(o)) wNeed.add(o.ind); if (o.ind && wAlias[o.ind]) aliasNeed.add(o.ind); };
+  cases.flatMap(c => [c.entry, c.exit, ...(c.adjustments || []).map(a => a.when)]).flatMap(x => (x && x.terms) || [])
+    .forEach(t => { if (!wRow(t)) eachOp([t.left, t.right], seeOther); });
+  raw.forEach(x => { if (!wAlias[x.id]) eachOp([x.expr, x.left, x.right, x.cond, x.type === "prev" ? { ind: x.of, out: x.out } : null], seeOther); });
+  cases.forEach(c => c.legs.concat((c.adjustments || []).flatMap(a => (a.actions || []).filter(y => y.do === "open").map(y => y.leg)))
+    .forEach(l => l.strike && l.strike.ind && seeOther({ ind: l.strike.ind })));
+  Object.keys(wAlias).forEach(a => { if (aliasNeed.has(a)) wNeed.add(wAlias[a]); });
+  const wMade = {};
+  const wCopy = (cid, side, k) => {
+    const key = `${cid}|${side}|${k}`;
+    if (!wMade[key]) {
+      const x = byId[cid], q = Q_IND.cpr, nm = uniq(qmName(`${x.name} ${side === "narrow" ? "Narrow" : "Wide"} ${k}`));
+      const it = { opt: q[0], search: q[1], name: nm, fields: q[2]({ ...(x.params || {}), [side]: k }), sels: q[3](x.params || {}).filter(Boolean) };
+      const fl = fieldOf(x); if (fl) it.field = fl;
+      inds.push(it); wMade[key] = nm;
+      notes.push(`Lens tests the CPR width of "${x.name}" ${side === "narrow" ? "below" : "above"} ${k}; Qubit has no CPR width, so the plan adds "${nm}" (the same CPR with ${side === "narrow" ? "Narrow" : "Wide"} Range ${k}) and reads its Is ${side === "narrow" ? "Narrow" : "Wide"} — the same test as long as Qubit's ${side} rule is the width % ${side === "narrow" ? "below" : "above"} that range.`);
+    }
+    return wMade[key];
+  };
   const lab = (id, out) => label[`${id}|${out}`];
   const fieldOf = x => {
     const it = itemOf(x.script);
@@ -219,7 +250,11 @@ export function qubitPlan(s, name) {
     const l = lab(t.ind, t.out) ?? lab(t.ind, "*");
     return [l ?? `${x.name} ${OUTS[t.out] || t.out}`, bool.has(`${t.ind}|${t.out}`) || bool.has(`${t.ind}|*`)];
   };
-  const row = (t, j, ci) => {
+  const row = (t, j, ci, sig) => {
+    if (!sig && wRow(t)) {                                    // the CPR width against a number → a CPR copy's Is Narrow / Is Wide (above)
+      const side = W_OPS[t.op], nm = wCopy(wOf(t.left), side, +t.right.num);
+      const r0 = { l: `${nm} Is ${side === "narrow" ? "Narrow" : "Wide"}`, op: "equalTo", r: "True" }; if (j) r0.j = j; return r0;
+    }
     const [l, lb] = operand(t.left, ci);
     const r = { l }; if (j) r.j = j;
     if (UNARY.includes(t.op) || (lb && t.op === "equal" && t.right && "num" in t.right && [0, 1].includes(t.right.num))) {
@@ -235,16 +270,20 @@ export function qubitPlan(s, name) {
     r.op = Q_OP[t.op];
     if (!r.op) return { manual: `Row "${l} ${t.op} …": operator not known in Qubit — STOP and ask`, j };
     if (t.left && "leg" in t.left && (t.left.field === "since_entry" || t.left.field === "since_exit")) {
-      // GUIDE UPDATE 2026-12-20: the right side is a number box + a unit select (hours / minutes / seconds); only isAbove / isBelow
-      if (!["isAbove", "isBelow"].includes(r.op) || !t.right || !("num" in t.right))
-        return { manual: `Row "${l} ${cmp(t.op)} ${opnd(t.right, raw, ci)}": Qubit's duration rows take only Is above / Is below a number of minutes — STOP and ask`, j };
-      r.dur = [String(t.right.num), "minutes"]; return r;
+      // GUIDE UPDATE 2026-12-20: the right side is a number box + a unit select (hours / minutes / seconds); only isAbove / isBelow.
+      // 2026-12-21 (Q795): "at or below N minutes" = isBelow N min + 1 s, "at or above N" = isAbove N min − 1 s — in seconds (as Time Of Day)
+      const m = { above: ["isAbove", 0], below: ["isBelow", 0], at_or_above: ["isAbove", -1], at_or_below: ["isBelow", 1] }[t.op];
+      if (!m || !t.right || !("num" in t.right))
+        return { manual: `Row "${l} ${cmp(t.op)} ${opnd(t.right, raw, ci)}": Qubit's duration rows take only Is above / Is below a number — STOP and ask`, j };
+      r.op = m[0];
+      r.dur = m[1] ? [String(Math.max(0, Math.round(+t.right.num * 60) + m[1])), "seconds"] : [String(t.right.num), "minutes"];
+      return r;
     }
     if (t.right && "time" in t.right) r.t = `${t.right.time}:00`;
     else r.r = operand(t.right, ci)[0];
     return r;
   };
-  const rows = (c, ci) => (c && c.terms || []).map((t, k) => row(t, k ? c.joins[k - 1] : null, ci));
+  const rows = (c, ci, sig) => (c && c.terms || []).map((t, k) => row(t, k ? c.joins[k - 1] : null, ci, sig));
   // indicators, in order (a Math of several signs → one Math per sign, the last keeps the name)
   for (const r0 of raw) {
     const x = byId[r0.id], p = x.params || {};
@@ -252,6 +291,7 @@ export function qubitPlan(s, name) {
     const extra = [];
     if (x.source === "opt") extra.push("an option's prices (field: the option)");
     if (x.chart === "heikin_ashi") extra.push("Chart Type Heikin Ashi");
+    if (wAlias[x.id] && !aliasNeed.has(x.id)) continue;           // only "width below / above a number" rows read it — they read a CPR copy
     if (x.type === "math") {
       const steps = mathSteps(exprOf(x)), sn = steps.map((_, k) => k === steps.length - 1 ? x.name : uniq(`${x.name} ${k + 1}`));
       const side = r => r.s != null ? sn[r.s] : operand(r.o)[0];
@@ -265,7 +305,7 @@ export function qubitPlan(s, name) {
       label[`${x.id}|*`] = `${x.name} ${src}`; continue;
     }
     if (x.type === "signal") {
-      const sr = rows(x.cond, 0);
+      const sr = rows(x.cond, 0, true);
       inds.push(sr.some(r => r.manual) ? { name: x.name, manual: `Add Indicator "Signal" named ${x.name}, true when: ${condText(x.cond, raw, 0)} — ${sr.filter(r => r.manual).map(r => r.manual).join("; ")}` }
         : { opt: "Signal", search: "Signal", name: x.name, sig: sr });
       label[`${x.id}|*`] = x.name; bool.add(`${x.id}|*`); continue;
@@ -298,6 +338,13 @@ export function qubitPlan(s, name) {
     else for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;   // (Ichimoku: outputs not seen yet)
     if (!q[4] || !Object.keys(q[4]).length) label[`${x.id}|*`] = x.name;
     if (x.type === "cpr") { bool.add(`${x.id}|wide`); bool.add(`${x.id}|narrow`); }
+    if (x.type === "cpr" && wNeed.has(x.id)) {                    // its width read another way: TC − BC, ÷ Pivot, × 100
+      const a = uniq(`${x.name} TC BC`), b = uniq(`${x.name} TC BC P`), w = uniq(`${x.name} Width`);
+      inds.push({ opt: "Math", search: "Math", name: a, math: [`${x.name} TC`, "-", `${x.name} BC`] },
+        { opt: "Math", search: "Math", name: b, math: [a, "/", `${x.name} Pivot`] }, { opt: "Math", search: "Math", name: w, math: [b, "*", "100"] });
+      label[`${x.id}|width`] = w;
+      notes.push(`Qubit's Math has no CPR width: "${w}" is worked out as (TC − BC) ÷ Pivot × 100. Lens's TC is the upper edge (the width is never below 0); if Qubit's TC can sit below BC, "${w}" is negative on those days.`);
+    }
   }
   if (misnamed.length) notes.push(`Names that differ from their settings (the plan keeps Lens's settings and the names as they are — the name only labels it): ${misnamed.join("; ")}.`);
   // every case (GUIDE UPDATE 2026-12-21: "never write 'add the other cases by hand'"): each its own Entry / Exit rows, legs and adjustments; the

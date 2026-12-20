@@ -137,7 +137,8 @@
       const g = dlg(), box = [...g.querySelectorAll("input")].filter(i => vis(i) && i.type !== "checkbox" && i.placeholder !== "Select an option...").pop();
       await typ(box, r.dur[0], "duration");
       const us = [...g.querySelectorAll("select")].filter(x => [...x.options].some(o => /^minutes?$/i.test(txt(o)) || /^minutes?$/i.test(o.value))).pop();
-      const o = us && [...us.options].find(o => new RegExp("^" + r.dur[1] + "$", "i").test(txt(o)) || new RegExp("^" + r.dur[1] + "$", "i").test(o.value));
+      const ure = new RegExp("^" + r.dur[1].replace(/s$/, "") + "s?$", "i");          // "seconds" / "second", "minutes" / "minute"
+      const o = us && [...us.options].find(o => ure.test(txt(o)) || ure.test(o.value));
       if (!o) throw Error("the duration's unit select (hours / minutes / seconds) was not found — set " + r.dur[1] + " by hand");
       await pickSel(us, o.value, "duration unit");
     } else if (r.t) {
