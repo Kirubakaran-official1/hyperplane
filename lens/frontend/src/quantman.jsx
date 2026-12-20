@@ -156,9 +156,13 @@ const Q_IND = {       // Lens type → [option text, search word, fields(params)
   psar: ["Parabolic SAR", "Parabolic", p => ({ Start: p.start, Increment: p.increment, Max: p.maximum }), () => [], { value: "" }, true],
   // 2026-12-15 (the extension filled Q648): Name, Candle Interval, "Length", Field, "Lag" select true / false (default false); outputs Upper / Lower
   donchian: ["Don Chian Channel", "Don Chian", p => ({ Length: p.period }), p => [p.lag === "yes" ? "true" : "false"], { upper: "Upper", lower: "Lower" }, true],
+  // 2026-12-21 (GUIDE UPDATE): "Period" = Lens's No of candles, "Signal Period"; no smoothing field (said in NOTES when Lens smooths); outputs "<name> K" / "D"
+  stochastic: ["Stochastic Oscillator", "Stochastic", p => ({ Period: p.k_period, "Signal Period": p.d_period }), () => [], { k: "K", d: "D" }, true],
+  // fields "Rsi Period", "Stochastic Period", "K Period", "D Period"; outputs "<name> K" / "D" (no "%"); Qubit can keep its defaults → QF checks the card
+  stoch_rsi: ["Stochastic RSI", "Stochastic", p => ({ "Rsi Period": p.rsi_period, "Stochastic Period": p.stoch_period, "K Period": p.k_smooth, "D Period": p.d_period }), () => [], { k: "K", d: "D" }, true],
 };
 // in Qubit's list, but their fields were not seen yet → a MANUAL step with the option text
-const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)", stochastic: "Stochastic Oscillator", stoch_rsi: "Stochastic RSI",
+const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)",
   halftrend: "Half Trend", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
 const Q_OP = { above: "isAbove", below: "isBelow", crosses_above: "crossesAbove", crosses_below: "crossesBelow", at_or_above: "equalOrAbove",
   at_or_below: "equalOrBelow", equal: "equalTo" };
@@ -197,7 +201,7 @@ export function qubitPlan(s, name) {
     if (!t) return ["?"];
     if ("num" in t) return [String(t.num)];
     if ("clock" in t) return ["Time Of Day"];
-    if ("leg" in t) return [`Case ${(ci || 0) + 1} Leg ${legNo(t.leg)} ${Q_LEG[t.field] || t.field}`, Q_BOOL_LEG.includes(t.field)];
+    if ("leg" in t) return [`Case ${(ci || 0) + 1} Leg {L${(ci || 0) + 1}.${t.leg}} ${Q_LEG[t.field] || t.field}`, Q_BOOL_LEG.includes(t.field)];
     if (t.ago) {                                            // a value n candles back → a PV (Previous Value) item first
       const n = Math.min(t.ago, PV_MAX), key = `${t.ind}|${t.out}|${n}`;
       if (!pvMade[key]) {
@@ -215,14 +219,18 @@ export function qubitPlan(s, name) {
     const l = lab(t.ind, t.out) ?? lab(t.ind, "*");
     return [l ?? `${x.name} ${OUTS[t.out] || t.out}`, bool.has(`${t.ind}|${t.out}`) || bool.has(`${t.ind}|*`)];
   };
-  let legMap = {};
-  const legNo = n => legMap[n] || n;
   const row = (t, j, ci) => {
     const [l, lb] = operand(t.left, ci);
     const r = { l }; if (j) r.j = j;
     if (UNARY.includes(t.op) || (lb && t.op === "equal" && t.right && "num" in t.right && [0, 1].includes(t.right.num))) {
       if (!lb) return { manual: `Row "${l} ${t.op === "is_true" ? "is true" : "is false"}": ${l} is not a true / false item in Qubit — STOP and ask`, j };
       r.op = "equalTo"; r.r = (t.op === "is_true" || (t.op === "equal" && t.right.num === 1)) ? "True" : "False"; return r;
+    }
+    if (t.left && "clock" in t.left && t.right && "time" in t.right) {
+      // GUIDE UPDATE 2026-12-21: Time Of Day offers only equalTo / isAbove / isBelow — "≤ T" = isBelow T + 1 s, "≥ T" = isAbove T − 1 s
+      const op = { equal: "equalTo", above: "isAbove", below: "isBelow", at_or_above: "isAbove", at_or_below: "isBelow" }[t.op];
+      if (!op) return { manual: `Row "Time Of Day ${cmp(t.op)} ${t.right.time}": Qubit's Time Of Day takes only equal to / is above / is below — STOP and ask`, j };
+      r.op = op; r.t = secShift(t.right.time, t.op === "at_or_below" ? 1 : t.op === "at_or_above" ? -1 : 0); return r;
     }
     r.op = Q_OP[t.op];
     if (!r.op) return { manual: `Row "${l} ${t.op} …": operator not known in Qubit — STOP and ask`, j };
@@ -283,6 +291,8 @@ export function qubitPlan(s, name) {
     if (q[5]) it.iv = iv;
     if (field) it.field = field;
     if (x.type === "candle_at") it.hhmm = [p.start || "09:15", p.end || "09:16"].map(h => h.split(":"));
+    if (x.type === "stoch_rsi") it.verify = Object.values(it.fields).map(String);   // Qubit can keep its defaults: QF reads the card after Save
+    if (x.type === "stochastic" && +p.k_smooth > 1) notes.push(`"${x.name}" smooths %K over ${p.k_smooth} candles in Lens; Qubit's Stochastic Oscillator has no smoothing field — results can differ.`);
     inds.push(it);
     if (q[4]) for (const [out, l] of Object.entries(q[4])) label[`${x.id}|${out}`] = l ? `${x.name} ${l}` : x.name;
     else for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;   // (Ichimoku: outputs not seen yet)
@@ -290,7 +300,10 @@ export function qubitPlan(s, name) {
     if (x.type === "cpr") { bool.add(`${x.id}|wide`); bool.add(`${x.id}|narrow`); }
   }
   if (misnamed.length) notes.push(`Names that differ from their settings (the plan keeps Lens's settings and the names as they are — the name only labels it): ${misnamed.join("; ")}.`);
-  // legs (Qubit numbers EVERY adjustment action row — a close too — after the case's legs; Lens numbers only the opened legs)
+  // every case (GUIDE UPDATE 2026-12-21: "never write 'add the other cases by hand'"): each its own Entry / Exit rows, legs and adjustments; the
+  // indicators are one shared list (above). Qubit numbers EVERY leg row of the run on one count across the cases — each case's legs, then each
+  // adjustment action row (a close too) — e.g. Leg 2, 4, 5, 7: every leg is written {L<case>.<Lens leg number>} and QF puts in the number
+  // Qubit gives the row (QF.legmap); `legest` = the expected number when QF could not read it.
   const legOf = (l, ci) => {
     const L = { seg: l.segment === "future" ? "future" : "option", exp: Q_EXP[l.expiry], lots: l.lots, side: l.action === "sell" ? "Sell" : "Buy" };
     const why = [];
@@ -308,24 +321,30 @@ export function qubitPlan(s, name) {
     if (l.reentry) why.push(`Re-Entry: ${(RE_OPTS.find(r => r[0] === `${l.reentry.after}:${l.reentry.mode}`) || [0, ""])[1]}, ${l.reentry.times} times`);
     return [L, why];
   };
-  const multi = cases.length > 1;
-  if (multi) notes.push(`This quant has ${cases.length} cases; the plan fills Case 1 only — add the others by hand ("+ Add Case").`);
-  if (multi && o.cases === "parallel") notes.push("In Lens these cases run in parallel (each on its own, trades can overlap) — set Qubit the same way if it offers it, else results differ.");
-  const c = cases[0] || { legs: [], entry: null, exit: null, adjustments: [] };
-  // an opened leg is written {Ln} (n = Lens's number): QF reads the number Qubit gives its row and puts it in (the owner's fill: a number can be skipped)
-  legMap = {}; let qn = c.legs.length, ln = c.legs.length;
-  c.legs.forEach((_, k) => { legMap[k + 1] = k + 1; });
-  const adjPlan = (c.adjustments || []).map(a => ({ a, acts: (a.actions || []).map(x => { qn++; let lens = null; if (x.do === "open") { lens = ++ln; legMap[lens] = `{L${lens}}`; } return { x, no: qn, lens }; }) }));
-  const legs = c.legs.map(l => { const [L, why] = legOf(l); if (why.length) manual.push(`Leg: ${why.join("; ")}`); return L; });
-  const adj = adjPlan.map(({ a, acts }) => ({
-    when: rows(a.when, 0),
-    acts: acts.map(({ x, no, lens }) => x.do === "close" ? { close: legNo(x.leg), no } : (() => { const [L, why] = legOf(x.leg); if (why.length) manual.push(`Leg {L${lens}}: ${why.join("; ")}`); return { open: L, no, lens }; })()),
-  }));
+  const legest = {}; let qn = 0;
+  const caseOut = cases.map((c, ci) => {
+    const C = ci + 1;
+    c.legs.forEach((_, k) => { legest[`${C}.${k + 1}`] = String(++qn); });
+    let ln = c.legs.length;
+    const adjPlan = (c.adjustments || []).map(a => ({ a, acts: (a.actions || []).map(x => {
+      const no = ++qn; let key = null;
+      if (x.do === "open") { key = `${C}.${++ln}`; legest[key] = String(no); }
+      return { x, no, key }; }) }));
+    const legs = c.legs.map((l, k) => { const [L, why] = legOf(l); if (why.length) manual.push(`Case ${C} Leg {L${C}.${k + 1}}: ${why.join("; ")}`); return L; });
+    const adj = adjPlan.map(({ a, acts }) => ({
+      when: rows(a.when, ci),
+      acts: acts.map(({ x, no, key }) => x.do === "close" ? { close: `{L${C}.${x.leg}}`, no }
+        : (() => { const [L, why] = legOf(x.leg); if (why.length) manual.push(`Case ${C} Leg {L${key}}: ${why.join("; ")}`); return { open: L, no, key }; })()),
+    }));
+    if (c.targets && (c.targets.sl || c.targets.tp)) manual.push(`Case ${C} Transaction Targets: ${[c.targets.sl && `Stop Loss ${c.targets.sl.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.sl.unit]}`, c.targets.tp && `Take Profit ${c.targets.tp.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.tp.unit]}`].filter(Boolean).join(", ")}`);
+    return { entry: rows(c.entry, ci), exit: rows(c.exit, ci), legs, adj };
+  });
+  if (cases.length > 1) notes.push(`This quant has ${cases.length} cases — the plan fills every one (Add Case for each), each with its own Entry / Exit, legs and adjustments; the indicators are shared and entered once.`);
+  if (cases.length > 1 && o.cases === "parallel") notes.push("In Lens these cases run in parallel (each on its own, trades can overlap) — set Qubit the same way if it offers it, else results differ.");
   const feat = [];
-  const allLegs = c.legs.concat((c.adjustments || []).flatMap(a => (a.actions || []).filter(x => x.do === "open").map(x => x.leg)));
+  const allLegs = cases.flatMap(c => c.legs.concat((c.adjustments || []).flatMap(a => (a.actions || []).filter(x => x.do === "open").map(x => x.leg))));
   if (allLegs.some(l => l.trail)) feat.push("Trailing Stop Loss");
   if (allLegs.some(l => l.reentry)) feat.push("Re-Entry");
-  if (c.targets && (c.targets.sl || c.targets.tp)) manual.push(`Transaction Targets: ${[c.targets.sl && `Stop Loss ${c.targets.sl.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.sl.unit]}`, c.targets.tp && `Take Profit ${c.targets.tp.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.tp.unit]}`].filter(Boolean).join(", ")}`);
   if (o.daily && (o.daily.sl || o.daily.tp)) manual.push(`Daily Targets: ${[o.daily.sl && `Stop Loss ₹${o.daily.sl}`, o.daily.tp && `Take Profit ₹${o.daily.tp}`].filter(Boolean).join(", ")}`);
   if (o.positional) manual.push(`Expiry Trade Type: Positional — close ${o.positional.days_before} trading day(s) before expiry`);
   const [sh, sm] = (o.start || "09:15").split(":"), [eh, em] = (o.end || "15:15").split(":");
@@ -334,11 +353,14 @@ export function qubitPlan(s, name) {
   if (+o.slippage_pct) notes.push(`Lens counts ${o.slippage_pct}% slippage; Qubit has no such field.`);
   const to = qubitEnd(s.to);
   if (to !== s.to) notes.push(`End date ${s.to} → ${to}: Qubit's data ends about a month back (its latest day + one day of buffer).`);
-  const plan = { from: s.from, to, name, inst, feat, inds, legs, entry: rows(c.entry, 0), adj, exit: rows(c.exit, 0), manual,
+  const plan = { from: s.from, to, name, inst, feat, inds, cases: caseOut, legest, manual,
     exp: { sh: pad2(sh), sm: pad2(sm), eh: pad2(eh), em: pad2(em), max: o.max_trades_per_day ?? 1 } };
   return { plan, notes, pair, cut: to !== s.to ? s.to : null };
 }
 const pad2 = v => String(+v).padStart(2, "0");
+// "HH:MM" ± seconds → "HH:MM:SS" (Time Of Day's ≤ / ≥ in Qubit)
+const secShift = (hm, d) => { const [h, m] = String(hm).split(":").map(Number); let s = h * 3600 + m * 60 + d; s = Math.max(0, s);
+  return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`; };
 // GUIDE UPDATE 2026-12-20: "check that each indicator's name (period / timeframe) matches its fields and Candle Interval, or say in NOTES that
 // the mismatch is on purpose" — the name's interval ("5 min", "1 h") against the item's, its other numbers against the settings
 // (a ready-made formula's inner items are named "<formula> · <letter>" after the formula, not after their own settings: not checked)

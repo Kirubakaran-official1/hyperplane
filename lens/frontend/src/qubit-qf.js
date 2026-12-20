@@ -59,7 +59,10 @@
   const pageBtns = t => [...D.querySelectorAll("button")].filter(b => vis(b) && txt(b) === t);
   const leaf = (sc, t) => [...sc.querySelectorAll("*")].filter(e => vis(e) && !e.children.length && txt(e) === t);
   const blank = async () => { const d = dlg(); const h = d && (d.querySelector("h1,h2,h3,h4,h5,[class*=itle]") || d); if (h) { h.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); h.click(); } await sleep(80); };
-  const closeSels = () => [...D.querySelectorAll("select")].filter(x => [...x.options].some(o => /\bLeg \d+$/.test(txt(o))) && ![...x.options].some(o => o.value === "CloseLeg"));
+  // GUIDE UPDATE 2026-12-21 (several cases): every page-wide lookup is scoped to the selected case's VISIBLE panel (hidden cases are skipped)
+  const closeSels = () => [...D.querySelectorAll("select")].filter(x => vis(x) && [...x.options].some(o => /\bLeg \d+$/.test(txt(o))) && ![...x.options].some(o => o.value === "CloseLeg"));
+  const edits = () => [...D.querySelectorAll('button[aria-label="Edit signal"]')].filter(vis);
+  const legDels = () => [...D.querySelectorAll('button[aria-label^="Delete Leg"]')].filter(vis);
   const boxes = sc => [...sc.querySelectorAll("input")].filter(i => i.placeholder === "Select an option...");
   const closed = async (g, what) => { if (!await until(() => !dlg() || dlg() !== g, 5000)) throw Error(what + ": the dialog did not close — " + txt(g).slice(0, 160)); await sleep(150); };
   const numeric = v => /^-?[0-9.]+$/.test(String(v));
@@ -69,19 +72,22 @@
   const parse = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 
   const QF = W.QF = { steps: [], i: 0, plan: null, legmap: {} };
-  const L = s => String(s).replace(/\{L(\d+)\}/g, (m, n) => QF.legmap[n] || n);   // an opened leg's number, as Qubit gave it
+  // {L<case>.<Lens leg>} → the leg number Qubit gave that row (read when QF made it), else the plan's expected number
+  const L = s => String(s).replace(/\{L([\d.]+)\}/g, (m, n) => QF.legmap[n] || ((QF.plan || {}).legest || {})[n] || n);
 
   // ── pieces ──
   // the dates are a hand step (the duration menu broke the javascript tool on the owner's run): the box shows start / To / end as pieces
   const DRE = /^\d{2}-[A-Z][a-z]{2}-\d{4}$/;
   const shown = () => [...[...D.querySelectorAll("input")].filter(i => vis(i) && DRE.test(i.value)).map(i => i.value),
     ...[...D.querySelectorAll("*")].filter(e => vis(e) && !e.children.length && DRE.test(txt(e))).map(txt)].slice(0, 2).join(" To ") || "(not found)";
-  QF.dates = (from, to) => {
-    const want = short(parse(from)) + " To " + short(parse(to));
-    if (shown() === want) return "ok dates " + want;
-    return "Backtest Duration (use the extension's own clicks, not JavaScript): click the duration box → Custom → Start Date " + short(parse(from)) +
-      " → End Date " + short(parse(to)) + " (greyed out = pick the latest day it allows; after the start day the page can scroll — find the End Date box by" +
-      " its DD-MM-YYYY text, not by where it was) → Apply. The box shows now: " + shown();
+  // GUIDE UPDATE 2026-12-21 (the simple way): Last year sets To = Qubit's latest day; then Custom changes the Start Date only — so only the start is checked
+  QF.dates = from => {
+    const want = short(parse(from)), now = shown();
+    if (now.startsWith(want)) return "ok dates " + now;
+    const d = parse(from), dd = pad(d.getDate()) + "-" + pad(d.getMonth() + 1) + "-" + d.getFullYear();
+    return "Backtest Duration (your own clicks, not JavaScript): click the duration box → Last year (To becomes Qubit's latest day) → click the box again → Custom → " +
+      "change the Start Date only to " + dd + " (month select \"" + MON[d.getMonth()].slice(0, 3) + "\", year select \"" + d.getFullYear() + "\", then the day) → Apply. " +
+      "After picking the day the page can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position. The box shows now: " + now;
   };
   QF.name = async n => { await typ([...D.querySelectorAll("input")].find(i => i.placeholder === "Enter Run Name"), n, "Run Name"); return "ok name"; };
   QF.instrument = async list => {
@@ -106,14 +112,21 @@
     return "ok feature " + t;
   };
   // the condition rows of the open dialog: r = {j: "AND"|"OR", l, op, r, t: "hh:mm:ss"}; first = fill the row that is already there
+  // GUIDE UPDATE 2026-12-21: a row that failed partway is REUSED on the retry (a second, empty row left behind silently blocks Save): the last row
+  // when its left box is empty, or the row this same step added before it failed
   QF.row = async (r, first) => {
     let g = dlg(); if (!g) throw Error("no dialog open");
-    if (!first || boxes(g).length < 2) {
+    let a = boxes(g), li;
+    const lastEmpty = !first && a.length >= 2 && !a[a.length - 2].value;
+    const mine = !first && QF._row && QF._row.i === QF.i && a[QF._row.k];
+    if (first ? a.length >= 2 : (lastEmpty || mine)) li = first ? a.length - 2 : lastEmpty ? a.length - 2 : QF._row.k;
+    else {
       clk(btnIn(g, "Add Condition"), "Add Condition"); await sleep(400); g = dlg();
       if (r.j === "OR") { const p = leaf(g, "OR").pop(); clk(p, "OR pill"); await sleep(200); }
+      a = boxes(g); li = a.length - 2;
     }
-    let a = boxes(g);
-    const left = L(r.l); await choose(a[a.length - 2], left, left.split(" ")[0]);
+    QF._row = { i: QF.i, k: li };
+    const left = L(r.l); await choose(boxes(dlg())[li], left, left.split(" ")[0]);
     // the operator select = the last one OFFERING the operator (GUIDE UPDATE 2026-12-20: a duration row has a unit select after it)
     if (r.op) { const s = [...dlg().querySelectorAll("select")].filter(x => [...x.options].some(o => o.value === r.op)).pop(); await pickSel(s, r.op, "operator for " + r.l); }
     if (r.dur) {                                                   // "Case 1 Leg N Duration After Entry": a number box + a unit select
@@ -130,6 +143,7 @@
       a = boxes(dlg()); const R = L(r.r);
       await choose(a[a.length - 1], R, numeric(R) ? R : R.split(" ")[0]);
     }
+    QF._row = null;
     return "ok";
   };
   QF.ind = async x => {
@@ -164,13 +178,16 @@
     await blank();
     if (inp(g, "Name") && inp(g, "Name").value !== x.name) await typ(inp(g, "Name"), x.name, "Name (again — the dialog changed it)");
     clk(btnIn(g, "Save"), "Save"); await closed(g, x.name);
+    if (x.verify) {                                                // GUIDE UPDATE 2026-12-21: Stochastic RSI can keep 14 / 14 / 3 / 3, 5 minutes
+      const card = [...D.querySelectorAll("*")].filter(e => vis(e) && !dlg()?.contains(e) && txt(e).includes(x.name) && txt(e).length < 300)
+        .sort((a, b) => txt(a).length - txt(b).length).map(txt).find(s => /\d/.test(s.replace(x.name, "")));
+      const miss = card ? x.verify.filter(v => !new RegExp("(^|\\D)" + v.replace(".", "\\.") + "(\\D|$)").test(card.replace(x.name, ""))) : [];
+      if (miss.length) return x.name + ": the card shows \"" + card + "\" — Qubit may have kept its defaults. Open it, set " +
+        Object.entries(x.fields).map(([k, v]) => k + " " + v).join(", ") + (x.iv ? ", Candle Interval " + x.iv : "") + ", Save";
+    }
     return "ok " + x.name;
   };
-  const legRow = n => {
-    const b = D.querySelector('button[aria-label="Delete Leg ' + n + '"]'); let e = b;
-    while (e && e.querySelectorAll("select").length < 5) e = e.parentElement;
-    return e;
-  };
+  const rowOf = b => { let e = b; while (e && e.querySelectorAll("select").length < 5) e = e.parentElement; return e; };
   const toggle = async (row, want, pair) => {
     const els = pair.flatMap(t => leaf(row, t));
     if (els.length !== 1) throw Error("the " + pair.join(" / ") + " toggle shows " + els.length + " labels — set it to " + want + " by hand");
@@ -204,25 +221,50 @@
     }
     return "ok";
   };
-  QF.leg = async (n, L) => {
-    if (!legRow(n)) { clk(pageBtns("Add Leg")[0], "Add Leg"); await until(() => legRow(n)); }
-    await QF.fillLeg(legRow(n), L); return "ok leg " + n;
+  // the k-th leg of the selected case (its legs come before its adjustments' rows); Qubit's own number (one count across the run) → legmap[key]
+  QF.leg = async (k, Lg, key) => {
+    if (dlg()) await closed(dlg(), "previous dialog");
+    let b = legDels();
+    if (b.length <= k) {
+      const had = new Set(b); clk(pageBtns("Add Leg")[0], "Add Leg");
+      if (!await until(() => legDels().some(x => !had.has(x)))) throw Error("Add Leg did not add a leg row to this case");
+      b = legDels();
+    }
+    const btn = b[k]; if (!btn) throw Error("leg " + (k + 1) + " of this case not found (" + b.length + " leg rows shown)");
+    const no = ((btn.getAttribute("aria-label") || "").match(/(\d+)\s*$/) || [])[1];
+    if (key && no) QF.legmap[key] = no;
+    await QF.fillLeg(rowOf(btn), Lg); return "ok leg " + (no || k + 1);
+  };
+  // a case: Case 1 is there; Case N = "Add Case" (never "Copy Case"), wait for its tab, select it
+  const caseTab = n => { const e = leaf(D, "Case " + n)[0]; return e && (e.closest("button,[role=tab],[role=button]") || e); };
+  QF.case = async n => {
+    if (dlg()) await closed(dlg(), "previous dialog");
+    let t = caseTab(n);
+    if (!t && n > 1) {
+      const a = leaf(D, "Add Case")[0] || [...D.querySelectorAll("button,[role=button]")].filter(b => vis(b) && /(^|\s)Add Case$/.test(txt(b)))[0];
+      clk(a && (a.closest("button,[role=button]") || a), "Add Case");
+      t = await until(() => caseTab(n), 5000);
+    }
+    if (!t) throw Error("Case " + n + " not found" + (n > 1 ? " after Add Case" : ""));
+    t.click(); await sleep(500);
+    if (!await until(() => edits().length >= 2, 3000)) throw Error("Case " + n + " was selected but its Entry / Exit boxes are not shown");
+    QF.cur = n; return "ok case " + n;
   };
   const editSignal = async (k, what) => {
     if (dlg()) await closed(dlg(), "previous dialog");
-    const b = [...D.querySelectorAll('button[aria-label="Edit signal"]')][k]; clk(b, what + " Edit");
+    const b = edits()[k]; clk(b, what + " Edit");
     if (!await until(() => { const d = dlg(); return d && boxes(d).length >= 1; })) throw Error(what + ": the signal dialog did not open");
     return "ok open " + what;
   };
   const saveSignal = async what => { const g = dlg(); await blank(); clk(btnIn(g, "Save"), "Save"); await closed(g, what); return "ok saved " + what; };
   QF.adjAdd = async k => {
     clk(pageBtns("Add Adjustment")[0], "Add Adjustment");
-    if (!await until(() => D.querySelectorAll('button[aria-label="Edit signal"]').length >= 3 + k)) throw Error("Adjustment " + (k + 1) + " was not added");
+    if (!await until(() => edits().length >= 3 + k)) throw Error("Adjustment " + (k + 1) + " was not added");
     return "ok adjustment " + (k + 1);
   };
   QF.action = async (k, a) => {
-    const actSel = () => [...D.querySelectorAll("select")].filter(s => [...s.options].some(o => o.value === "CloseLeg"));
-    const before = new Set(actSel()), dels = () => [...D.querySelectorAll('button[aria-label^="Delete Leg"]')], had = new Set(dels());
+    const actSel = () => [...D.querySelectorAll("select")].filter(s => vis(s) && [...s.options].some(o => o.value === "CloseLeg"));
+    const before = new Set(actSel()), dels = legDels, had = new Set(dels());
     clk(pageBtns("Add/Modify Leg")[k], "Add/Modify Leg of adjustment " + (k + 1));
     const s = await until(() => actSel().find(x => !before.has(x)));
     if (!s) throw Error("no new action row");
@@ -244,7 +286,7 @@
     if (!e) throw Error("the opened leg's row was not found");
     const seen = [...((e && txt(e)) || "").matchAll(/Leg\s*(\d+)/g), ...[...((e && e.querySelectorAll("[aria-label]")) || [])].map(b => (b.getAttribute("aria-label") || "").match(/Leg\s*(\d+)/)).filter(Boolean)];
     const no = seen.length ? String(Math.max(...seen.map(m => +m[1]))) : String(a.no);
-    if (a.lens) QF.legmap[a.lens] = no;
+    if (a.key) QF.legmap[a.key] = no;
     await QF.fillLeg(e, a.open); return "ok open Leg " + no + (seen.length ? "" : " (number assumed — check the row's leg number)");
   };
   QF.expiry = async x => {
@@ -253,37 +295,50 @@
     return "ok expiry";
   };
   QF.check = async () => {
-    const t = D.body.innerText, i = t.indexOf("Indicators"), j = t.indexOf("Add Indicator", i);
-    const cards = t.slice(i, j), miss = (QF.plan.inds || []).filter(x => x.name && !cards.includes(x.name)).map(x => x.name);
-    const k = t.indexOf("Case 1"), e = t.indexOf("Advanced Options", k);
-    const noLeg = closeSels().filter(x => !x.value).length;
-    return "DATES shown: " + shown() + " (plan " + short(parse(QF.plan.from)) + " To " + short(parse(QF.plan.to)) + ")\nINDICATORS missing: " + (miss.join(", ") || "none") +
-      "\nADJUSTMENT legs to close not chosen: " + (noLeg || "none") + "\nCASE:\n" + t.slice(k, e > k ? e : k + 4000).replace(/\n+/g, " · ").slice(0, 5000);
+    const t0 = D.body.innerText, i = t0.indexOf("Indicators"), j = t0.indexOf("Add Indicator", i);
+    const cards = t0.slice(i, j), miss = (QF.plan.inds || []).filter(x => x.name && !cards.includes(x.name)).map(x => x.name);
+    const cs = cases(QF.plan), n = cs.length, out = ["DATES shown: " + shown() + " (plan start " + short(parse(QF.plan.from)) + "; To = Qubit's latest day)",
+      "INDICATORS missing: " + (miss.join(", ") || "none"), "LEG NUMBERS (case.Lens leg → Qubit): " + (Object.entries(QF.legmap).map(([a, b]) => a + "→" + b).join(" ") || "none read")];
+    for (let c = 1; c <= n; c++) {                                 // GUIDE UPDATE 2026-12-21: every case
+      if (n > 1) await QF.case(c);
+      const t = D.body.innerText, m = t.search(/Copy Case \d+/), k = m >= 0 ? m : t.indexOf("Case " + c), e = t.indexOf("Advanced Options", k);
+      const want = cs[c - 1];
+      out.push("CASE " + c + ": legs " + legDels().length + " (plan " + (want.legs || []).length + " + " + (want.adj || []).reduce((s, a) => s + a.acts.filter(x => x.open).length, 0) +
+        " opened by adjustments) · adjustments " + Math.max(0, edits().length - 2) + " (plan " + (want.adj || []).length + ") · legs to close not chosen " +
+        (closeSels().filter(x => !x.value).length || "none") + "\n" + t.slice(k, e > k ? e : k + 4000).replace(/\n+/g, " · ").slice(0, n > 1 ? 3500 : 5000));
+    }
+    return out.join("\n");
   };
 
   // ── the plan → steps; QF.next() runs as many as fit in ms and answers short lines ──
+  const cases = p => p.cases && p.cases.length ? p.cases : [{ entry: p.entry, exit: p.exit, legs: p.legs, adj: p.adj }];
   QF.load = p => {
     QF.plan = p; QF.i = 0; const S = QF.steps = [], add = (d, f) => S.push({ d, f });
         add("name", () => QF.name(p.name));
     add("instrument", () => QF.instrument(p.inst));
     (p.feat || []).forEach(f => add("feature " + f, () => QF.feature(f, true)));
     (p.inds || []).forEach((x, k) => add("indicator " + (k + 1) + " " + x.name, () => x.manual ? x.manual : QF.ind(x)));
-    (p.legs || []).forEach((L, k) => add("leg " + (k + 1), () => L.manual ? L.manual : QF.leg(k + 1, L)));
     const cond = (k, rows, what) => {
       add(what + " open", () => editSignal(k, what));
       rows.forEach((r, n) => add(what + " row " + (n + 1), () => r.manual ? r.manual : QF.row(r, n === 0)));
       add(what + " save", () => saveSignal(what));
     };
-    if ((p.entry || []).length) cond(0, p.entry, "Entry When");
-    (p.adj || []).forEach((a, k) => {
-      add("adjustment " + (k + 1) + " add", () => QF.adjAdd(k));
-      a.acts.forEach(x => add("adjustment " + (k + 1) + " Leg " + x.no, () => x.manual ? x.manual : QF.action(k, x)));
-      if (a.when.length) cond(2 + k, a.when, "Adjust When " + (k + 1));
+    const cs = cases(p);
+    cs.forEach((c, ci) => {                                         // each case: select it → its legs → Entry When → its adjustments → Exit When
+      const n = ci + 1, P = cs.length > 1 ? "Case " + n + " " : "";
+      if (cs.length > 1) add("case " + n, () => QF.case(n));
+      (c.legs || []).forEach((Lg, k) => add(P + "leg " + (k + 1), () => Lg.manual ? Lg.manual : QF.leg(k, Lg, n + "." + (k + 1))));
+      if ((c.entry || []).length) cond(0, c.entry, P + "Entry When");
+      (c.adj || []).forEach((a, k) => {
+        add(P + "adjustment " + (k + 1) + " add", () => QF.adjAdd(k));
+        a.acts.forEach(x => add(P + "adjustment " + (k + 1) + " action (Leg " + (x.key ? "{L" + x.key + "}" : x.close ? "close " + x.close : x.no) + ")", () => x.manual ? x.manual : QF.action(k, x)));
+        if (a.when.length) cond(2 + k, a.when, P + "Adjust When " + (k + 1));
+      });
+      if ((c.exit || []).length) cond(1, c.exit, P + "Exit When");
     });
-    if ((p.exit || []).length) cond(1, p.exit, "Exit When");
     (p.manual || []).forEach(m => add("by hand", () => m));
     add("expiry", () => QF.expiry(p.exp));
-    add("dates", () => QF.dates(p.from, p.to));
+    add("dates", () => QF.dates(p.from));
     return "QF ready: " + S.length + " steps";
   };
   QF.next = async (ms = 20000) => {
@@ -292,13 +347,13 @@
       const s = QF.steps[QF.i];
       try {
         const r = await s.f();
-        if (typeof r === "string" && !r.startsWith("ok")) { out.push("MANUAL step " + (QF.i + 1) + " (" + s.d + "): " + L(r) + "  → do it, then await QF.done()"); return out.join("\n"); }
+        if (typeof r === "string" && !r.startsWith("ok")) { out.push("MANUAL step " + (QF.i + 1) + " (" + L(s.d) + "): " + L(r) + "  → do it, then await QF.done()"); return out.join("\n"); }
         out.push((QF.i + 1) + " " + r); QF.i++;
-      } catch (e) { out.push("ERROR step " + (QF.i + 1) + " (" + s.d + "): " + e.message + "  → fix it, then await QF.done()"); return out.join("\n"); }
+      } catch (e) { out.push("ERROR step " + (QF.i + 1) + " (" + L(s.d) + "): " + e.message + "  → fix it, then await QF.done()"); return out.join("\n"); }
     }
     return out.join("\n") + (QF.i >= QF.steps.length ? "\nALL DONE — now await QF.check()" : "\n… " + (QF.steps.length - QF.i) + " steps left: await QF.next()");
   };
   QF.done = () => { QF.i++; return QF.next(); };
   QF.go = n => { QF.i = n - 1; return QF.next(); };
-  QF.at = () => (QF.i + 1) + " / " + QF.steps.length + ": " + (QF.steps[QF.i] || {}).d;
+  QF.at = () => (QF.i + 1) + " / " + QF.steps.length + ": " + L((QF.steps[QF.i] || {}).d || "");
 })();

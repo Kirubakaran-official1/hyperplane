@@ -4966,3 +4966,25 @@ crosses the freeze quantity just split the order in 2 or more".
     moved, the view = the live state and the deployments' lots, 4 compounds / 2 de-compounds with reasons and lots, the rules, 404), `lpc_ui.py`
     (18: turn on / change type / turn off each warn first and Cancel changes nothing, tiles, checklists, lots, transactions section, phone,
     console), `lpf_ui2.py` (24) again.
+
+## 2026-12-21: Copy for Claude (Qubit) — every case, guide v6
+Owner's GUIDE UPDATE: "currently only Case 1 is covered … bring the other cases, their own legs and adjustments".
+- `quantman.jsx qubitPlan`: the plan is `{…, inds, cases: [{entry, exit, legs, adj}], legest, manual}` — every Lens case, each with its own Entry /
+  Exit rows, legs (segment, expiry, CE / PE, side, strike mode, strike or premium, Item, lots, SL, TP, trailing) and adjustments (Adjust When rows;
+  Close names the leg, Open is a full leg); indicators one shared list. Every leg is `{L<case>.<Lens leg>}` (conditions "Case N Leg {L…} …",
+  Close actions, manual texts); `legest` = the expected Qubit number (one count across the run: each case's legs, then each adjustment action
+  row). Per-case Transaction Targets are manual lines naming the case. Stochastic Oscillator ("Period", "Signal Period"; a NOTES line when Lens
+  smooths %K) and Stochastic RSI ("Rsi Period", "Stochastic Period", "K Period", "D Period"; `verify` → QF reads the card after Save) are filled
+  by the program; outputs "<name> K" / "D". Time Of Day ≤ T → isBelow T + 1 s, ≥ T → isAbove T − 1 s (`secShift`).
+- `qubit-qf.js`: `QF.case(n)` (Add Case — never Copy Case —, select "Case N", wait for its Edit signal boxes); every lookup scoped to the visible
+  panel (`edits()`, `legDels()`, `closeSels`, the action selects); `QF.leg(k, L, key)` = the k-th leg row of the selected case, Qubit's number
+  from its "Delete Leg N" → `QF.legmap[key]`; `L()` resolves `{L1.2}` from legmap, else `legest`; `QF.row` reuses the last row when its left
+  box is empty or this same step added it before failing (`QF._row`); `QF.dates(from)` = Last year → Custom → Start Date only (only the start
+  is checked); `QF.check()` selects each case and reports its legs / adjustments / closes not chosen + the case text + LEG NUMBERS;
+  `QF.load` accepts an old plan (top-level entry / exit / legs / adj = Case 1).
+- `quantman-guide.js` QM_GUIDE v6 (2026-12-21): cases, leg numbers, dates the simple way, row recovery, Time Of Day, duration rows, Stochastic,
+  Stochastic RSI, Parabolic SAR, Don Chian, the full "filled by the program" list.
+- Tests (scratchpad): `qm6_plan.mjs` (all 254 of the owner's quants: 186 of 250 single-case plans identical with legs resolved, the other 64 only
+  by Stochastic now filled / Time Of Day ± 1 s; Q783–Q786 every case with its own rows, legs, adjustments, leg refs of its own case, one count;
+  a made-up 2-case quant), `qf_cases_ui.py` (16, QF on a stand-in page `qf_mock.html` that numbers legs unlike the plan's guess: Add Case, scoped
+  panels, real leg numbers in Close and rows, a broken row reused, the open leg's full settings, QF.check every case).

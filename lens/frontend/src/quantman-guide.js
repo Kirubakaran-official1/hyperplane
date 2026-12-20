@@ -7,48 +7,49 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 5,
-  learned: "2026-12-20",
+  version: 6,
+  learned: "2026-12-21",
   // only for steps done by hand (the program does the rest)
-  text: `- Dates (the last step): the Backtest Duration box shows start / To / end as separate pieces; JavaScript clicks on its menu failed — use
-  your own clicks: box → menu Last week / Last month / Last 3 months / Last year / Custom → Custom → Start Date box (a calendar: month select
-  "Jan"…"Dec", year select, then the day) → End Date box the same → Apply. The two boxes show DD-MM-YYYY; the main box then DD-Mon-YYYY.
-  Picking the Start day leaves the Custom panel open; if the page scrolled, find the panel again before End Date (closing it resets the start).
-  Day cells are named like "Choose Tuesday, January 18th, 2022"; the month / year selects take form_input ("Jan", "2022").
-  After the Start day the page can scroll: find the End Date box by its text (DD-MM-YYYY, e.g. "18-11-2026"), never by screen position.
-  Days after Qubit's latest day are greyed out (on 20 Dec 2026 the latest was 18-Nov-2026) — pick the latest one it allows.
-- Closing an indicator dialog without saving asks "Are you sure to close without saving" — Yes / No (No keeps the work). A click to leave a
-  box must land INSIDE the dialog (its title or a blank part of it); a click outside opens that question.
-- Qubit puts a space before digits in names ("S1 And R1" shows as "S 1 And R 1"; CPR outputs "R 1", "S 1"); the plan already writes them so.
-- Qubit numbers the adjustment legs by its own count (e.g. Leg 2, Leg 4, Leg 5, Leg 7): a Close row picks the leg the plan names, by its text.
+  text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
+  (never Copy Case), wait for "Case N", select it. Each case has its own Entry When / Exit When, legs and adjustments; the indicators are one list
+  for all cases. Edit signal, Add Leg, Delete Leg N, Add Adjustment and Add/Modify Leg belong to the SELECTED case's visible panel.
+- Leg numbers are Qubit's own count across the whole run (e.g. Leg 2, 4, 5, 7). The program reads each leg's number as it makes the row and
+  uses it for Close actions and "Case N Leg M …" conditions; \`await QF.check()\` lists them ("LEG NUMBERS").
+- Dates (the last step, your own clicks): duration box → Last year (To = Qubit's latest day) → box again → Custom → change the Start Date only
+  (month select "Jan"…"Dec", year select "2022", day cells named like "Choose Monday, June 13th, 2022") → Apply. After picking a day the page
+  can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position.
+- A condition row that failed partway: the program reuses it on the retry. If Save still does nothing, close the dialog without saving (Yes),
+  then \`await QF.go(<that dialog's "open" step>)\`.
+- Closing a dialog without saving asks "Are you sure to close without saving" — Yes / No (No keeps the work). A click to leave a box must land
+  INSIDE the dialog (its title or a blank part); a click outside opens that question.
+- Qubit puts a space before digits in names ("S1" shows as "S 1"; CPR outputs "R 1", "S 1"); the plan already writes them so.
+- Time Of Day offers only equalTo / isAbove / isBelow: "at or below T" = isBelow T + 1 second, "at or above T" = isAbove T − 1 second (the plan
+  already does it).
+- "Case N Leg M Duration After Entry" (and After Exit): the operator select (isAbove / isBelow) comes first, then a number box and a unit select
+  (hours / minutes / seconds).
 - Act on the VISIBLE dialog only; refs change when a dialog opens or closes — find them again. Click options by their exact text.
 - React boxes: a number / text box = focus, type with the keyboard, click a blank spot in the dialog (Tab can jump into a dropdown).
   Native selects = form_input(ref, VALUE). Searchable boxes = click, type a word, click the option with exactly that text.
 - Never take a screenshot to read values: reading input values by JavaScript is blocked — read the cards / case text (await QF.check()).
 - Indicator types not filled by the program: Indicator Type → the option named in the step; fields by their labels; Candle Interval values
   "1 minutes" … "1 hours"; Field "Equity Item 1" (default) / "Future Item 1" / "Equity Item 2" / "Future Item 2".
-- Transaction Targets: Stop Loss / Take Profit each with a % ₹ Pts toggle and a value box. Daily Targets: Stop Loss / Take Profit in ₹.
+- Filled by the program with no manual step: Keltner Channel, Aroon, Williams R, FT, Chandelier Exit, MRC, EMA, SMA, Signal, CandleAt,
+  yesterday Candle, Math, PV, Stochastic Oscillator, Stochastic RSI, Parabolic SAR, Don Chian Channel.
+- PV (Previous Value): Period select "1"…"5" only (the plan caps at 5, names it "… Prev 5" and says so in NOTES); choosing PV pre-fills Name
+  with "previousValue" — clear it before typing.
+- Stochastic Oscillator: "Period" (Lens's No of candles), "Signal Period", Candle Interval; no smoothing field; outputs "<name> K", "<name> D".
+- Stochastic RSI: "Rsi Period", "Stochastic Period", "K Period", "D Period", Candle Interval; outputs "<name> K", "<name> D" (no "%"). Qubit can
+  keep its defaults (14/14/3/3, 5 minutes) — the program reads the card after Save and asks you to fix it when the numbers differ.
+- Parabolic SAR: "Start", "Increment", "Max"; its output is just its name. Don Chian Channel: "Length", "Lag" select (true / false); outputs
+  "<name> Upper", "<name> Lower".
+- Transaction Targets (per case): Stop Loss / Take Profit each with a % ₹ Pts toggle and a value box. Daily Targets: Stop Loss / Take Profit in ₹.
 - Leg row selects (values): Segment future / option · Expiry 1-weekly 2-weekly 1-monthly 2-monthly · Strike mode EquityBasedStrikeIndex- (Spot
   Based), PremiumBased-Nearest / -GreaterThan / -LesserThan (+ the "Strike Index" box = the premium), IndicatorValueBasedStrikeIndex- · Strike
-  -30 … 30 (ITM negative, 0 = ATM) · Item 0 / 1 · SL / TP type Percent-self, Amount-self, Points-self (also Percent- / Points-underlyingSpot).
-  Strike mode also offers FutureBasedStrikeIndex-, StrikePrice- and DeltaBased-Nearest / -GreaterThan / -LesserThan; an unlabeled select
-  *10 … *500 (values 10 / 20 / 50 / 100 / 500). CE / PE and Buy / Sell are toggles.
-- Trailing: tick Features → Trailing Stop Loss, then the leg's "Add" button (Trailing Stop Loss column) → X %, Y % (Book Profit for P1 /
-  P2; Clear All) → that dialog's Submit. The leg then shows "X : n  Y : m".
-- Fields: one instrument → "Equity" | "Future" | "INDIAVIX"; a pair → "Equity Item 1" / "Future Item 2" …
-- PV (Previous Value): Name, "Indicator Name" (searchable; indicator names only, e.g. "Macd"), Period select "1"…"5" — never more than 5
-  (the plan already caps and names it "… Prev 5"; NOTES say when Lens read further back). Choosing the type pre-fills Name with
-  "previousValue": clear it before typing. Its outputs then appear as "<PV name> <output>", e.g. "PV MACD Macd Histogram".
-- Parabolic SAR: Indicator Type "Parabolic SAR"; fields "Start", "Increment", "Max", Candle Interval, Field (default Equity); in conditions it
-  is just its name (no output suffix).
-- "Case 1 Leg N Duration After Entry" (and After Exit): the operator select (isAbove / isBelow only) comes first, then the right side is a
-  number box plus a unit select (hours / minutes / seconds, default minutes).
-- Filled by the program with no manual step (seen on fills): Keltner Channel (Length, Atr Length, Multiplier; outputs "Upper" …), Aroon
-  ("Aroon Oscillator", "Aroon Up", "Aroon Down"), Williams R, FT ("Fisher", "Trigger"), Chandelier Exit ("Long Stop"), MRC ("R 1" …), EMA, SMA,
-  Signal, Parabolic SAR, Don Chian Channel.
-- Adjustment "Close": after choosing Close the row is drawn again — then pick the leg in its list ("Case 1 Leg 1"); an empty list = not closed.
-- Adjustments: Add Adjustment → its "Edit signal" button → rows; "Add/Modify Leg" → action select OpenLeg / CloseLeg; Close → a select of
-  "Case 1 Leg N" (value N). Every action row takes the next leg number.`,
+  -30 … 30 (ITM negative, 0 = ATM) · Item 0 / 1 · SL / TP type Percent-self, Amount-self, Points-self. CE / PE and Buy / Sell are toggles.
+- Trailing: tick Features → Trailing Stop Loss, then the leg's "Add" button (Trailing Stop Loss column) → X %, Y % → that dialog's Submit. The
+  leg then shows "X : n  Y : m".
+- Adjustments: Add Adjustment → its "Edit signal" → rows; "Add/Modify Leg" → action select OpenLeg / CloseLeg. Close → the row is drawn
+  again, then pick the leg in its list ("Case N Leg M"); an Open action is a full leg (stop loss included).`,
 };
 
 export const QM_RULES = `RULES:
@@ -77,7 +78,7 @@ HOW:
 3. "MANUAL step …" → do just that step by hand (find the element by its label, use the HELP below), then \`await QF.done()\`.
    "ERROR step …" → the message names the field and what exists; fix that one thing by hand, then \`await QF.done()\`. To redo a step
    instead: \`await QF.go(step number)\`. If the page reloaded: run the code block again, then \`await QF.go(step number)\`.
-4. \`await QF.check()\` → compare with the plan (names, rows, legs); fix only what differs.
+4. \`await QF.check()\` → it reports every case (legs, adjustments, rows) and the leg numbers; compare with the plan, fix only what differs.
 5. Reply in a few lines: done / the steps you did by hand and how / anything left. Then "GUIDE UPDATE:" with only NEW facts (exact labels,
    option texts, select values you saw on MANUAL / ERROR steps).${nums}
 ${notes.length ? `\nNOTES (nothing to enter):\n${notes.map(n => `- ${n}`).join("\n")}\n` : ""}${pair ? "\nA pair: Required Credits become 10.\n" : ""}
