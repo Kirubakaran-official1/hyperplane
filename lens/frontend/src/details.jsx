@@ -42,7 +42,17 @@ function IndLine({ x, inds, item }) {
     {kv("Chart Type", x.chart === "heikin_ashi" ? "Heikin Ashi" : "Candle")}</div>;
 }
 
-export function QuantDetails({ strategy: s, name, folder, onClose }) {
+// live (2026-12-21, owner: "for every live quant the View details like the quant's, in the same UI, + the live settings I chose"): {id, version,
+// quant_id, mode, account (or account_id), lot_mult, settings, status, started_at} → the run card says Live / Paper / Shadow and a Live settings card
+const LIVE_ROWS = [["product", "Product", v => v === "MIS" ? "MIS (intraday)" : "NRML (carry forward)"],
+  ["entry_at", "Entry orders", v => ({ "59": "1 s before the close (:59)", "00": "At the close (:00)", "01": "1 s after the close (:01)" })[v || "59"]],
+  ["entry_buffer_pct", "Entry limit buffer", v => `${v} %`], ["entry_cancel_s", "Cancel unfilled entry after", v => `${v} s`], ["entry_retries", "Entry retries", v => `${v} times`],
+  ["entry_every_s", "Entry retry every", v => `${v} s`], ["exit_buffer_pct", "Exit limit buffer", v => `${v} %`], ["exit_retries", "Exit retries", v => `${v} times`],
+  ["exit_every_s", "Exit retry every", v => `${v} s`], ["sll_buffer_pct", "Stop loss limit buffer", v => `${v} %`],
+  ["sl_at_broker", "Stop loss and target", v => v === false ? "Lens watches" : "At the broker"], ["sltp_basis", "Worked out from", v => v === "signal" ? "Signal price" : "Traded price"],
+  ["margin_seq", "Buy legs first (margin)", v => v === false ? "No" : "Yes"], ["squareoff_on_fail", "Square off if a leg's entry fails", v => v === false ? "No" : "Yes"],
+  ["day_max_loss", "Stop for the day after a loss of", v => v ? `₹${Number(v).toLocaleString("en-IN")}` : "Not set"]];
+export function QuantDetails({ strategy: s, name, folder, onClose, live }) {
   const inds = s.indicators || [], o = s.options || {};
   const items = [s.index, ...new Set(inds.map(x => x.script).concat((s.cases || []).flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
   const item = k => Math.max(1, items.indexOf(k || s.index) + 1);
@@ -52,8 +62,11 @@ export function QuantDetails({ strategy: s, name, folder, onClose }) {
       <div className="modal wide qd" role="dialog" aria-label="View details" id="qd">
         <div className="modal-h"><h3>View Details</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
         <div className="modal-b">
-          <section className="qd-card qd-row" id="qd-run">{f("Quant Run Type", "Historic")}{f("Start Date", fmtD(s.from))}{f("End Date", fmtD(s.to))}
-            {f("Quant Run Name", name || s.name)}{folder ? f("Quant Folder Name", folder) : null}{f("Candle Type", "Minute")}</section>
+          {live ? <section className="qd-card qd-row" id="qd-run">{f("Quant Run Type", live.mode === "paper" ? "Paper" : (live.settings || {}).shadow ? "Shadow (no orders)" : "Live (real orders)")}
+            {f("Live Quant", `L${live.id} · version ${live.version || 1}`)}{f("From Backtest Quant", `Q${live.quant_id}`)}{f("Quant Run Name", name || s.name)}
+            {live.status ? f("Status", live.status) : null}{live.started_at ? f("Live Since", fmtD(String(live.started_at).slice(0, 10))) : null}{f("Candle Type", "Minute")}</section>
+          : <section className="qd-card qd-row" id="qd-run">{f("Quant Run Type", "Historic")}{f("Start Date", fmtD(s.from))}{f("End Date", fmtD(s.to))}
+            {f("Quant Run Name", name || s.name)}{folder ? f("Quant Folder Name", folder) : null}{f("Candle Type", "Minute")}</section>}
           <section className="qd-card"><h4>Instrument Details</h4><div className="qd-row">{f("Group Type", items.length > 1 ? "Pair" : "Single")}{f("Instruments", items.join("-"))}</div></section>
           <section className="qd-card" id="qd-inds"><h4>Indicators</h4>{inds.map(x => <IndLine key={x.id} x={x} inds={inds} item={item}/>)}</section>
           <section className="qd-card"><h4>Conditions</h4>
@@ -74,6 +87,10 @@ export function QuantDetails({ strategy: s, name, folder, onClose }) {
           <section className="qd-card"><h4>Expiry</h4><div className="qd-row">{f("Strategy Type", o.positional ? `Positional · closes ${o.positional.days_before} day${o.positional.days_before === 1 ? "" : "s"} before expiry` : "Intraday")}
             {f("Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`)}{f("Max Transactions Per Day", o.max_trades_per_day ?? "—")}
             {(s.cases || []).length > 1 && f("Cases", o.cases === "parallel" ? "In parallel — each case on its own" : "In sequence — one trade at a time")}</div></section>
+          {live && <section className="qd-card" id="qd-live"><h4>Live Settings</h4><div className="qd-row">
+            {f("Where it trades", live.mode === "paper" ? "Paper — nothing sent to a broker" : `${live.account ? `${live.account.broker} ${live.account.client_id}` : `Account ${live.account_id || "—"}`}${(live.settings || {}).shadow ? " · Shadow (orders worked out, never sent)" : " · real orders"}`)}
+            {f("Lot Multiplier", `× ${live.lot_mult || 1} (every leg's lots × ${live.lot_mult || 1})`)}
+            {LIVE_ROWS.map(([k, l, w]) => <React.Fragment key={k}>{f(l, w((live.settings || {})[k]))}</React.Fragment>)}</div></section>}
         </div>
       </div>
     </div>);

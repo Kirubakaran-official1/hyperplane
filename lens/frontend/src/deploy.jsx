@@ -159,7 +159,8 @@ function Versions({ d, onClose, onChanged }) {
               {x.version !== v.current && <button type="button" className="ghost sm" disabled={busy || !stopped} title={stopped ? "" : "Stop it first"} onClick={() => restore(x.version)}>Go to this version</button>}</span></td></tr>)}</tbody></table></div>}
         {err && <div className="err-box" role="alert" id="dp-ver-err">{err}</div>}
       </div></div>
-    {view && <QuantDetails strategy={view.strategy} name={`L${d.id} · version ${view.version} · ${view.name || d.name}`} onClose={() => setView(null)}/>}
+    {view && <QuantDetails strategy={view.strategy} name={view.name || d.name} live={{ ...d, ...view, id: d.id, version: view.version, status: null, account: view.account_id === d.account_id ? d.account : null }}
+      onClose={() => setView(null)}/>}
   </div>);
 }
 
@@ -328,6 +329,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function RunPage({ id }) {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [ask, setAsk] = useState(null), [busy, setBusy] = useState(false);
   const [tab, setTabS] = useState(tabOf), [sq, setSq] = useState(null), [sqRun, setSqRun] = useState({}), [sqMsg, setSqMsg] = useState(null), [legLog, setLegLog] = useState(null);
+  const [details, setDetails] = useState(false);
   const [editSet, setEditSet] = useState(false), [verOpen, setVerOpen] = useState(false), [saved, setSaved] = useState(() => new URLSearchParams(window.location.search).get("saved") === "1");
   const alive = React.useRef(true);
   useEffect(() => { if (!saved) return; const u = new URL(window.location.href); u.searchParams.delete("saved"); window.history.replaceState(window.history.state, "", u); }, []);
@@ -383,6 +385,7 @@ function RunPage({ id }) {
         <span className="dp-acts" id="dp-acts">
           <NotifyToggle d={d} label/>
           <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>Backtest quant</button>
+          <button type="button" className="ghost sm" id="dp-details" title="The strategy and the live settings, read-only" onClick={() => setDetails(true)}>View details</button>
           <span className="dp-editg" id="dp-editg">
             <button type="button" className="ghost sm" id="dp-edit-set" disabled={!stoppedNow} title={stoppedNow ? "Lots, mode / account, NRML / MIS, buffers …" : "Stop it first — a live quant is edited only while stopped"} onClick={() => setEditSet(true)}>Edit settings</button>
             <button type="button" className="ghost sm" id="dp-edit-strat" disabled={!stoppedNow} title={stoppedNow ? "Indicators, conditions, legs, adjustments, times" : "Stop it first — a live quant is edited only while stopped"} onClick={() => go(`/live/${id}/edit`)}>Edit strategy</button>
@@ -461,6 +464,7 @@ function RunPage({ id }) {
           : "It is closed at its live price now."} The leg is then closed in Lens too and is never entered again; the other legs carry on.</p></div>
       <div className="modal-f"><button type="button" className="ghost" onClick={() => setSq(null)}>Cancel</button>
         <button type="button" className="primary bk-danger" id="dp-sq-ok" onClick={() => square(sq)}>Square off this leg</button></div></div></div>}
+    {details && <QuantDetails strategy={d.strategy} name={d.name} live={d} onClose={() => setDetails(false)}/>}
     {editSet && <DeployDialog edit={d} positional={!!(((d.strategy || {}).options || {}).positional)} onClose={() => setEditSet(false)}
       onDone={() => { setEditSet(false); setSaved(true); load(); }}/>}
     {verOpen && <Versions d={d} onClose={() => setVerOpen(false)} onChanged={() => { load(); setSaved(true); }}/>}

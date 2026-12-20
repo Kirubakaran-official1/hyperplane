@@ -74,7 +74,7 @@ function QuantAct({ d, reload }) {
       onClick={() => act("stop", `Stop ${d.name} only? The other quants of this live portfolio go on.${live ? " Its open position is closed." : ""}`)}>Stop</button>}
     {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" disabled={busy}
       onClick={() => act("start", live ? `Start ${d.name} again with REAL orders?` : "")}>Start</button>}
-    {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" title="Edit this live quant: settings, strategy, versions" onClick={() => go(`/live/${d.id}`)}>Edit</button>}
+    <button type="button" className="ghost sm" title="Open this live quant: View details, settings, strategy, versions" onClick={() => go(`/live/${d.id}`)}>{d.status === "stopped" || d.status === "error" ? "Edit" : "Open"}</button>
     {msg && <small className="down">{msg}</small>}</span>);
 }
 

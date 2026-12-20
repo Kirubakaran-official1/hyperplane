@@ -5034,3 +5034,10 @@ place (their trades, logs, broker tags and compounding kept); edits only while s
   outside a session). :59 sends only NEW entries on the forming candle; exits, stops, targets, trailing and adjustment exits are unchanged.
   Tests: `set59_test.py` (10: the cleaner fills 59 / keeps an asked 00, a new deploy 59, the script changes only entry_at on every live quant with
   one version each, a second run changes nothing), `set59_ui.py` (the Deploy window opens on :59), `lq_ui.py` again.
+- **View details on every live quant (same day, owner: "for every live quant the View details like the quant's, in the same UI, + the live
+  settings I chose"):** `QuantDetails live=` (details.jsx) — the same window as a backtest quant's; the run card says Paper / Shadow / Live, "L<id>
+  · version n", "From Backtest Quant Q…", status, live since; a **Live Settings** card (`LIVE_ROWS`: where it trades, lot multiplier, product,
+  entry orders, every buffer / retry, stop loss at the broker or Lens watches, worked out from, buy legs first, square off on a failed entry, the
+  day's max loss — in words). Header button `#dp-details` on the live quant page; Versions → View shows that version's own settings; the live
+  portfolio page's quant rows open the live quant (Open / Edit). Test `lqd_ui.py` (11: the strategy sections word for word = the backtest quant's
+  window, the live settings, a version's own settings, phone, console).
