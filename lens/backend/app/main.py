@@ -3204,8 +3204,9 @@ def _back_ok(s):
     Lens quant can be built there); older quants with 6 – 10 still run — only saving them asks for the change"""
     far = _strat.over_back(s)
     if far:
-        raise HTTPException(422, f"{', '.join(dict.fromkeys(far))}: reads more than {_strat.MAX_BACK} candles back — Quantman's Previous value "
-                                 f"goes back at most {_strat.MAX_BACK} candles, so Lens does too. Change it to {_strat.MAX_BACK} or fewer.")
+        raise HTTPException(422, f"{', '.join(dict.fromkeys(far))}: reads more than {_strat.MAX_BACK} candles back, or a Direction output — "
+                                 f"Quantman goes back at most {_strat.MAX_BACK} candles and has no Direction output, so Lens saves neither. "
+                                 f"Use {_strat.MAX_BACK} or fewer, and the close − the indicator's value instead of Direction.")
 
 
 def _check_strategy(s):

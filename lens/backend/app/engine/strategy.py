@@ -116,8 +116,8 @@ def _operand(o, ids, where, derived=None, legs=None):
         if out not in outs:
             raise Invalid(f"{where}: '{o['ind']}' gives {', '.join(outs)} — not '{out}'")
         # owner 2026-12-06: Quantman has no Direction output (Super Trend, Parabolic SAR, Half Trend, Chandelier) — Lens no longer reads it
-        if out in NO_QUANTMAN:
-            raise Invalid(f"{where}: Quantman has no '{out}' output — use a Math item instead: the close − the indicator's value (above 0 = up)")
+        # (owner 2026-12-20: "I need all the quants back") a quant saved before 6 Dec that reads a Direction output runs as it is; saving a new
+        # or edited quant refuses it (over_back → main._back_ok), so every new quant can still be built in Quantman
         ago = o.get("ago", 0) or 0
         # Quantman's Previous value goes back at most MAX_BACK candles; older saved quants up to RUN_BACK still run (over_back stops saving them)
         if not isinstance(ago, int) or isinstance(ago, bool) or not 0 <= ago <= RUN_BACK:
@@ -346,6 +346,8 @@ def over_back(s):
     def far(o):
         if isinstance(o, dict):
             if isinstance(o.get("ago"), int) and not isinstance(o.get("ago"), bool) and o["ago"] > MAX_BACK:
+                return True
+            if o.get("ind") and o.get("out") in NO_QUANTMAN:              # a Direction output (Quantman has none — refused on saving)
                 return True
             return any(far(v) for v in o.values())
         if isinstance(o, list):
