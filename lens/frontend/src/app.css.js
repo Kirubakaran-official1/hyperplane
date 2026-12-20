@@ -341,7 +341,7 @@ export const APP_CSS = `
 .lv-feed.ok span{color:var(--long,#16a34a)}.lv-feed.bad span{color:var(--short,#dc2626)}
 .lv-tools{display:flex;gap:10px;align-items:center;margin-left:auto;flex-wrap:wrap}.lv-q{height:34px;min-width:240px}
 .lv-card{padding:0;overflow:auto;max-height:calc(100vh - 220px)}.lv-same{color:var(--t3)}.lv-diff{color:var(--mixed,#d97706);font-weight:700}
-.dp{display:flex;flex-direction:column;gap:12px}.dp-tabs{display:flex}.dp-row{cursor:pointer}.dp-row:hover td{background:var(--s2)}.dp-e{color:var(--short)}
+.dp{display:flex;flex-direction:column;gap:12px}.dp-tabs{display:flex}.dp-row{cursor:pointer}.dp-pf td{background:color-mix(in srgb,var(--acc) 6%,transparent);font-weight:500}.dp-pf .chip{margin-right:2px}.dp-caret{border:0;background:transparent;color:var(--t2);cursor:pointer;padding:0 6px 0 0;font-size:13px}.dp-sub td:first-child{padding-left:28px}.dp-ind{color:var(--t3);margin-right:6px}.dp-row:hover td{background:var(--s2)}.dp-e{color:var(--short)}
 .dp-head .c-h{gap:8px;flex-wrap:wrap}.dp-head h3{margin:0}.dp-acts{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}.dp-acts .ghost.sm{align-self:center}.dp-stop{color:var(--short)}
 .dp-modal{max-width:760px}.dp-sec{display:flex;flex-direction:column;gap:8px}.dp-sec h4{margin:0;font:600 13px var(--sans);color:var(--t2)}
 .dp-where{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}

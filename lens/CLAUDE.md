@@ -4933,3 +4933,12 @@ crosses the freeze quantity just split the order in 2 or more".
   console), `omgr_unit.py` (17: per_order, freeze_units, slices, close-all slices + pace, the Desk's pace). orders_unit / noren_unit /
   manual_unit / shadow_unit fail the same checks on the committed code (they still expect a resting target beside the stop — the 2026-12-14
   rule changed it): to update.
+- **Round 2 (2026-12-21, owner: "no live information in the portfolio … the portfolio as a single live, its quants inside … many deploys under one
+  portfolio … stop the whole portfolio or a single quant … the real trade with the portfolio"):** the portfolio page (pm.jsx) has no live box any
+  more (`LivePortfolio` removed; auto-compound moved to the live portfolio page, `livepf.jsx Compound`), Deploy is never blocked by a running copy
+  and its dialog offers Paper · Shadow (no orders) · Live (real orders, the account; the button says "Start with real orders"); after Start the page
+  opens that live portfolio. Live → Deployments: each live portfolio is ONE row (Portfolio chip, LP<id>, n quants, status counts, today's P&L) with
+  Pause all / Resume all / Stop all / Open, a caret shows its quants under it (`dp-pf`, `dp-sub`); the earlier filter never applied (the list
+  answer is an object) — fixed by grouping. The live portfolio page: per-quant Pause / Resume / Stop / Start (`QuantAct`, the others go on).
+  Test `lpf_ui2.py` (24: analyse, no live box, deploy twice from the portfolio page, one row each, caret, Pause all / Resume all on the row, the other
+  copy untouched, tiles, charts, compound card, a single quant's Stop, phone, console).

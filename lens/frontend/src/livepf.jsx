@@ -53,6 +53,53 @@ function Actions({ lp, reload }) {
   </div>);
 }
 
+// one quant of the live portfolio on its own (owner 2026-12-20: "stop the whole portfolio, or a single quant")
+function QuantAct({ d, reload }) {
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const live = kind(d) === "Live";
+  const act = async (action, ask) => {
+    if (ask && !window.confirm(ask)) return;
+    setBusy(true); setMsg("");
+    try { await api(`/api/live/deployments/${d.id}`, { method: "POST", json: { action } }); reload(); } catch (e) { setMsg(e.message); } finally { setBusy(false); }
+  };
+  return (<span className="row" style={{ gap: 6, flexWrap: "nowrap" }} onClick={e => e.stopPropagation()}>
+    {d.status === "running" && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("pause")}>Pause</button>}
+    {d.status === "paused" && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("resume")}>Resume</button>}
+    {(d.status === "running" || d.status === "paused") && <button type="button" className="ghost sm" disabled={busy}
+      onClick={() => act("stop", `Stop ${d.name} only? The other quants of this live portfolio go on.${live ? " Its open position is closed." : ""}`)}>Stop</button>}
+    {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" disabled={busy}
+      onClick={() => act("start", live ? `Start ${d.name} again with REAL orders?` : "")}>Start</button>}
+    {msg && <small className="down">{msg}</small>}</span>);
+}
+
+// auto-compound of the portfolio this live copy came from (moved here from the portfolio page, owner 2026-12-20: "no live information in the portfolio")
+function Compound({ lp }) {
+  const [p, setP] = useState(null), [mode, setMode] = useState("safe"), [cap, setCap] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const load = () => api(`/api/portfolios/${lp.portfolio_id}`).then(x => { setP(x); const C = (x.settings || {}).compound;
+    setMode((C && C.mode) || "safe"); setCap(String(Math.round((C && C.C0) || x.settings.capital || 0))); }).catch(e => setErr(e.message));
+  useEffect(() => { if (lp.portfolio_id) load(); }, [lp.portfolio_id]);
+  if (!lp.portfolio_id || !p) return err ? <div className="card c-pad muted">{err}</div> : null;
+  const C = (p.settings || {}).compound, st = C && C.state, prm = C && C.params, eq = st ? st.eq[0] : null, floor = prm ? prm.C0 - prm.floor * prm.L : null;
+  const act = async on => {
+    setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${p.id}/compound`, { method: "POST", json: { on, mode, capital: +String(cap).replace(/\D/g, "") || null } }); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const modes = [["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ["funded", "Profit-funded"], ...(p.settings && p.settings.compound_rules ? [["custom", "My strategy"]] : [])];
+  return (<div className="card c-pad" id="lpf-comp"><div className="c-h"><h3>Auto-compound</h3>
+      <small className="muted">{C && C.on ? (st && st.stopped[0] ? "Stopped at the floor" : `On · ${st ? st.f[0] : 1}× · ${C.mode === "custom" ? (C.strategy || {}).name || "my strategy" : C.mode === "funded" ? "profit-funded" : C.mode}`) : "Off — the lots stay as deployed"}
+        {C && C.on && eq != null ? ` · account ${inr(eq)} · high ${inr(st.high[0])} · floor ${inr(floor)}` : ""}</small></div>
+    <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <span className="seg sm" id="lpf-comp-mode">{modes.map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</span>
+      <label className="row" style={{ gap: 6, alignItems: "center" }}><small className="muted">Money for it</small>
+        <input id="lpf-comp-cap" inputMode="numeric" style={{ width: 120 }} value={Number(cap || 0).toLocaleString("en-IN")} onChange={e => setCap(e.target.value.replace(/\D/g, ""))}/></label>
+      <button type="button" className="primary sm" disabled={busy} onClick={() => act(true)}>{C && C.on ? "Restart with these" : "Turn on"}</button>
+      {C && C.on && <button type="button" className="ghost sm" disabled={busy} onClick={() => act(false)}>Turn off</button>}
+    </div>
+    <small className="muted">After each close Lens grows or cuts the lots by the tested rule — out of profit only, a brake after a fall, a floor for your money. Works on one live copy of a portfolio at a time.</small>
+    {err && <div className="err-box" role="alert">{err}</div>}</div>);
+}
+
 function Detail({ lp, reload }) {
   const [off, setOff] = useState(() => new Set());
   const on = lp.deployments.filter(d => !off.has(d.id));
@@ -69,13 +116,14 @@ function Detail({ lp, reload }) {
     </div>
     {S.days ? <div className="card c-pad"><EquityChart series={S.equity}/><DrawdownChart drawdown={S.drawdown} daily={S.daily}/></div>
       : <div className="card c-pad muted">No closed live trade yet — the curve, drawdown and its cycles appear after the first one.</div>}
-    <div className="card c-pad"><h3>Each quant</h3><div className="tw"><table className="t"><thead><tr><th>On</th><th>Deployment</th><th>Mode</th><th className="num">Lots</th><th className="num">Live profit</th><th className="num">Days</th><th>Status</th></tr></thead>
+    <div className="card c-pad"><h3>Each quant</h3><div className="tw"><table className="t"><thead><tr><th>On</th><th>Deployment</th><th>Mode</th><th className="num">Lots</th><th className="num">Live profit</th><th className="num">Days</th><th>Status</th><th></th></tr></thead>
       <tbody>{lp.deployments.map(d => { const p = d.days.reduce((a, x) => a + x[1], 0), live = !off.has(d.id);
         return <tr key={d.id} className="click" style={live ? undefined : { opacity: 0.45 }} onClick={() => go(`/live/${d.id}`)}>
           <td onClick={e => e.stopPropagation()}><input type="checkbox" checked={live} aria-label={`Include ${d.name}`} disabled={live && on.length <= 1}
             onChange={() => setOff(o => { const n = new Set(o); if (n.has(d.id)) n.delete(d.id); else n.add(d.id); return n; })}/></td>
           <td>{d.name}<small className="muted">Q{d.quant_id}</small></td><td>{kind(d)}{d.account ? ` · ${d.account}` : ""}</td><td className="num">{d.lot_mult}</td>
-          <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td>{d.status}</td></tr>; })}</tbody></table></div></div>
+          <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td>{d.status}</td><td><QuantAct d={d} reload={reload}/></td></tr>; })}</tbody></table></div></div>
+    <Compound lp={lp}/>
   </div>);
 }
 

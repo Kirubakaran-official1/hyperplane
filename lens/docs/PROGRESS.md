@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-21 **Live portfolios round 2**: portfolio page without live info, deploy many times (Paper / Shadow / Live real orders), each live portfolio one row in Live → Deployments (opens to its quants, Pause / Resume / Stop all), single-quant Pause / Stop, auto-compound on the live page.
 - 2026-12-20 **Live portfolios** (Live → Portfolios): every Move to live is its own live copy (mode, account) — several copies of one portfolio; group pause / resume / stop / start, mode change when stopped, delete; detail page with P&L, drawdown cycles, per-quant filter. **Order manager**: ≤ 10 orders a second on every path incl. Close everything; orders above the freeze quantity split into whole-lot orders below it (MCX freeze fixed to the broker's units). Old orders/noren/manual/shadow unit tests to update (pre-existing).
 - 2026-12-19 **Adjustment Research mutation on Rust** (adjplan.py, core 31: adjustment gates + switched-off terms): 10 lakh 40 min → ~6 min;
   40 random candidates must equal the Python engine before Rust is used. 1 crore ≈ 1 h — the kernel per backtest is the next step.

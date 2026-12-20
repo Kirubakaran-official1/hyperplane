@@ -132,11 +132,22 @@ const LIVE_SLICERS = [
 
 function Deployments() {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [view, setView] = useState("running");   // owner 2026-12-14: the tiles filter, Running first
+  // owner 2026-12-20: "the portfolio as a single live, inside it the quants" — a live portfolio is ONE row here, opened to show its quants
+  const [lps, setLps] = useState({}), [openPf, setOpenPf] = useState(() => new Set()), [pfBusy, setPfBusy] = useState(0), [pfMsg, setPfMsg] = useState("");
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     let off = false;
-    const load = () => api("/api/live/deployments").then(x => { if (!off) { setD(Array.isArray(x) ? x.filter(r => !r.live_pf_id) : x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
+    const load = () => Promise.all([api("/api/live/deployments"), api("/api/live/portfolios").catch(() => [])]).then(([x, lp]) => { if (!off) {
+      setD(x); setLps(Object.fromEntries((lp || []).map(l => [l.id, l]))); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
     load(); const t = setInterval(load, 5000); return () => { off = true; clearInterval(t); };
-  }, []);
+  }, [tick]);
+  const pfAct = async (lid, action, ask) => {
+    if (ask && !window.confirm(ask)) return;
+    setPfBusy(lid); setPfMsg("");
+    try { const r = await api(`/api/live/portfolios/${lid}`, { method: "POST", json: { action } });
+      if (r.skipped && r.skipped.length) setPfMsg(`Done on ${r.done} · not done: ${r.skipped.join("; ")}`); setTick(x => x + 1); }
+    catch (e) { setPfMsg(e.message); } finally { setPfBusy(0); }
+  };
   const all = d ? d.deployments || [] : null;
   const sl = useSlicers(all, LIVE_SLICERS, "live");                 // the shared slicer engine (slicer.jsx) — tiles and table follow it
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
@@ -145,18 +156,11 @@ function Deployments() {
   const tile = (k, label, val, sub, cls) => <button type="button" className={`tile pick${view === k ? " on" : ""}`} id={`dp-tile-${k}`} aria-pressed={view === k}
     onClick={() => setView(k)}><span>{label}</span><b className={cls}>{val}</b><small>{sub}</small></button>;
   const day = on.reduce((a, r) => a + (r.pnl || 0), 0);
-  return (<>
-    {err && <div className="err-box" role="alert">{err}</div>}
-    {all.length > 0 && <SlicerBar sl={sl} id="lv-slicers"/>}
-    <div className="tiles" id="dp-tiles">
-      {tile("all", "Today's P&L", inr(Math.round(day * 100) / 100), `all deployments · ${sl.rows.length}`, day >= 0 ? "up" : "down")}
-      {tile("running", "Running", on.length, `of ${d.max} at most`)}
-      {tile("open", "Open positions", on.reduce((a, r) => a + (r.open || 0), 0), "trades open now")}
-    </div>
-    <div className="card"><div className="tw"><table className="t" id="dp-list">
-      <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
-      <tbody>{rows.map(r => <tr key={r.id} data-dep={r.id} className="dp-row" onClick={() => go(`/live/${r.id}`)}>
-        <td><b>{r.name}</b><small className="muted"> · Q{r.quant_id}</small></td>
+  // the shown rows: single quants as they are; a live portfolio's quants under one row (in the place of its first quant)
+  const groups = {}, items = [];
+  rows.forEach(r => { if (r.live_pf_id) { if (!groups[r.live_pf_id]) { groups[r.live_pf_id] = []; items.push({ g: r.live_pf_id }); } groups[r.live_pf_id].push(r); } else items.push({ r }); });
+  const depRow = (r, sub) => <tr key={r.id} data-dep={r.id} className={`dp-row${sub ? " dp-sub" : ""}`} onClick={() => go(`/live/${r.id}`)}>
+        <td>{sub && <span className="dp-ind" aria-hidden="true">└</span>}<b>{r.name}</b><small className="muted"> · Q{r.quant_id}</small></td>
         <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip" title={r.acc_label || ""}>{r.shadow ? "Shadow · " : ""}{r.broker || "Account"} {r.client || r.account_id}</span>}
           <small className="muted"> · {r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
         <td><PhaseChip d={r}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
@@ -165,7 +169,39 @@ function Deployments() {
         <td className="num">{r.today ? r.count : 0}{r.open ? <small> · {r.open} open</small> : null}</td>
         <td>{r.today && r.time ? `${r.time}` : "—"}</td>
         <td><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}><NotifyToggle d={r}/>
-          <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></span></td></tr>)}
+          <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></span></td></tr>;
+  const pfRows = lid => {
+    const ds = groups[lid], lp = lps[lid] || {}, isOpen = openPf.has(lid), pnl = ds.reduce((a, r) => a + (r.today ? r.pnl || 0 : 0), 0);
+    const n = s => ds.filter(r => r.status === s).length, live = ds.some(r => r.mode === "live" && !r.shadow);
+    const kinds = [...new Set(ds.map(r => r.mode === "paper" ? "Paper" : r.shadow ? "Shadow" : "Live"))].join(" + ");
+    const stTxt = [["running", "running"], ["paused", "paused"], ["stopping", "stopping"], ["stopped", "stopped"], ["error", "need a look"]].filter(([s]) => n(s)).map(([s, w]) => `${n(s)} ${w}`).join(" · ");
+    const toggle = () => setOpenPf(o => { const x = new Set(o); if (x.has(lid)) x.delete(lid); else x.add(lid); return x; });
+    return [<tr key={`pf${lid}`} data-lpf-row={lid} className="dp-row dp-pf" onClick={toggle}>
+      <td><button type="button" className="dp-caret" aria-expanded={isOpen} aria-label={isOpen ? "Hide its quants" : "Show its quants"} onClick={e => { e.stopPropagation(); toggle(); }}>{isOpen ? "▾" : "▸"}</button>
+        <span className="chip">Portfolio</span> <b>{lp.name || `Live portfolio ${lid}`}</b><small className="muted"> · LP{lid} · {ds.length} quants</small></td>
+      <td><span className={`chip ${kinds === "Paper" ? "run" : ""}`}>{kinds}</span>{ds[0].client && ds[0].mode !== "paper" ? <small className="muted"> · {ds[0].broker} {ds[0].client}</small> : null}</td>
+      <td>{stTxt}</td><td className="num">—</td>
+      <td className={`num ${pnl >= 0 ? "up" : "down"}`}>{ds.some(r => r.today) ? inr(Math.round(pnl * 100) / 100) : "—"}</td>
+      <td className="num">{ds.reduce((a, r) => a + (r.today ? r.count || 0 : 0), 0)}</td><td>—</td>
+      <td onClick={e => e.stopPropagation()}><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+        {n("running") > 0 && <button type="button" className="ghost sm" disabled={pfBusy === lid} onClick={() => pfAct(lid, "pause", live ? `Pause every quant of “${lp.name}”? No new trades today; open trades stay managed.` : "")}>Pause all</button>}
+        {n("paused") > 0 && <button type="button" className="ghost sm" disabled={pfBusy === lid} onClick={() => pfAct(lid, "resume")}>Resume all</button>}
+        {(n("running") + n("paused")) > 0 && <button type="button" className="ghost sm" disabled={pfBusy === lid} onClick={() => pfAct(lid, "stop", `Stop every quant of “${lp.name}”?${live ? " Their open positions are closed." : ""}`)}>Stop all</button>}
+        <button type="button" className="ghost sm" onClick={() => go(`/live/portfolios/${lid}`)}>Open</button></span></td></tr>,
+      ...(isOpen ? ds.map(r => depRow(r, true)) : [])];
+  };
+  return (<>
+    {err && <div className="err-box" role="alert">{err}</div>}
+    {all.length > 0 && <SlicerBar sl={sl} id="lv-slicers"/>}
+    {pfMsg && <div className="err-box" role="alert">{pfMsg}</div>}
+    <div className="tiles" id="dp-tiles">
+      {tile("all", "Today's P&L", inr(Math.round(day * 100) / 100), `all deployments · ${sl.rows.length}`, day >= 0 ? "up" : "down")}
+      {tile("running", "Running", on.length, `of ${d.max} at most`)}
+      {tile("open", "Open positions", on.reduce((a, r) => a + (r.open || 0), 0), "trades open now")}
+    </div>
+    <div className="card"><div className="tw"><table className="t" id="dp-list">
+      <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
+      <tbody>{items.map(it => it.r ? depRow(it.r, false) : pfRows(it.g))}
         {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view !== "all" ? "Nothing here — press Today's P&L above to see every deployment." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
   </>);
 }
