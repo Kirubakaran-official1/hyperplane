@@ -75,8 +75,8 @@ export function DeployDialog({ quant, name, positional, onClose }) {
             {seg("entry_at", [["59", "1 s before (:59)"], ["00", "At the close (:00)"], ["01", "1 s after (:01)"]], "dp-entryat")}</label></div>
         <details className="dp-sec dp-adv" id="dp-adv"><summary><h4>Order settings</h4><small>used for real orders · Paper keeps them for later</small></summary>
           <div className="dp-grid">
-            <label className="fld"><span className="dp-lab">Product<Info label="About the product">MIS = intraday (squared off by the broker before the close). NRML = can be held overnight; a positional quant needs NRML.</Info></span>
-              {seg("product", [["MIS", "MIS"], ["NRML", "NRML"]], "dp-product")}</label>
+            <label className="fld"><span className="dp-lab">Product<Info label="About the product">Every live order goes as NRML (normal / carry forward) for now, so the broker never squares a position off by itself — Lens closes it by the quant's own rules.</Info></span>
+              <span className="chip run" id="dp-product">NRML · every order</span></label>
             <Num id="dp-ebuf" label="Entry limit buffer" k="entry_buffer_pct" s={s} set={setS} step={0.1} min={0} max={10} unit="%" info="Brokers take only limit orders from algos: an entry is a limit at the last price + this % (a sell: −), so it fills like a market order but never far away."/>
             <Num id="dp-ecancel" label="Cancel unfilled entry after" k="entry_cancel_s" s={s} set={setS} min={5} max={600} unit="s" info="An entry still open after this many seconds is cancelled and tried again (below)."/>
             <Num id="dp-eretry" label="Entry retries" k="entry_retries" s={s} set={setS} min={0} max={10} unit="times" info="How many times a cancelled entry is placed again at the new last price."/>
@@ -514,21 +514,23 @@ function legState(L, live) {
   return ["run", "Open"];
 }
 
-export function LiveHistory({ id, d }) {
+// src / multi (2026-12-21): a live portfolio's trades — every quant's, tagged with t.dep (its deployment: chart, log), t.quant, t.live, t.product
+export function LiveHistory({ id, d, src, multi }) {
   const [h, setH] = useState(null), [err, setErr] = useState(""), [leg, setLeg] = useState(null), [chart, setChart] = useState(null);
   const [q, setQ] = useState(""), [from, setFrom] = useState(""), [to, setTo] = useState(""), [st, setSt] = useState(""), [order, setOrder] = useState("new"), [n, setN] = useState(50);
   useEffect(() => {
     let off = false;
-    const load = () => api(`/api/live/deployments/${id}/trades`).then(x => { if (!off) { setH(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
+    const load = () => api(src || `/api/live/deployments/${id}/trades`).then(x => { if (!off) { setH(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
     load(); const t = setInterval(load, 15000); return () => { off = true; clearInterval(t); };
-  }, [id]);
-  const live = d.mode === "live" && !(d.settings || {}).shadow, product = ((d.settings || {}).product || "NRML").toUpperCase();
+  }, [id, src]);
+  const live0 = d.mode === "live" && !(d.settings || {}).shadow;
+  const liveOf = t => t && t.live != null ? t.live : live0, depOf = t => (t && t.dep) || id;
   if (!h) return <div className="card c-pad" id="dp-trades"><div className="c-h"><h3>Transactions</h3></div><p className="muted">{err || "Loading…"}</p></div>;
   const T = h.trades || [], S = h.summary || {};
   const openChart = async t => { setChart({ t, path: null, err: "" });
-    try { setChart({ t, path: await api(`/api/live/deployments/${id}/chart?day=${t.day}&no=${t.no}`), err: "" }); } catch (e) { setChart({ t, path: null, err: e.message }); } };
+    try { setChart({ t, path: await api(`/api/live/deployments/${depOf(t)}/chart?day=${t.day}&no=${t.no}`), err: "" }); } catch (e) { setChart({ t, path: null, err: e.message }); } };
   const all = T.flatMap(t => t.legs.map((L, i) => {
-    const si = L.traded_in || L.signal_in, so = L.failed ? null : L.traded_out || L.signal_out, stt = legState(L, live);
+    const si = L.traded_in || L.signal_in, so = L.failed ? null : L.traded_out || L.signal_out, stt = legState(L, liveOf(t));
     return { t, L, i, first: i === 0, txn: t.txn, day: t.day, ins: L.instrument || L.label || "", act: L.action || "buy", qty: (L.traded_in || {}).qty || L.qty,
       inT: (L.signal_in || {}).time, inP: si ? si.price : null, outT: L.failed ? null : (L.signal_out || {}).time, outP: so ? so.price : null,
       why: L.failed ? `Not placed — ${L.why || "the broker did not take it"}` : (L.signal_out || {}).reason || (L.by_hand ? "closed at the broker by hand" : ""), pnl: L.pnl, st: stt };
@@ -536,24 +538,24 @@ export function LiveHistory({ id, d }) {
   const w = q.trim().toLowerCase();
   const keep = r => (!from || r.day >= from) && (!to || r.day <= to)
     && (!st || (st === "open" ? r.st[1] === "Open" : st === "closed" ? r.st[1] !== "Open" : st === "won" ? (r.pnl || 0) > 0 : (r.pnl || 0) < 0))
-    && (!w || (w.startsWith("#") ? String(r.txn || "") === w.slice(1) : `${r.ins} ${r.why} ${r.day} ${r.st[1]} #${r.txn || ""}`.toLowerCase().includes(w)));
+    && (!w || (w.startsWith("#") ? String(r.txn || "") === w.slice(1) : `${r.ins} ${r.why} ${r.day} ${r.st[1]} #${r.txn || ""} ${r.t.quant || ""}`.toLowerCase().includes(w)));
   const rows = all.filter(keep);
   if (order === "new") rows.sort((a, b) => (b.day.localeCompare(a.day)) || ((b.txn || 0) - (a.txn || 0)) || (b.t.no - a.t.no) || (a.i - b.i));
   const days = [...new Set(T.map(t => t.day))].sort();
-  const csv = () => saveCsv(`lens-transactions-${id}.csv`, ["Txn", "Day", "Leg", "Instrument", "Side", "Qty", "Entry time", "Entry price", "Exit time", "Exit price", "Why closed", "Leg P&L", "Status", "Transaction P&L", "Cumulative"],
-    rows.map(r => [r.txn ? `#${r.txn}` : "", r.day, r.L.k + 1, r.ins, r.act.toUpperCase(), r.qty, r.inT || "", r.inP, r.outT || "", r.outP, r.why, r.pnl, r.st[1], r.first ? r.t.pnl : "", r.first ? r.t.cum : ""]));
+  const csv = () => saveCsv(`lens-transactions-${multi ? "portfolio-" : ""}${id}.csv`, [...(multi ? ["Quant"] : []), "Txn", "Day", "Leg", "Instrument", "Side", "Qty", "Entry time", "Entry price", "Exit time", "Exit price", "Why closed", "Leg P&L", "Status", "Transaction P&L", "Cumulative"],
+    rows.map(r => [...(multi ? [r.t.quant || ""] : []), r.txn ? `#${r.txn}` : "", r.day, r.L.k + 1, r.ins, r.act.toUpperCase(), r.qty, r.inT || "", r.inP, r.outT || "", r.outP, r.why, r.pnl, r.st[1], r.first ? r.t.pnl : "", r.first ? r.t.cum : ""]));
   const wr = S.closed ? Math.round((S.won || 0) / S.closed * 100) : null;
   return (<>
     <div className="tiles" id="dp-all-tiles">
-      <div className="tile" id="dp-all-pnl"><span>Completed transactions P&L</span><b className={(S.pnl || 0) >= 0 ? "up" : "down"}>{inr(S.pnl || 0)}</b><small>since this deployment started</small></div>
+      <div className="tile" id="dp-all-pnl"><span>Completed transactions P&L</span><b className={(S.pnl || 0) >= 0 ? "up" : "down"}>{inr(S.pnl || 0)}</b><small>since {multi ? "this live portfolio" : "this deployment"} started</small></div>
       <div className="tile"><span>Transactions</span><b>{S.closed || 0}</b><small>closed{T.some(t => t.open) ? " · one open now" : ""}</small></div>
       <div className="tile"><span>Won · lost</span><b>{S.won || 0} · {S.lost || 0}</b><small>{wr != null ? `${wr}% won` : "none closed yet"}</small></div>
       <div className="tile"><span>Worst fall</span><b className="down">{inr(S.max_dd || 0)}</b><small>from its best, closed trades</small></div>
     </div>
-    {(h.equity || []).length > 0 && <div className="card c-pad" id="dp-curve"><div className="c-h"><h3>Profit and loss</h3><Info label="About the curve">The completed transactions' profit added up, day by day, since this deployment started. Open trades are not in it until they close.</Info></div>
+    {(h.equity || []).length > 0 && <div className="card c-pad" id="dp-curve"><div className="c-h"><h3>Profit and loss</h3><Info label="About the curve">The completed transactions' profit added up, day by day, since it started{multi ? " — every quant together" : ""}. Open trades are not in it until they close.</Info></div>
       <EquityChart series={h.equity}/><DrawdownChart drawdown={h.drawdown} daily={h.daily}/></div>}
     <div className="card c-pad" id="dp-trades"><div className="c-h"><h3>Transactions</h3><span className="chip">{new Set(T.map(t => t.txn || `${t.day}:${t.no}`)).size}</span>
-      <Info label="About the table">One row per leg. # is the transaction number (1, 2, 3 … since the deployment started — the same in the Log). Entry / exit at {live ? "the prices the broker filled" : "the engine's prices"}; the transaction's profit and the running total are on its first leg. Click a row for the leg's orders and its log.</Info></div>
+      <Info label="About the table">One row per leg. # is the transaction number (1, 2, 3 … since {multi ? "each quant" : "the deployment"} started — the same in its Log). Entry / exit at {live0 || (multi && T.some(x => x.live)) ? "the prices the broker filled (Live)" : "the engine's prices"}; the transaction's profit and the running total are on its first leg. Click a row for the leg's orders and its log.</Info></div>
       <div className="dp-flt" id="dp-tx-flt">
         <input type="search" className="dp-q" placeholder="Search: a contract, a reason, #12 …" value={q} onChange={e => { setQ(e.target.value); setN(50); }} id="dp-tx-q" aria-label="Search the transactions"/>
         <label className="dp-fl">From<input type="date" value={from} min={days[0]} max={to || days[days.length - 1]} onChange={e => setFrom(e.target.value)} id="dp-tx-from"/></label>
@@ -563,12 +565,12 @@ export function LiveHistory({ id, d }) {
         <select value={order} onChange={e => setOrder(e.target.value)} id="dp-tx-order" aria-label="Order"><option value="new">Newest first</option><option value="old">Oldest first</option></select>
         {(q || from || to || st) && <button type="button" className="ghost sm" onClick={() => { setQ(""); setFrom(""); setTo(""); setSt(""); }} id="dp-tx-clear">Clear</button>}
         <span className="dp-fr"><small className="muted" id="dp-tx-count">{rows.length} of {all.length} legs</small><button type="button" className="ghost sm" onClick={csv} disabled={!rows.length} id="dp-tx-csv">CSV</button></span></div>
-      {rows.length ? <div className="tw dp-tall"><table className="t dp-tx" id="dp-tx"><thead><tr><th>#</th><th>Day</th><th>Leg</th><th>Instrument</th><th>Side</th><th className="num">Qty</th>
+      {rows.length ? <div className="tw dp-tall"><table className="t dp-tx" id="dp-tx"><thead><tr><th>#</th><th>Day</th>{multi && <th>Quant</th>}<th>Leg</th><th>Instrument</th><th>Side</th><th className="num">Qty</th>
         <th>Entry</th><th className="num">Entry price</th><th>Exit</th><th className="num">Exit price</th><th>Why closed</th><th className="num">Leg P&L</th><th>Status</th>
         <th className="num" title="The transaction's profit (all its legs)">Txn P&L</th><th className="num" title="The running total of the closed transactions">Cumulative</th><th/></tr></thead>
         <tbody>{rows.slice(0, n).map(r => { const k = `${r.t.key || `${r.day}:${r.t.no}`}:${r.L.k}`; return (
           <tr key={k} className={`dp-txr ${r.first ? "dp-t1" : ""}`} data-leg={k} data-txn={r.txn || ""} data-failed={r.L.failed ? "1" : undefined} onClick={() => setLeg({ t: r.t, L: r.L })} title="The leg's orders and log">
-            <td>{r.txn ? <b>#{r.txn}</b> : "–"}</td><td>{dayTxt(r.day)}</td><td>Leg {r.L.k + 1}</td><td><b>{r.ins}</b></td><td>{side(r.act)}</td><td className="num">{r.qty ?? "–"}</td>
+            <td>{r.txn ? <b>#{r.txn}</b> : "–"}</td><td>{dayTxt(r.day)}</td>{multi && <td className="dp-why" title={r.t.quant}>{r.t.quant}</td>}<td>Leg {r.L.k + 1}</td><td><b>{r.ins}</b></td><td>{side(r.act)}</td><td className="num">{r.qty ?? "–"}</td>
             <td>{r.inT || "–"}</td><td className="num">{px(r.inP)}</td><td>{r.outT || "–"}</td><td className="num">{r.outP != null ? px(r.outP) : "–"}</td>
             <td className="dp-why" title={r.why}>{r.why || "–"}</td>
             <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.pnl != null ? inr(r.pnl) : "–"}</td><td><Pill st={r.st}/></td>
@@ -580,7 +582,7 @@ export function LiveHistory({ id, d }) {
     {leg && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setLeg(null)}><div className="modal wide dp-legm" role="dialog" aria-label="The leg" id="dp-leg">
       <div className="modal-h"><h3>{leg.t.txn ? `#${leg.t.txn} · ` : ""}Leg {leg.L.k + 1} · {leg.L.instrument || leg.L.label}<small className="muted"> · {dayTxt(leg.t.day)} · Qty {(leg.L.traded_in || {}).qty || leg.L.qty} · P/L <span className={(leg.L.pnl || 0) >= 0 ? "up" : "down"}>{leg.L.pnl != null ? inr(leg.L.pnl) : "–"}</span></small></h3>
         <button type="button" className="x" onClick={() => setLeg(null)} aria-label="Close">×</button></div>
-      <div className="modal-b"><div className="dp-cards">{live ? ["entry", "stop", "target", "exit"].flatMap(role => leg.L.orders.filter(o => o.role === role).map(o => (
+      <div className="modal-b"><div className="dp-cards">{liveOf(leg.t) ? ["entry", "stop", "target", "exit"].flatMap(role => leg.L.orders.filter(o => o.role === role).map(o => (
         <div className="dp-oc" key={o.id} data-role={role}><div className="dp-oh"><b>{ROLE[role]}</b> {side(o.side)} <Pill st={STAT[o.status] || STAT.placed}/></div>
           <small className="muted">ID {o.id}</small>
           <dl>
@@ -588,7 +590,7 @@ export function LiveHistory({ id, d }) {
             <dt>Placed</dt><dd>{hhmmss(o.placed_at)}</dd>
             {o.status === "complete" && <><dt>Executed</dt><dd>{hhmmss(o.done_at)}</dd><dt>Traded price</dt><dd><b>{px(o.avg)}</b></dd></>}
             {o.cancelled_at && <><dt>Cancelled</dt><dd>{hhmmss(o.cancelled_at)}</dd></>}
-            <dt>Product</dt><dd>{product === "MIS" ? "INTRADAY" : "NORMAL"}</dd>
+            <dt>Product</dt><dd>NORMAL (NRML)</dd>
             <dt>Order type</dt><dd>{o.type === "SL-LMT" ? "SL L" : o.type === "LMT" ? "LIMIT" : o.type}{o.trigger ? ` · trigger ${px(o.trigger)}` : ""}{o.price ? ` · limit ${px(o.price)}` : ""}</dd>
             <dt>Quantity</dt><dd>{o.qty}</dd><dt>Traded quantity</dt><dd>{o.filled || 0}</dd>
             {o.moves > 0 && <><dt>Trailed</dt><dd>moved {o.moves}×</dd></>}
@@ -598,11 +600,11 @@ export function LiveHistory({ id, d }) {
           </dl></div>))) : [["Entry", leg.L.signal_in, true], ["Exit", leg.L.signal_out, false]].map(([nm, sg, en]) => <div className="dp-oc" key={nm}>
             <div className="dp-oh"><b>{nm}</b> {legSide(leg.L, en)}</div>
             <dl><dt>Lens signal</dt><dd>{sg ? `${px(sg.price)} · ${sg.time}` : "—"}</dd>{!en && sg && sg.reason && <><dt>Why</dt><dd>{sg.reason}</dd></>}<dt>Quantity</dt><dd>{leg.L.qty}</dd></dl>
-            <small className="muted">{d.mode === "paper" ? "Paper: filled at the engine's price, nothing sent to a broker." : "Shadow: worked out, nothing sent."}</small></div>)}
+            <small className="muted">{(leg.t.paper != null ? leg.t.paper : d.mode === "paper") ? "Paper: filled at the engine's price, nothing sent to a broker." : "Shadow: worked out, nothing sent."}</small></div>)}
           {leg.L.by_hand && <div className="dp-oc"><div className="dp-oh"><b>Closed at the broker</b></div><small>Closed outside Lens (by hand). Lens cancelled its resting stop / target and sent no exit.</small></div>}
         </div>
         <h4 className="dp-h4">This leg's log</h4>
-        {leg.t.txn ? <LogView id={id} txn={leg.t.txn} leg={leg.L.k + 1} compact/> : <p className="muted">No transaction number for this row (it has no entry in Lens) — see the Log tab.</p>}</div></div></div>}
+        {leg.t.txn ? <LogView id={depOf(leg.t)} txn={leg.t.txn} leg={leg.L.k + 1} compact/> : <p className="muted">No transaction number for this row (it has no entry in Lens) — see the Log tab.</p>}</div></div></div>}
     {chart && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setChart(null)}><div className="modal wide" role="dialog" aria-label="The trade's chart" id="dp-chartm">
       <div className="modal-h"><h3>{chart.t.txn ? `#${chart.t.txn} · ` : ""}Trade {chart.t.no} · {dayTxt(chart.t.day)}<small className="muted"> · {chart.t.legs.map(L => L.instrument).join(" + ")}</small></h3>
         <button type="button" className="x" onClick={() => setChart(null)} aria-label="Close">×</button></div>

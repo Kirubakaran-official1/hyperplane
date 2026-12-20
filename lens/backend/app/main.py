@@ -3510,6 +3510,60 @@ def live_pfs(u=Depends(current)):
     return out
 
 
+def _lpf(c, lid, uid):
+    lp = c.execute("SELECT id, portfolio_id, name FROM live_portfolios WHERE id = %s AND user_id = %s", (lid, uid)).fetchone()
+    if not lp:
+        raise HTTPException(404, "Not found")
+    return lp
+
+
+@app.get("/api/live/portfolios/{lid}/compound")
+def live_pf_compound(lid: int, u=Depends(current)):
+    """the live portfolio's auto-compound: the rules with their values now, how many times it compounded / de-compounded, every size change"""
+    from .live import pfwatch as _pw
+    with udb(u) as c:
+        lp = _lpf(c, lid, u["id"])
+        p = c.execute("SELECT id, name, settings FROM lens_portfolios WHERE id = %s AND user_id = %s", (lp["portfolio_id"], u["id"])).fetchone()
+        if not p:
+            return {"on": False, "gone": True}
+        return _pw.view(c, p, lid)
+
+
+@app.get("/api/live/portfolios/{lid}/trades")
+def live_pf_trades(lid: int, u=Depends(current)):
+    """every trade of every quant of the live portfolio (owner 2026-12-21: "the complete transactions on the portfolio page, the same table as the
+    backtest / live quant, with the chart"): each quant's own history, its trades tagged with the deployment and quant, the totals of all together"""
+    _live_user(u)
+    with udb(u) as c:
+        _lpf(c, lid, u["id"])
+        deps = c.execute("SELECT id, name, quant_id, mode, settings, strategy->>'index' AS idx FROM live_deployments WHERE live_pf_id = %s AND user_id = %s ORDER BY id",
+                         (lid, u["id"])).fetchall()
+        trades = []
+        for d in deps:
+            h = _dep_history(c, d["id"], d["idx"], d["mode"])
+            live = d["mode"] == "live" and not (d["settings"] or {}).get("shadow")
+            for x in h["trades"]:
+                x.update(dep=d["id"], quant=f"Q{d['quant_id']} · {d['name']}", live=live, paper=d["mode"] == "paper", product="NRML",
+                         key=f"{d['id']}:{x.get('key') or ''}")
+                trades.append(x)
+    trades.sort(key=lambda x: (x["day"], x.get("exit_time") or x.get("entry_time") or "", x["dep"], x["no"]))
+    cum, daily = 0.0, {}
+    for x in trades:
+        if x["pnl"] is not None:
+            cum += x["pnl"]; x["cum"] = round(cum, 2)
+            daily[x["day"]] = round(daily.get(x["day"], 0.0) + x["pnl"], 2)
+        else:
+            x.pop("cum", None)
+    eq, dd, run_, pk = [], [], 0.0, 0.0
+    for d_, v in sorted(daily.items()):
+        run_ += v; pk = max(pk, run_)
+        eq.append([d_, round(run_, 2)]); dd.append([d_, round(run_ - pk, 2)])
+    done = [x for x in trades if x["pnl"] is not None]
+    return {"trades": list(reversed(trades)), "equity": eq, "drawdown": dd, "daily": [[d_, v] for d_, v in sorted(daily.items())],
+            "summary": {"closed": len(done), "pnl": round(cum, 2), "won": sum(1 for x in done if x["pnl"] > 0), "lost": sum(1 for x in done if x["pnl"] < 0),
+                        "max_dd": round(min([x[1] for x in dd] or [0.0]), 2)}}
+
+
 class LivePfAct(Model):
     action: str = Field(pattern="^(pause|resume|stop|start|delete|mode)$")
     mode: str | None = Field(None, pattern="^(paper|shadow|live)$")   # action mode: paper · shadow (live prices, no orders) · live (real orders)
@@ -3564,7 +3618,7 @@ def _pm_compound(c, pid, uid, mode, capital):
     import numpy as _np
     from .engine import pfcomp as _pc
     p = _pm(c, pid, uid)
-    deps = c.execute("SELECT quant_id, lot_mult FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused')",
+    deps = c.execute("SELECT quant_id, lot_mult, live_pf_id FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused')",
                      (pid, uid)).fetchall()
     if not deps:
         raise HTTPException(409, "Deploy the portfolio first — the compounder sizes its running deployments")
@@ -3619,7 +3673,8 @@ def _pm_compound(c, pid, uid, mode, capital):
         prm = {**prm, "ladder": [_np.asarray(a_).tolist() for a_ in prm["ladder"]]}
     cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm, "expect_dd95": exp_, "ids": ids,
             "state": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}, "lots1": {str(k): v for k, v in lots1.items()},
-            "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"], **({"strategy": strat} if strat else {})}
+            "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"], **({"strategy": strat} if strat else {}),
+            "live_pf": next((d_["live_pf_id"] for d_ in deps if d_.get("live_pf_id")), None)}   # the one live copy it sizes (2026-12-21)
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb), updated_at = now() WHERE id = %s AND user_id = %s",
               (json.dumps(cmp_), pid, uid))
     return cmp_

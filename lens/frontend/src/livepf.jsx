@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api, inr } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart } from "./charts.jsx";
+import { LiveHistory } from "./deploy.jsx";
 
 const kind = d => d.mode === "paper" ? "Paper" : d.shadow === "true" ? "Shadow" : "Live";
 const modeOf = ds => [...new Set(ds.map(kind))].join(" + ");
@@ -72,31 +73,77 @@ function QuantAct({ d, reload }) {
     {msg && <small className="down">{msg}</small>}</span>);
 }
 
-// auto-compound of the portfolio this live copy came from (moved here from the portfolio page, owner 2026-12-20: "no live information in the portfolio")
+// auto-compound of this live portfolio (owner 2026-12-21: "the compound's live indicator data — what criteria, is it met — like the live quant;
+// how many times it compounded / de-compounded and their transactions; on the overall portfolio profit; a warning when the type changes").
+// GET /api/live/portfolios/<id>/compound replays the live step's own days (read only) → rules now, counts, every size change.
+const fmtV = (v, u) => v == null ? "—" : u === "rs" ? inr(v) : u === "x" ? `${(+v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}×`
+  : u === "days" ? `${v} days` : (+v).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const fmtDay = d => new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+function Checks({ title, sub, rows, id }) {
+  return (<div className="lpf-ck" id={id}><div className="c-h"><b>{title}</b><small className="muted">{sub}</small></div>
+    {rows.length ? <table className="t"><thead><tr><th/><th>Rule</th><th className="num">Now</th><th className="num">Needs</th></tr></thead>
+      <tbody>{rows.map((r, k) => <tr key={k} data-ok={String(r.ok)}><td><span className={`lpf-ok ${r.ok ? "y" : "n"}`} aria-label={r.ok ? "met" : "not met"}>{r.ok ? "✓" : "✗"}</span></td>
+        <td>{r.name}</td><td className="num">{fmtV(r.now, r.unit)}</td><td className="num muted">{r.unit === "val" ? fmtV(r.need, "val") : r.need || "—"}</td></tr>)}</tbody></table>
+      : <p className="muted">None for this rule.</p>}</div>);
+}
+
 function Compound({ lp }) {
-  const [p, setP] = useState(null), [mode, setMode] = useState("safe"), [cap, setCap] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
-  const load = () => api(`/api/portfolios/${lp.portfolio_id}`).then(x => { setP(x); const C = (x.settings || {}).compound;
-    setMode((C && C.mode) || "safe"); setCap(String(Math.round((C && C.C0) || x.settings.capital || 0))); }).catch(e => setErr(e.message));
-  useEffect(() => { if (lp.portfolio_id) load(); }, [lp.portfolio_id]);
-  if (!lp.portfolio_id || !p) return err ? <div className="card c-pad muted">{err}</div> : null;
-  const C = (p.settings || {}).compound, st = C && C.state, prm = C && C.params, eq = st ? st.eq[0] : null, floor = prm ? prm.C0 - prm.floor * prm.L : null;
+  const [v, setV] = useState(null), [mode, setMode] = useState("safe"), [cap, setCap] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const load = () => api(`/api/live/portfolios/${lp.id}/compound`).then(x => { setV(x); setMode(x.mode || "safe"); setCap(String(Math.round(x.C0 || x.capital || 0))); setErr(""); })
+    .catch(e => setErr(e.message));
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [lp.id]);
+  if (!v) return <div className="card c-pad" id="lpf-comp"><h3>Auto-compound</h3><p className="muted">{err || "Loading…"}</p></div>;
+  if (v.gone) return null;
+  const NAMES = { ...Object.fromEntries(Object.entries(v.modes).map(([k, m]) => [k, m.name])), funded: "Profit-funded", custom: "My strategy" };
+  const SAY = { ...Object.fromEntries(Object.entries(v.modes).map(([k, m]) => [k, m.say])),
+    funded: "Grows only when the spare profit pays for a bigger size, cuts after a fall from the high.", custom: "Your saved compound strategy's own conditions." };
+  const modes = ["safe", "balanced", "aggressive", "funded", ...(v.has_rules ? ["custom"] : [])];
   const act = async on => {
+    const nm = NAMES[mode];
+    const ask = !on ? `Turn off auto-compound for “${lp.name}”?\n\nThe lots stay as they are now; nothing grows or shrinks any more.`
+      : v.on && v.mode !== mode ? `Change auto-compound from ${NAMES[v.mode]} to ${nm}?\n\n${SAY[mode]}\n\nIt starts again from today with ${inr(+cap || 0)}: its count of compounds and its high begin afresh, and the lots may change after the next close.`
+      : v.on ? `Restart ${nm} with ${inr(+cap || 0)}?\n\nIt starts again from today: its count and its high begin afresh.`
+      : `Turn on auto-compound (${nm}) for “${lp.name}” with ${inr(+cap || 0)}?\n\n${SAY[mode]}\n\nIt reads the whole portfolio's profit after each close and changes every quant's lots together.`;
+    if (!window.confirm(ask)) return;
     setErr(""); setBusy(true);
-    try { await api(`/api/portfolios/${p.id}/compound`, { method: "POST", json: { on, mode, capital: +String(cap).replace(/\D/g, "") || null } }); await load(); }
+    try { await api(`/api/portfolios/${v.pid}/compound`, { method: "POST", json: { on, mode, capital: +String(cap).replace(/\D/g, "") || null } }); await load(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const modes = [["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ["funded", "Profit-funded"], ...(p.settings && p.settings.compound_rules ? [["custom", "My strategy"]] : [])];
-  return (<div className="card c-pad" id="lpf-comp"><div className="c-h"><h3>Auto-compound</h3>
-      <small className="muted">{C && C.on ? (st && st.stopped[0] ? "Stopped at the floor" : `On · ${st ? st.f[0] : 1}× · ${C.mode === "custom" ? (C.strategy || {}).name || "my strategy" : C.mode === "funded" ? "profit-funded" : C.mode}`) : "Off — the lots stay as deployed"}
-        {C && C.on && eq != null ? ` · account ${inr(eq)} · high ${inr(st.high[0])} · floor ${inr(floor)}` : ""}</small></div>
-    <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-      <span className="seg sm" id="lpf-comp-mode">{modes.map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</span>
+  return (<div className="card c-pad" id="lpf-comp">
+    <div className="c-h"><h3>Auto-compound</h3>
+      <span className={`chip ${v.on ? (v.stopped ? "bad" : "run") : ""}`} id="lpf-comp-state">{v.on ? (v.stopped ? "Stopped at the floor" : `On · ${NAMES[v.mode] || v.mode}${v.strategy_name && v.mode === "custom" ? ` (${v.strategy_name})` : ""} · ${v.size}×`) : "Off"}</span>
+      {v.other && <small className="muted">On for another live copy (LP{v.other}) of this portfolio — one copy compounds at a time.</small>}</div>
+    {v.on && <p className="muted lpf-rule" id="lpf-comp-rule">{v.rule} It reads the profit of every quant of this live portfolio together and moves all their lots together.</p>}
+    {v.on && <div className="tiles" id="lpf-comp-tiles">
+      <div className="tile"><span>Size now</span><b>{v.size}×</b><small>of the starting lots · since {fmtDay(v.start)}</small></div>
+      <div className="tile"><span>Compounded</span><b className="up">▲ {v.compounds}</b><small>times the lots grew</small></div>
+      <div className="tile"><span>De-compounded</span><b className="down">▼ {v.decompounds}</b><small>times the lots were cut</small></div>
+      <div className="tile"><span>Account</span><b>{inr(v.eq)}</b><small>high {inr(v.high)} · fall {inr(v.fall)}</small></div>
+      <div className="tile"><span>Protected floor</span><b>{inr(v.floor)}</b><small>{v.days} trading days counted</small></div>
+    </div>}
+    {v.on && <div className="lpf-cks">
+      <Checks id="lpf-ck-up" title="Compounds at the next close when all of these hold" sub="the values after the last close" rows={v.checks.up}/>
+      <Checks id="lpf-ck-dn" title="De-compounds when any of these holds" sub="the floor pauses every quant" rows={v.checks.down}/></div>}
+    {v.on && <div className="tw"><table className="t" id="lpf-comp-lots"><thead><tr><th>Quant</th><th className="num">Starting lots (1×)</th><th className="num">Lots now</th></tr></thead>
+      <tbody>{v.lots.map(l => <tr key={l.q}><td>{l.name}<small className="muted"> · Q{l.q}</small></td><td className="num">{l.start}</td><td className="num"><b>{l.now}</b></td></tr>)}</tbody></table></div>}
+    {v.on && <><h4 className="dp-h4">Compound and de-compound transactions</h4>
+      {v.tx.length ? <div className="tw dp-tall"><table className="t" id="lpf-comp-tx"><thead><tr><th>Day</th><th>What</th><th className="num">Size</th><th className="num">Account</th>
+        <th className="num">Day's P&L</th><th>Why</th><th>Lots</th></tr></thead>
+        <tbody>{v.tx.map((x, k) => <tr key={k} data-act={x.act}><td>{fmtDay(x.day)}</td>
+          <td><span className={`chip ${x.act === "compound" ? "run" : "bad"}`}>{x.act === "compound" ? "▲ Compound" : "▼ De-compound"}</span></td>
+          <td className="num">{x.from}× → <b>{x.to}×</b></td><td className="num">{inr(x.eq)}</td><td className={`num ${x.pnl >= 0 ? "up" : "down"}`}>{inr(x.pnl)}</td>
+          <td className="dp-why" title={x.why}>{x.why}</td><td className="dp-why">{x.lots.filter(l => l.from !== l.to).map(l => `Q${l.q} ${l.from} → ${l.to}`).join(" · ") || "no lot change yet"}</td></tr>)}</tbody></table></div>
+        : <p className="muted" id="lpf-comp-notx">No compound or de-compound yet — the size is still {v.size}×.</p>}</>}
+    {v.on && v.below_one && <p className="dp-warn" id="lpf-comp-below">The size ({v.size}×) is below one lot for some quants — Lens never trades less than 1 lot, so those
+      quants keep trading 1 lot until the size grows back.</p>}
+    {v.on && !v.same && <p className="muted">Note: this view and the live state differ — the next close brings them together.</p>}
+    <div className="row lpf-comp-ctl" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
+      <span className="seg sm" id="lpf-comp-mode">{modes.map(k => <button key={k} type="button" data-mode={k} className={mode === k ? "on" : ""} onClick={() => setMode(k)} title={SAY[k]}>{NAMES[k]}</button>)}</span>
       <label className="row" style={{ gap: 6, alignItems: "center" }}><small className="muted">Money for it</small>
         <input id="lpf-comp-cap" inputMode="numeric" style={{ width: 120 }} value={Number(cap || 0).toLocaleString("en-IN")} onChange={e => setCap(e.target.value.replace(/\D/g, ""))}/></label>
-      <button type="button" className="primary sm" disabled={busy} onClick={() => act(true)}>{C && C.on ? "Restart with these" : "Turn on"}</button>
-      {C && C.on && <button type="button" className="ghost sm" disabled={busy} onClick={() => act(false)}>Turn off</button>}
+      <button type="button" className="primary sm" id="lpf-comp-go" disabled={busy || !!v.other} onClick={() => act(true)}>{v.on ? (v.mode !== mode ? `Change to ${NAMES[mode]}` : "Restart") : "Turn on"}</button>
+      {v.on && <button type="button" className="ghost sm" id="lpf-comp-off" disabled={busy} onClick={() => act(false)}>Turn off</button>}
     </div>
-    <small className="muted">After each close Lens grows or cuts the lots by the tested rule — out of profit only, a brake after a fall, a floor for your money. Works on one live copy of a portfolio at a time.</small>
     {err && <div className="err-box" role="alert">{err}</div>}</div>);
 }
 
@@ -124,6 +171,7 @@ function Detail({ lp, reload }) {
           <td>{d.name}<small className="muted">Q{d.quant_id}</small></td><td>{kind(d)}{d.account ? ` · ${d.account}` : ""}</td><td className="num">{d.lot_mult}</td>
           <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td>{d.status}</td><td><QuantAct d={d} reload={reload}/></td></tr>; })}</tbody></table></div></div>
     <Compound lp={lp}/>
+    <LiveHistory id={lp.id} d={{ mode: "paper", settings: {} }} src={`/api/live/portfolios/${lp.id}/trades`} multi/>
   </div>);
 }
 

@@ -168,6 +168,16 @@ def compound(c, p, deps, market, today):
     cmp_ = (p["settings"] or {}).get("compound") or {}
     if not cmp_.get("on") or not deps:
         return 0
+    # 2026-12-21 (owner: "compound on the profit of the whole portfolio"): one live copy is one account — only ITS quants' profit counts and only
+    # its lots move, even when the same portfolio runs as another live copy (older settings: the first live copy running)
+    lp = cmp_.get("live_pf")
+    if lp is None:
+        own = sorted({d.get("live_pf_id") for d in deps if d.get("live_pf_id")})
+        lp = cmp_["live_pf"] = own[0] if own else None
+    if lp is not None:
+        deps = [d for d in deps if d.get("live_pf_id") == lp]
+        if not deps:
+            return 0
     mks = {"MCX" if (ib.fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE" for d in deps}
     if market != ("MCX" if "MCX" in mks else "NSE"):              # once a day, after the last of its markets has closed
         return 0
@@ -260,6 +270,141 @@ def compound(c, p, deps, market, today):
     cmp_["log"] = cmp_["log"][-400:]
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb) WHERE id = %s", (json.dumps(cmp_), p["id"]))
     return n
+
+
+def view(c, p, lid):
+    """the live portfolio page's compounding (owner 2026-12-21: "the compound's live indicator data — what criteria, is it met — like the live
+    quant; how many times it compounded / de-compounded and their transactions; on the overall portfolio profit"). Read only: the SAME days the
+    live step used (settings.compound.days) replayed with the same code → the size changes with their reasons and lots, and the rules as they
+    stand for the next close, each with its value now and whether it holds."""
+    from ..engine import pfcomp as PC
+    cmp_ = (p["settings"] or {}).get("compound") or {}
+    out = {"on": bool(cmp_.get("on")), "mode": cmp_.get("mode"), "pid": p["id"], "capital": float((p["settings"] or {}).get("capital") or 0),
+           "has_rules": bool((p["settings"] or {}).get("compound_rules")),
+           "modes": {k: {"name": m["name"], "say": m["say"]} for k, m in PC.MODES.items()}}
+    if not cmp_.get("on"):
+        return out
+    if cmp_.get("live_pf") not in (None, lid):
+        return {**out, "on": False, "other": cmp_["live_pf"]}
+    deps = c.execute(f"SELECT {ib.DEP_COLS} FROM live_deployments d WHERE d.live_pf_id = %s", (lid,)).fetchall()
+    prm = dict(cmp_["params"])
+    lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
+    capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
+    ids = [int(x) for x in (cmp_.get("ids") or [])]
+    qs = [q for q in lots1]
+    names = {d["quant_id"]: d["name"] for d in deps}
+    days = [str(d) for d in (cmp_.get("days") or [])]
+    rows = live_days(c, deps, lots1, cmp_["start"], days[-1] if days else cmp_["start"])
+    by = {str(r["day"]): r for r in rows}
+    C0, L = float(prm["C0"]), float(prm["L"])
+    floor = C0 - float(prm["floor"]) * L
+    mode = cmp_.get("mode")
+    strat = cmp_.get("strategy")
+    cu, rec = None, {}
+    if mode in ("custom", "funded"):
+        if prm.get("ladder") is not None:
+            prm = {**prm, "ladder": tuple(np.asarray(a, float) for a in prm["ladder"])}
+        cu = PC.compounder(strat, prm, 1)
+        tgt = cu.cond if isinstance(cu, PC.Funded) else cu
+
+        def _rc(i, vals, _t=tgt):                                 # each condition's answer on the day (read only)
+            r = PC.Custom._cond(_t, i, vals)
+            rec[i] = bool(r[0])
+            return r
+        tgt._cond = _rc
+        st = cu.st
+    else:
+        st = PC.start(1, prm)
+
+    def lots_of(f, before):
+        """the lots the live step leaves (compound() above): the size's whole lots — never under 1 (a want under 1 keeps the lots it had)"""
+        if cu is not None and isinstance(cu, PC.Funded):
+            rung = cu.lots()[0]
+            want = {q: int(rung[ids.index(q)]) if q in ids else int(lots1[q]) for q in qs}
+        else:
+            want = {q: int(PC.lots_at(np.array([lots1[q]]), np.array([f]), np.array([capq.get(q, 1e9)]))[0][0]) for q in qs}
+        return {q: (min(1000, w) if w >= 1 else before[q]) for q, w in want.items()}
+
+    f_prev = float(st["f"][0])
+    lots_prev = lots_of(f_prev, {q: int(lots1[q]) for q in qs})
+    tx, curve = [], []
+    for d in days:
+        r = by.get(d, {"pnl": 0.0, "pnl1": 0.0})
+        if cu is not None:
+            s = cu.day(np.array([float(r["pnl"])]), np.array([float(r.get("pnl1", r["pnl"]))]))
+        else:
+            st = s = PC.step(st, np.array([float(r["pnl"])]), prm)
+        f, eq, hi = float(s["f"][0]), float(s["eq"][0]), float(s["high"][0])
+        curve.append([d, round(eq, 2), f])
+        if abs(f - f_prev) > 1e-9:
+            up = f > f_prev
+            if bool(s["stopped"][0]):
+                why = "the protected floor was reached — every quant paused"
+            elif mode == "funded":
+                w = cu.why
+                why = ("the spare profit pays for a bigger size" + (" and its conditions held" if strat.get("up") else "")) if up else                       (f"the fall from the high reached {strat['dd_at']:g} % of your limit (or {strat['dd_more']:g} % more)" if bool(w["trig"][0]) else
+                       "a de-compound condition was met" if bool(w["dn"][0]) else "the cushion above your protected floor got smaller")
+            elif mode == "custom":
+                why = "every compound condition was met" if up and not bool(s["braked"][0]) else                       "a de-compound condition was met" if bool(s["braked"][0]) else "the cushion above your protected floor got smaller"
+            else:
+                why = "a new high — the profit reinvested, one step up" if up else                       f"the brake — the fall from the high reached {100 * float(prm['brake']):g} % of your limit" if bool(s["braked"][0]) else                       "the cushion above your protected floor got smaller"
+            lots_new = lots_of(f, lots_prev)
+            tx.append({"day": d, "act": "compound" if up else "decompound", "from": f_prev, "to": f, "eq": round(eq, 2), "high": round(hi, 2),
+                       "pnl": round(float(r["pnl"]), 2), "why": why,
+                       "lots": [{"q": q, "name": names.get(q) or f"Q{q}", "from": lots_prev[q], "to": lots_new[q]} for q in qs]})
+            lots_prev = lots_new
+        f_prev = f
+    s = cu.st if cu is not None else st
+    eq, hi, f = float(s["eq"][0]), float(s["high"][0]), float(s["f"][0])
+    Lt = L * max(eq, C0) / C0
+    fall = hi - eq
+    U = max(float(prm["U"]), 1e-9)
+    checks_up, checks_dn = [], []
+    if cu is None:
+        t = float(PC.target(s, prm)[0][0])
+        since = int(s["day"] - s["last_up"][0])
+        checks_up = [
+            {"name": "The account is at a new high", "now": round(eq, 2), "need": f"≥ {_rs(hi)}", "unit": "rs", "ok": eq >= hi - 1e-9},
+            {"name": f"At least {PC.WAIT} trading days since the last step up", "now": since if since < 10 ** 5 else None, "need": f"≥ {PC.WAIT}",
+             "unit": "days", "ok": since >= PC.WAIT},
+            {"name": "The profit pays for a bigger size", "now": t, "need": f"> {f:g}×", "unit": "x", "ok": t > f + 1e-9},
+            {"name": "Above the protected floor", "now": round(eq, 2), "need": f"> {_rs(floor)}", "unit": "rs", "ok": eq > floor}]
+        checks_dn = [
+            {"name": f"The brake: the fall from the high reaches {100 * float(prm['brake']):g} % of your limit", "now": round(fall, 2),
+             "need": f"≥ {_rs(float(prm['brake']) * Lt)}", "unit": "rs", "ok": fall >= float(prm["brake"]) * Lt},
+            {"name": "The cushion above the floor no longer holds a bad 3 months at this size", "now": round((eq - floor) / U, 2), "need": f"< {f:g}×",
+             "unit": "x", "ok": (eq - floor) / U < f}]
+        rule = PC.MODES[mode]["say"] if mode in PC.MODES else ""
+    else:
+        lines = PC.strategy_lines(strat)
+        tgt = cu.cond if isinstance(cu, PC.Funded) else cu
+        nup = tgt.nup
+        for i, txt in enumerate(lines["up"] + lines["down"]):
+            a, b = tgt.prev.get(i, (np.array([np.nan]), np.array([np.nan])))
+            av, bv = float(a[0]), float(b[0])
+            row = {"name": txt, "now": None if av != av else round(av, 4), "need": None if bv != bv else round(bv, 4), "unit": "val", "ok": rec.get(i, False)}
+            (checks_up if i < nup else checks_dn).append(row)
+        last = float(cu.last[0])
+        dnow = int(cu.day_n if isinstance(cu, PC.Funded) else s["day"])
+        every = int(strat.get("every") or 1)
+        checks_up.append({"name": f"At least {every} trading days since the last size change", "now": int(dnow - last), "need": f"≥ {every}", "unit": "days",
+                          "ok": dnow - last >= every})
+        if isinstance(cu, PC.Funded):
+            aff = eq / float(prm["N1"])
+            checks_up.append({"name": "The spare profit pays for a bigger size", "now": round(aff, 2), "need": f"> {f:g}×", "unit": "x", "ok": aff > f + 1e-9})
+            if strat.get("down_on"):
+                checks_dn.append({"name": f"The fall from the high reaches {strat['dd_at']:g} % of your limit", "now": round(fall, 2),
+                                  "need": f"≥ {_rs(strat['dd_at'] / 100.0 * Lt)}", "unit": "rs", "ok": fall >= strat["dd_at"] / 100.0 * Lt})
+        checks_up.append({"name": "Above the protected floor", "now": round(eq, 2), "need": f"> {_rs(floor)}", "unit": "rs", "ok": eq > floor})
+        rule = PC.strategy_words(strat)
+    n_up = sum(1 for x in tx if x["act"] == "compound")
+    live_f = float(((cmp_.get("state") or {}).get("f") or [f])[0])
+    return {**out, "rule": rule, "start": cmp_["start"], "C0": C0, "floor": round(floor, 2), "eq": round(eq, 2), "high": round(hi, 2), "fall": round(fall, 2),
+            "size": f, "stopped": bool(s["stopped"][0]), "days": len(days), "compounds": n_up, "decompounds": len(tx) - n_up,
+            "checks": {"up": checks_up, "down": checks_dn}, "tx": list(reversed(tx)), "curve": curve, "same": abs(live_f - f) < 1e-9,
+            "lots": [{"q": q, "name": names.get(q) or f"Q{q}", "start": int(lots1[q]), "now": lots_prev[q]} for q in qs],
+            "strategy_name": (strat or {}).get("name"),
+            "below_one": f < 1 and any(int(lots1[q] * f + 1e-9) < 1 for q in qs) and not bool(s["stopped"][0])}
 
 
 def market_day(c, day):

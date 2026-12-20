@@ -232,7 +232,7 @@ def _set_meta(c, key, val):
 
 
 # ── trades: live_events (Paper / Shadow decisions, not placed, by hand, start / stop) and live_orders (Live fills at the broker) ──
-DEP_COLS = "d.id AS dep, d.user_id, d.name, d.mode, d.settings, d.strategy ->> 'index' AS idx, d.lot_mult, d.quant_id, d.portfolio_id, d.state"
+DEP_COLS = "d.id AS dep, d.user_id, d.name, d.mode, d.settings, d.strategy ->> 'index' AS idx, d.lot_mult, d.quant_id, d.portfolio_id, d.state, d.live_pf_id"
 
 
 def scan(c, limit=500):

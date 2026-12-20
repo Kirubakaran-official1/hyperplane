@@ -4942,3 +4942,27 @@ crosses the freeze quantity just split the order in 2 or more".
   answer is an object) — fixed by grouping. The live portfolio page: per-quant Pause / Resume / Stop / Start (`QuantAct`, the others go on).
   Test `lpf_ui2.py` (24: analyse, no live box, deploy twice from the portfolio page, one row each, caret, Pause all / Resume all on the row, the other
   copy untouched, tiles, charts, compound card, a single quant's Stop, phone, console).
+- **Round 3 (2026-12-21, owner: "the compound's live indicator data — what criteria, is it met — like the live quant; how many times it compounded /
+  de-compounded and their transactions; compound on the overall portfolio profit, not each quant; a warning when the type changes; the complete
+  transactions on the live portfolio page, the same table as the live quant, with the chart"; then "keep every strategy as NRML orders"):**
+  - Compounding was already one account per portfolio (every quant's day P&L added, one size factor × every quant's starting lots). Now it is tied
+    to ONE live copy: `settings.compound.live_pf` (set by `_pm_compound`; older settings → the first live copy running) and `pfwatch.compound`
+    counts and resizes only that copy's deployments (`inbox.DEP_COLS` carries `live_pf_id`).
+  - `pfwatch.view(c, p, lid)` + `GET /api/live/portfolios/{lid}/compound` (read only): the SAME days the live step used (`compound.days`) replayed with
+    the same code → size, account, high, fall, floor, compounds / de-compounds counted, every size change (day, ▲ / ▼, from → to, account, day's
+    P&L, why, each quant's lots before → after — never under 1 lot, as the live step), the rules for the next close with their values and ✓ / ✗
+    (modes: new high, 5 days since the last step up, the profit pays for a bigger size, above the floor / the brake, the cushion; custom and
+    profit-funded: each of the strategy's conditions with its two values and its answer on the last day, the every-N-days rail, the affordable
+    size, the fall trigger, the floor), `same` = the replay equals the stored live size, `below_one` = the size is under one lot for some quant.
+  - Page (`livepf.jsx Compound`): status chip, the rule in words, 5 tiles, the two checklists, the lots table, the transactions table, the type
+    buttons with a warning pop-up for turn on / change type (names both, says the count and high start afresh) / restart / turn off.
+  - `GET /api/live/portfolios/{lid}/trades`: every quant's `_dep_history`, tagged (dep, quant, live, paper), the totals of all together;
+    `LiveHistory` (deploy.jsx) takes `src` + `multi` (a Quant column; chart and log by the trade's own deployment) and is on the page.
+  - **Known (existing compounder, not changed):** with 1 lot per quant the size moves 1× → 1.75× without any lot change, and one brake takes it to
+    0× while every quant keeps trading 1 lot live (the live step never writes under 1 lot) — the page says so (`#lpf-comp-below`); asked the owner.
+  - **Every live order is NRML** (`execute.Exec.product = "M"` always; the deploy window shows "NRML · every order"; a lower-case "nrml" setting
+    used to fall through to MIS). A per-quant product comes back with the owner's new design.
+  - Tests: `lpc_test.py` (13: compounding tied to copy A, 70 days stepped by the real live step, copy B's profit never counted and its lots never
+    moved, the view = the live state and the deployments' lots, 4 compounds / 2 de-compounds with reasons and lots, the rules, 404), `lpc_ui.py`
+    (18: turn on / change type / turn off each warn first and Cancel changes nothing, tiles, checklists, lots, transactions section, phone,
+    console), `lpf_ui2.py` (24) again.
