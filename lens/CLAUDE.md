@@ -5027,3 +5027,10 @@ place (their trades, logs, broker tags and compounding kept); edits only while s
   differently and the row's decisions = the edited version's — the old replay gate skips quants whose indicators name their own script), `lq_ui.py`
   (27 browser: chips, disabled while running, edit settings → v2, builder live mode → v3, versions / view / go back → v4 / backtest in a new tab /
   copy, Start again disables editing, settings for all, the list, phone, console); earlier suites again: lpf_test, lpc_test, omgr_unit, lpf_ui2, lpc_ui.
+- **:59 the default entry timing (same day, owner: ":59 as the default for all the quants and in the current running quants — it must not affect
+  anything other"):** `paper.SETTINGS["entry_at"]` default "59" (and the service's reading of a missing value), deploy.jsx `DEFAULTS.entry_at`
+  "59", the live quant page's Entry orders tile. Existing live quants set once by scratchpad `set59.py` (every live quant not at :59 → only
+  `settings.entry_at` = "59", a version each "entry timing :59 — the default for every quant (owner); entry at 00 → 59", running ones too — run
+  outside a session). :59 sends only NEW entries on the forming candle; exits, stops, targets, trailing and adjustment exits are unchanged.
+  Tests: `set59_test.py` (10: the cleaner fills 59 / keeps an asked 00, a new deploy 59, the script changes only entry_at on every live quant with
+  one version each, a second run changes nothing), `set59_ui.py` (the Deploy window opens on :59), `lq_ui.py` again.

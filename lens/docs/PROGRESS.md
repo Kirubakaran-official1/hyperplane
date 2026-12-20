@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-21 **Entry timing :59** is the default for every quant; all existing live quants (running ones too) set to :59, each as a version.
 - 2026-12-21 **Live quants**: each deployment its own quant L<id> with versions — edit settings (lots, mode, NRML / MIS, buffers) and the strategy (the builder) while stopped, every change a version, go to any version, backtest any version, copy; live portfolio settings for all. Existing deployments converted in place.
 - 2026-12-21 **Copy for Claude v7**: leg numbers per case, leg / close rows counted apart in QF.check, one QF call at a time (BUSY), 15 s a call.
 - 2026-12-21 **Copy for Claude (Qubit) — every case**: the plan and QF fill every case with its own legs and adjustments (Add Case, Qubit's own leg numbers), guide v6 (Stochastic / Stochastic RSI filled, Time Of Day ± 1 s, dates the simple way, row recovery).

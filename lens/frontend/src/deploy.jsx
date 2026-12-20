@@ -15,7 +15,7 @@ import { QuantDetails } from "./details.jsx";
 
 // owner 2026-12-11 ("keep this as the default") — the same defaults as the server's (paper.SETTINGS)
 const DEFAULTS = { product: "NRML", entry_buffer_pct: 1, entry_cancel_s: 120, entry_retries: 3, entry_every_s: 3, exit_buffer_pct: 2, exit_retries: 5,
-  exit_every_s: 3, sll_buffer_pct: 0, sl_at_broker: true, sltp_basis: "traded", margin_seq: true, squareoff_on_fail: true, day_max_loss: null, shadow: false, entry_at: "00" };
+  exit_every_s: 3, sll_buffer_pct: 0, sl_at_broker: true, sltp_basis: "traded", margin_seq: true, squareoff_on_fail: true, day_max_loss: null, shadow: false, entry_at: "59" };   // (:59 the default, owner 2026-12-21)
 const STATUS = { running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Error"] };
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
 const tm = s => s ? new Date(s).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
@@ -429,8 +429,8 @@ function RunPage({ id }) {
           <small>{d.today ? `booked ${inr(d.realized)} · open ${inr(d.mtm)}` : "no step today yet"}</small></div>
         <div className="tile"><span>Trades today</span><b>{d.today ? d.count : 0}</b><small>{open.length ? `${open.length} open now` : "none open"}{d.not_placed ? <span className="down" id="dp-notplaced"> · {d.not_placed} not placed (see Transactions)</span> : null}</small></div>
         <div className="tile"><span>Lots</span><b>{d.lot_mult}×</b><small>the quant's lots × {d.lot_mult}</small></div>
-        <div className="tile" id="dp-entryat-tile"><span>Entry orders</span><b>{({ "59": "hh:mm:59", "01": "hh:mm:01" })[(d.settings || {}).entry_at] || "hh:mm:00"}</b>
-          <small>{({ "59": "1 second before the candle closes", "01": "1 second after the close" })[(d.settings || {}).entry_at] || "the moment the candle closes"}</small></div>
+        <div className="tile" id="dp-entryat-tile"><span>Entry orders</span><b>{({ "59": "hh:mm:59", "00": "hh:mm:00", "01": "hh:mm:01" })[(d.settings || {}).entry_at || "59"]}</b>
+          <small>{({ "59": "1 second before the candle closes", "00": "the moment the candle closes", "01": "1 second after the close" })[(d.settings || {}).entry_at || "59"]}</small></div>
         <div className="tile"><span>Last step</span><b className="dt">{d.today && d.time ? d.time : "—"}</b><small>{d.at ? `at ${tm(d.at)}` : "waiting for the session"}{d.stored_to ? ` · history to ${d.stored_to}` : ""}</small></div>
       </div>
       <div className="card c-pad" id="dp-open"><div className="c-h"><h3>Open positions</h3>{legsOpen.length > 0 && <span className="chip">{legsOpen.length}</span>}

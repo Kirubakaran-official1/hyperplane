@@ -139,7 +139,7 @@ SETTINGS = {
     # owner 2026-12-14: when the ENTRIES (the trade's legs and an adjustment's new legs) go — "59" at xx:59 on the running candle (every
     # earlier candle the finished one), "00" on the finished candle at once (the backtest's), "01" the same a second later. Exits, adjustment
     # exits, stop loss / target / trail: always on the finished candle (:00) or tick by tick
-    "entry_at": ("00", ("59", "00", "01")),
+    "entry_at": ("59", ("59", "00", "01")),                      # owner 2026-12-21: 1 s before the close (:59) is the default for every quant
 }
 
 
@@ -976,7 +976,7 @@ async def run(hub, stop, pool):
             await asyncio.sleep(min(1.0, max(0.001, ts - time.time())))
 
     def entry_at(d):
-        return str((d.row.get("settings") or {}).get("entry_at") or "00")
+        return str((d.row.get("settings") or {}).get("entry_at") or "59")
 
     async def phase(name, m0):
         try:
