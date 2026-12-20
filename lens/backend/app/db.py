@@ -32,6 +32,7 @@ OWN = {                                  # table → the condition that makes a 
     "bt_runs": f"user_id = {UID_SQL}",
     "live_accounts": f"user_id = {UID_SQL}",
     "live_deployments": f"user_id = {UID_SQL}",
+    "live_portfolios": f"user_id = {UID_SQL}",            # live copies of a portfolio (2026-12-20)
     "tpl_kb": f"user_id = {UID_SQL}",
     "tpl_kb_log": f"user_id = {UID_SQL}",
     "opt_checkpoints": f"run_id IN (SELECT id FROM bt_runs WHERE user_id = {UID_SQL})",

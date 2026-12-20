@@ -57,13 +57,30 @@ class Halted(Stopped):
     """Lens stopped sending orders for the whole account (a safety limit, the owner's Stop, the account removed / signed out)"""
 
 
+def per_order(lot, fz):
+    """the most one order may carry (owner 2026-12-20: "all the trades through the order manager — 10 orders a second + the freeze quantity
+    per order"): whole lots, STRICTLY below the freeze quantity — the exchange's lists give the first quantity it refuses (BANKNIFTY 601 →
+    600, NIFTY 1756 → 1755 = 27 lots of 65). `lot` and `fz` in the broker's own units (see freeze_units). None = no freeze known."""
+    lot = int(lot or 1)
+    if not fz:
+        return None
+    return max(lot, ((int(fz) - 1) // lot) * lot)
+
+
+def freeze_units(r):
+    """a live_instruments row → its freeze quantity in the broker's units: Dhan's list counts MCX in lots (SILVER 20), Shoonya / Flattrade
+    order MCX in units (SILVER 30 a lot) — so an MCX freeze is × the Noren lot; NFO / BFO are already in units"""
+    fz = r.get("freeze_qty")
+    if not fz:
+        return None
+    return int(fz) * int(r.get("noren_lot") or 1) if r.get("exch") == "MCX" else int(fz)
+
+
 def slices(qty, c):
-    """a quantity in orders of at most the freeze quantity (whole lots)"""
-    fz = c.freeze or 0
-    if not fz or qty <= fz:
+    """a quantity in orders of at most per_order (whole lots, below the freeze quantity)"""
+    per = per_order(c.lot, c.freeze)
+    if not per or qty <= per:
         return [qty]
-    lot = c.lot or 1
-    per = max(lot, (fz // lot) * lot)
     out = []
     while qty > 0:
         out.append(min(per, qty))

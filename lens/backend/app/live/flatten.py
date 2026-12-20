@@ -19,6 +19,7 @@ ROUNDS = 3                     # closing rounds at most
 BUFFERS = (2.0, 3.0, 5.0)      # % beyond the last price, per round (a limit that crosses the spread, never a market order)
 WAIT_S = 8.0                   # a round's orders: waited for this long, then what is left of them cancelled
 CANCEL_WAIT_S = 5.0
+MAX_OPS = 10                   # order actions a second at most, as the order manager (owner 2026-12-20: "10 orders a second")
 
 
 def _f(v):
@@ -57,6 +58,18 @@ def look(n):
 def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
     """→ {"steps": [{ok, text}], "positions": [...still open], "orders": [...still open], "ok": everything flat and nothing working}"""
     steps = []
+    stamps = []
+    ops = int(getattr(n, "max_ops", MAX_OPS) or MAX_OPS)
+
+    def pace():
+        """≤ ops cancels / orders in any second — close-all goes at the order manager's pace, never faster"""
+        while True:
+            t = now()
+            stamps[:] = [x for x in stamps if t - x < 1.0]
+            if len(stamps) < ops:
+                stamps.append(t)
+                return
+            sleep(1.0 - (t - stamps[0]) + 0.01)
 
     def step(ok, text, **kw):
         steps.append({"ok": ok, "text": text})
@@ -68,6 +81,7 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
         ords = open_orders(n)
         for o in ords:
             try:
+                pace()
                 n.cancel(o["oid"])
             except SessionExpired:
                 raise
@@ -113,6 +127,7 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
                 while left_q > 0:
                     sl = min(left_q, int(fz))
                     try:
+                        pace()
                         oid = n.place(c, side, sl, "LMT", px, product=p["prd"], tag=f"LENS-CLOSE-{int(now())}")
                         placed.append(oid)
                         sent_any = True
@@ -141,6 +156,7 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
                 o = book.get(x)
                 if o is not None and o.status == "open":
                     try:
+                        pace()
                         n.cancel(x)
                     except SessionExpired:
                         raise

@@ -14,7 +14,7 @@ import asyncio
 import json
 
 from .brokers.base import Contract
-from .orders import Desk
+from .orders import Desk, freeze_units
 
 MAX_FAILED_ENTRIES = 5          # entries the broker refused in a day after which the deployment stops taking new trades for the day
 
@@ -91,7 +91,7 @@ class Exec:
             return None, f"{und}: the lot size at Lens or at {self.acc['broker'].title()} is not known — not traded"
         mult = blot / int(e["lot"])
         return Contract(exch=r["exch"], tsym=r[self.col], lot=int(r["noren_lot"] or r["lot"]) if r["exch"] == "MCX" else int(r["lot"]),
-                        tick=float(r["tick"] or 0.05), freeze=r.get("freeze_qty"), inst=self.d.leg_inst(ref, script), label=str(ref), mult=mult), None
+                        tick=float(r["tick"] or 0.05), freeze=freeze_units(r), inst=self.d.leg_inst(ref, script), label=str(ref), mult=mult), None
 
     def leg(self, tno, k):
         run = getattr(self.d, "last_run", None)
@@ -123,7 +123,7 @@ class Exec:
             return Contract(exch="NFO", tsym=tsym)
         hub = self.d.hub
         return Contract(exch=r["exch"], tsym=tsym, lot=int(r["noren_lot"] or r["lot"]) if r["exch"] == "MCX" else int(r["lot"]),
-                        tick=float(r["tick"] or 0.05), freeze=r.get("freeze_qty"), inst=hub.by_fyers.get(r["fyers"]), label=r["fyers"] or tsym)
+                        tick=float(r["tick"] or 0.05), freeze=freeze_units(r), inst=hub.by_fyers.get(r["fyers"]), label=r["fyers"] or tsym)
 
     async def recover(self, failed=()):
         """a restart (owner: "if the server restarts, every live quant must start again properly"): what this deployment holds at the broker,

@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-20 **Live portfolios** (Live → Portfolios): every Move to live is its own live copy (mode, account) — several copies of one portfolio; group pause / resume / stop / start, mode change when stopped, delete; detail page with P&L, drawdown cycles, per-quant filter. **Order manager**: ≤ 10 orders a second on every path incl. Close everything; orders above the freeze quantity split into whole-lot orders below it (MCX freeze fixed to the broker's units). Old orders/noren/manual/shadow unit tests to update (pre-existing).
 - 2026-12-19 **Adjustment Research mutation on Rust** (adjplan.py, core 31: adjustment gates + switched-off terms): 10 lakh 40 min → ~6 min;
   40 random candidates must equal the Python engine before Rust is used. 1 crore ≈ 1 h — the kernel per backtest is the next step.
 - 2026-12-18 **Portfolio manager round 11**: profit-funded compounding with de-compounding (Python + Rust bit for bit, research genomes, live with
@@ -308,3 +309,4 @@ _Last updated: 2026-12-20_
 - 2026-12-20: Portfolio lots: Save as my lots now also sets the portfolio's opening choice to "now" (Your lots; main.py accepts goal "now"), and Your lots read the saved sizes (lens_portfolios.quants) even before the next analysis — they looked lost on reload because the table opened on Balanced. Portfolio 216 set to open on Your lots. Remove from portfolio is now a visible button.
 - 2026-12-20: SERVER: code 6cab586 deployed (deploy.sh --live); the owner's (user 38) folders 13 / quants 265 / portfolios 5 replaced with the laptop's in one transaction (same ids; their old server results deleted, a fresh backtest queued for every quant on the server's candles); candles, settings, deployments untouched; Hyperplane restarted. User 286 (test) does not exist on the server — not moved.
 - 2026-12-20: quants saved before 6 Dec that read a Direction output (Q436, 438–444, 446, 447, 454) run again (strategy._operand no longer refuses it); saving a new / edited quant still refuses it (over_back → _back_ok). Q447 = 89 trades ₹1,83,072.50 as before. Deployed; their server backtests re-queued.
+- 2026-12-20: laptop + server: the 10 unused Direction quants (436, 438–444, 446, 454) deleted; in "My portfolio" (id 9) Q447 replaced by its rebuilt twin Q757 (same lots), Q447 deleted. Re-analyse portfolio 9.

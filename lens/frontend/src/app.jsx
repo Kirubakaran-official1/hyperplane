@@ -54,6 +54,8 @@ function route() {
   if (p === "/notifications") return { page: "notif" };
   if (p === "/live") return { page: "live" };
   if (p === "/live/data") return { page: "live", tab: "data" };
+  if (p === "/live/portfolios") return { page: "live", tab: "pf" };
+  if ((m = p.match(/^\/live\/portfolios\/(\d+)$/))) return { page: "live", tab: "pf", pf: +m[1] };
   if ((m = p.match(/^\/live\/(\d+)$/))) return { page: "live", id: +m[1] };
   if (p === "/pm/new") return { page: "pm", id: "new" };
   if ((m = p.match(/^\/pm\/(\d+)$/))) return { page: "pm", id: +m[1] };
@@ -261,7 +263,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "brokers" && <Brokers/>}
           {r.page === "inbox" && <InboxPage open={r.n} go={go} key={r.n || "inbox"}/>}
           {r.page === "notif" && <ControlCentre go={go}/>}
-          {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} key={`${r.id}-${r.tab}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
+          {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} pf={r.pf} key={`${r.id}-${r.tab}-${r.pf}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
           {r.page === "opt" && <Optimise id={r.quant} job={r.job} from={r.from} corr={r.corr} adj={r.adj} key={r.quant}/>}
         </main>
       </div>

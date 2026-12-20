@@ -2,6 +2,7 @@
 // conditions coloured, matched or not, not a list of indicator values"). DeployDialog = the result page's pop-up (Paper or a broker account,
 // lot multiplier, Qubit-style order settings); Deployments = the Live list; RunPage = one deployment today: P&L, the checklist (each Entry /
 // Exit term green = true now, red = false), open positions, today's trades and the log. Paper fills at the backtest's own prices.
+import { LivePortfolios } from "./livepf.jsx";
 import { SlicerBar, useSlicers } from "./slicer.jsx";
 import React, { useEffect, useState } from "react";
 import { api, inr, Info } from "./ui.jsx";
@@ -107,12 +108,13 @@ const PHASE = { starting: ["wait", "Starting"], waiting: ["", "Waiting for the m
   noprice: ["wait", "Waiting for prices"], running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Needs a look"] };
 function PhaseChip({ d }) { const [c, l] = PHASE[d.phase] || STATUS[d.status] || ["", d.status]; return <span className={`chip ${c}`} data-status={d.status} data-phase={d.phase} title={d.phase_text || ""}>{d.phase === "starting" && <i className="dp-spin" aria-hidden="true"/>}{l}</span>; }
 
-export function LivePage({ id, tab }) {
+export function LivePage({ id, tab, pf }) {
   return (<div className="dp" id="live-page">
     {id ? <RunPage id={id}/> : <>
-      <div className="dp-tabs"><span className="seg" id="lv-tabs"><button type="button" className={tab !== "data" ? "on" : ""} onClick={() => go("/live")}>Deployments</button>
+      <div className="dp-tabs"><span className="seg" id="lv-tabs"><button type="button" className={!tab ? "on" : ""} onClick={() => go("/live")}>Deployments</button>
+        <button type="button" id="lv-tab-pf" className={tab === "pf" ? "on" : ""} onClick={() => go("/live/portfolios")}>Portfolios</button>
         <button type="button" className={tab === "data" ? "on" : ""} onClick={() => go("/live/data")}>Market data</button></span></div>
-      {tab === "data" ? <LiveData/> : <Deployments/>}</>}
+      {tab === "data" ? <LiveData/> : tab === "pf" ? <LivePortfolios pf={pf}/> : <Deployments/>}</>}
   </div>);
 }
 
@@ -132,7 +134,7 @@ function Deployments() {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [view, setView] = useState("running");   // owner 2026-12-14: the tiles filter, Running first
   useEffect(() => {
     let off = false;
-    const load = () => api("/api/live/deployments").then(x => { if (!off) { setD(x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
+    const load = () => api("/api/live/deployments").then(x => { if (!off) { setD(Array.isArray(x) ? x.filter(r => !r.live_pf_id) : x); setErr(""); } }).catch(e => { if (!off) setErr(e.message); });
     load(); const t = setInterval(load, 5000); return () => { off = true; clearInterval(t); };
   }, []);
   const all = d ? d.deployments || [] : null;

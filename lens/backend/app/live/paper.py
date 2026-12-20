@@ -54,6 +54,18 @@ CREATE INDEX IF NOT EXISTS live_commands_dep ON live_commands (dep_id, id DESC);
 CREATE INDEX IF NOT EXISTS live_commands_pending ON live_commands (id) WHERE status = 'pending';
 """
 
+# owner 2026-12-20: a portfolio (research) and its LIVE copies are different things — each Move to live makes a live portfolio (its own
+# deployments, account, mode); one portfolio may run as several live portfolios. The deployments of a live portfolio carry live_pf_id
+COMMANDS_SCHEMA += """
+CREATE TABLE IF NOT EXISTS live_portfolios (id bigserial PRIMARY KEY, user_id bigint NOT NULL, portfolio_id bigint, name text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE live_deployments ADD COLUMN IF NOT EXISTS live_pf_id bigint;
+INSERT INTO live_portfolios (user_id, portfolio_id, name)
+  SELECT DISTINCT d.user_id, d.portfolio_id, COALESCE((SELECT p.name FROM lens_portfolios p WHERE p.id = d.portfolio_id), 'Portfolio')
+  FROM live_deployments d WHERE d.portfolio_id IS NOT NULL AND d.live_pf_id IS NULL;
+UPDATE live_deployments d SET live_pf_id = (SELECT max(lp.id) FROM live_portfolios lp WHERE lp.user_id = d.user_id AND lp.portfolio_id = d.portfolio_id)
+  WHERE d.portfolio_id IS NOT NULL AND d.live_pf_id IS NULL;
+"""
 SCHEMA += COMMANDS_SCHEMA
 
 

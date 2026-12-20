@@ -4904,3 +4904,32 @@ build the 2 combinations again, no times in names, keep it dynamic; delete the e
   the same settings is reused, an id clash gets `<id>_2`, refs rewritten) + `addTerms` (AND after the existing terms); one builder update
   (`pasteAt(case, "entry" | "exit" | adjustment index)`). Leg-reading terms only where legs can be read (Entry drops them, said); legs are never
   copied (Copy and edit duplicates a quant). A Signal box pastes only terms whose indicators are above it. Test `clip_test.mjs` (7, Q739 → Q757).
+
+## 2026-12-20: Live portfolios — a portfolio and its live copies kept apart; the order manager's freeze rule
+Owner: "a portfolio is different, a portfolio live is different … pause, mode change, another copy to another account … the complete live
+portfolio page like the live quant: each quant's performance as a filter, the overall P&L and drawdown with cycles … today if I deploy the
+portfolio I can't deploy another"; then "all the trades through the order manager — 10 orders a second + the freeze quantity per order … if it
+crosses the freeze quantity just split the order in 2 or more".
+- **Data:** `live_portfolios` (id, user_id, portfolio_id, name, created_at; own rows — `db.OWN`, row-level security) and
+  `live_deployments.live_pf_id` (paper.COMMANDS_SCHEMA; a once-only backfill groups older portfolio deployments by portfolio). Each Move to live
+  (`POST /api/portfolios/{pid}/live`) makes a NEW live portfolio named "<portfolio> · Paper | Shadow | Live[ · account]" — the old "already
+  running" refusal is gone, so one portfolio can run on several accounts / modes. Auto-compound refuses while a portfolio runs as more than one
+  live copy (`_pm_compound`, 409) and when starting a second copy with compound on.
+- **API:** `GET /api/live/portfolios` (each live portfolio with its deployments and their daily P&L from live_dep_days; empty ones left out) ·
+  `POST /api/live/portfolios/{lid}` {action pause | resume | stop | start | delete | mode, mode paper | shadow | live, account_id} — the group
+  actions run `deployment_act` on each deployment (skipped ones listed); mode only while every deployment is stopped / error, Shadow and Live
+  need an account; delete removes the live portfolio once nothing was skipped. `/api/live/deployments` rows carry `live_pf_id`.
+- **Page:** Live → tabs Deployments · **Portfolios** (`/live/portfolios`, `livepf.jsx`) · Market data. The Deployments tab leaves portfolio
+  deployments out. List: name (LP<id>, from portfolio n, since), mode, account, quants, live profit, status, Pause all / Resume all / Stop all /
+  Start all, and when all stopped Change mode (+ account) / Delete — each with a confirm where it matters. Detail `/live/portfolios/<id>`: tiles
+  (live profit, drawdown, days, quants n of m), the curve + drawdown chart with its cycles, each quant with an On tick (filters every figure; the
+  last one can't be ticked off), rows open the deployment's own page.
+- **Order manager (orders.py):** already one queue per broker account, ≤ `max_ops` 10 actions a second, exits first. Now `per_order(lot, fz)`
+  = whole lots STRICTLY below the freeze quantity (the broker lists give the first refused quantity: BANKNIFTY 601 → 600 an order, NIFTY 1756 →
+  1755) and `freeze_units(row)` = MCX freeze (lots in Dhan's list) × the Noren lot (Shoonya / Flattrade order MCX in units). `slices` uses it
+  for entries, stops / targets and exits; Close everything (`flatten.close_all`) uses it too (its MCX slices were 20 units for SILVER's 30-unit
+  lot — refused) and is now paced ≤ 10 a second (`pace()` before every cancel / order). Every contract on today's map has a freeze quantity.
+- Tests (scratchpad): `lpf_test.py` (12, API as user 286, Paper), `lpf_ui.py` (19, browser: list, detail, tick filter, pause / resume, phone,
+  console), `omgr_unit.py` (17: per_order, freeze_units, slices, close-all slices + pace, the Desk's pace). orders_unit / noren_unit /
+  manual_unit / shadow_unit fail the same checks on the committed code (they still expect a resting target beside the stop — the 2026-12-14
+  rule changed it): to update.

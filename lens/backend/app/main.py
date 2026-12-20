@@ -450,7 +450,7 @@ def live_health(u=Depends(current)):
 
 # ── Lens Live deployments (Phase 4, 2026-12-11): one quant on Paper (or, later, one broker account), its own job in lens-live; own rows only ──
 MAX_DEPLOY = 20
-DEP_COLS = ("id, quant_id, name, mode, account_id, lot_mult, settings, status, note, hold_day, hold_minute, state, created_at, started_at, stopped_at, "
+DEP_COLS = ("id, quant_id, name, mode, account_id, lot_mult, settings, status, note, live_pf_id, hold_day, hold_minute, state, created_at, started_at, stopped_at, "
             "updated_at, ready_at")
 
 
@@ -510,6 +510,7 @@ def _dep_out(r, full=False):
     today = datetime.now(fy.IST).date().isoformat()
     on_day = st.get("day") == today
     out = {k: r[k] for k in ("id", "quant_id", "name", "mode", "account_id", "lot_mult", "status", "created_at", "started_at", "stopped_at")}
+    out["live_pf_id"] = r.get("live_pf_id")                        # a live portfolio's deployment (2026-12-20): the Deployments tab leaves it out
     out["phase"], out["phase_text"] = _phase(r, r.get("idx") or (r.get("strategy") or {}).get("index"))
     from .inbox import notify_on as _notify_on
     out["notify"] = _notify_on({"mode": r["mode"], "settings": r.get("settings") or {}})     # the Inbox switch (2026-12-15)
@@ -585,7 +586,7 @@ def deploy(body: DeployIn, u=Depends(current)):
         return {"ok": True, "id": _deploy_one(c, u, body)}
 
 
-def _deploy_one(c, u, body, portfolio_id=None):
+def _deploy_one(c, u, body, portfolio_id=None, live_pf_id=None):
     """one deployment (the Live page's Deploy, and each quant of a portfolio's Move to live) → its id; every check of the Deploy button"""
     from .live import paper as _paper
     if True:
@@ -619,10 +620,10 @@ def _deploy_one(c, u, body, portfolio_id=None):
         # quant's settings with its own name, account, lots and orders (tags carry the deployment's id)
         n_copies = c.execute("SELECT count(*) AS n FROM live_deployments WHERE quant_id = %s", (q["id"],)).fetchone()["n"]
         name = (body.name or "").strip() or (q["name"] if not n_copies else f"{q['name']} #{n_copies + 1}")
-        r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings, portfolio_id) "
-                      "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s) RETURNING id",
+        r = c.execute("INSERT INTO live_deployments (user_id, quant_id, name, strategy, mode, account_id, lot_mult, settings, portfolio_id, live_pf_id) "
+                      "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s, %s) RETURNING id",
                       (u["id"], q["id"], name[:80], json.dumps(q["strategy"]), body.mode, body.account_id if body.mode == "live" else None,
-                       body.lot_mult, json.dumps(settings), portfolio_id)).fetchone()
+                       body.lot_mult, json.dumps(settings), portfolio_id, live_pf_id)).fetchone()
         c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'deployed', %s::jsonb)",
                   (r["id"], datetime.now(fy.IST).date(), json.dumps({"mode": body.mode, "lot_mult": body.lot_mult, "portfolio_id": portfolio_id})))
     return r["id"]
@@ -3081,8 +3082,12 @@ def broker_closeall(aid: int, body: CloseAllIn, u=Depends(current)):
     def freeze_of(tsym):
         with udb(u) as c2:
             col = "shoonya" if row["broker"] == "shoonya" else "flattrade"
-            x = c2.execute(f"SELECT freeze_qty FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND {col} = %s", (tsym,)).fetchone()
-        return int(x["freeze_qty"]) if x and x.get("freeze_qty") else None
+            x = c2.execute(f"SELECT exch, lot, noren_lot, freeze_qty FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND {col} = %s",
+                           (tsym,)).fetchone()
+        if not x:
+            return None
+        from .live.orders import per_order, freeze_units          # the most per order: whole lots below the freeze, in the broker's units
+        return per_order(int(x["noren_lot"] or x["lot"] or 1) if x["exch"] == "MCX" else int(x["lot"] or 1), freeze_units(x))
 
     def log(ok, text, kw):
         try:
@@ -3444,9 +3449,12 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
     _rate("deploy", str(u["id"]), 60, 3600)
     with udb(u) as c:
         p = _pm(c, pid, u["id"])
-        if c.execute("SELECT 1 FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused', 'stopping')",
-                     (pid, u["id"])).fetchone():
-            raise HTTPException(409, "This portfolio is already running — stop its deployments on the Live page first")
+        # (owner 2026-12-20) a portfolio may run as several live portfolios (another account, another mode) — each Move to live is a new one;
+        # auto-compound steps a portfolio's running deployments together, so it is on only while the portfolio runs as ONE live portfolio
+        running_copies = c.execute("SELECT count(DISTINCT live_pf_id) AS n FROM live_deployments WHERE portfolio_id = %s AND user_id = %s "
+                                   "AND status IN ('running', 'paused', 'stopping')", (pid, u["id"])).fetchone()["n"]
+        if body.compound and running_copies:
+            raise HTTPException(409, "This portfolio already runs live — auto-compound works on one live copy at a time; start this copy without it")
         if body.lots is not None:                                # (the owner 2026-12-17: "the live button takes only 1 lot — send the lots I chose")
             ids_ = {q["id"] for q in p["quants"]}
             if set(body.lots) - ids_ or any(v < 0 for v in body.lots.values()):
@@ -3461,18 +3469,87 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
         names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM lens_quants WHERE id = ANY(%s) AND user_id = %s",
                                                         ([q["id"] for q in picks], u["id"])).fetchall()}
         made = []
+        kind = "Live" if body.mode == "live" and not body.shadow else "Shadow" if body.mode == "live" else "Paper"
+        acc = (c.execute("SELECT label FROM live_accounts WHERE id = %s AND user_id = %s", (body.account_id, u["id"])).fetchone() or {}).get("label") \
+            if body.mode == "live" and body.account_id else None
+        lpf = c.execute("INSERT INTO live_portfolios (user_id, portfolio_id, name) VALUES (%s, %s, %s) RETURNING id",
+                        (u["id"], pid, f"{p['name']} · {kind}{f' · {acc}' if acc else ''}"[:120])).fetchone()["id"]
         for q in picks:
             if q["id"] not in names:
                 raise HTTPException(404, f"Q{q['id']} no longer exists — take it out of the portfolio")
             body1 = DeployIn(quant_id=q["id"], name=f"{p['name']} · {names[q['id']]}"[:80], mode=body.mode, account_id=body.account_id,
                              lot_mult=int(q["size"]), settings={"shadow": True} if body.shadow and body.mode == "live" else {})
             try:
-                made.append(_deploy_one(c, u, body1, portfolio_id=pid))
+                made.append(_deploy_one(c, u, body1, portfolio_id=pid, live_pf_id=lpf))
             except HTTPException as e:
                 raise HTTPException(e.status_code, f"Q{q['id']} {names[q['id']]}: {e.detail} — nothing was started")
         if body.compound:
             _pm_compound(c, pid, u["id"], body.compound, None)
-    return {"ok": True, "ids": made}
+    return {"ok": True, "ids": made, "live_portfolio": lpf}
+
+
+# ── live portfolios (owner 2026-12-20: "the portfolio as a proper tab … pause, mode change, another portfolio to another account … the
+# complete live portfolio page like the live quant") ──
+@app.get("/api/live/portfolios")
+def live_pfs(u=Depends(current)):
+    with udb(u) as c:
+        lps = c.execute("SELECT id, portfolio_id, name, created_at FROM live_portfolios WHERE user_id = %s ORDER BY id DESC", (u["id"],)).fetchall()
+        deps = c.execute("SELECT id, live_pf_id, quant_id, name, mode, account_id, lot_mult, status, settings ->> 'shadow' AS shadow, started_at "
+                         "FROM live_deployments WHERE user_id = %s AND live_pf_id IS NOT NULL ORDER BY id", (u["id"],)).fetchall()
+        ids = [d["id"] for d in deps]
+        rows = c.execute("SELECT dep_id, day, pnl, trades FROM live_dep_days WHERE dep_id = ANY(%s) ORDER BY day", (ids,)).fetchall() if ids else []
+        accs = {r["id"]: r["label"] for r in c.execute("SELECT id, label FROM live_accounts WHERE user_id = %s", (u["id"],)).fetchall()}
+    by = {}
+    for r in rows:
+        by.setdefault(r["dep_id"], []).append([str(r["day"]), round(float(r["pnl"]), 2), int(r["trades"] or 0)])
+    out = []
+    for lp in lps:
+        ds = [{**d, "days": by.get(d["id"], []), "account": accs.get(d["account_id"])} for d in deps if d["live_pf_id"] == lp["id"]]
+        if ds:
+            out.append({**lp, "deployments": ds})
+    return out
+
+
+class LivePfAct(Model):
+    action: str = Field(pattern="^(pause|resume|stop|start|delete|mode)$")
+    mode: str | None = Field(None, pattern="^(paper|shadow|live)$")   # action mode: paper · shadow (live prices, no orders) · live (real orders)
+    account_id: int | None = None
+
+
+@app.post("/api/live/portfolios/{lid}")
+def live_pf_act(lid: int, body: LivePfAct, u=Depends(current)):
+    """one action on every deployment of a live portfolio — each through the deployment's own checks (deployment_act); a mode change only
+    while all of them are stopped (a running live order is never switched under it)"""
+    _live_user(u)
+    with udb(u) as c:
+        lp = c.execute("SELECT id FROM live_portfolios WHERE id = %s AND user_id = %s", (lid, u["id"])).fetchone()
+        if not lp:
+            raise HTTPException(404, "Not found")
+        deps = c.execute("SELECT id, status FROM live_deployments WHERE live_pf_id = %s AND user_id = %s ORDER BY id", (lid, u["id"])).fetchall()
+        if body.action == "mode":
+            if any(d["status"] not in ("stopped", "error") for d in deps):
+                raise HTTPException(409, "Stop the live portfolio first — the mode changes only while every deployment is stopped")
+            if body.mode in ("live", "shadow") and not body.account_id:
+                raise HTTPException(422, "Choose the broker account (Shadow works out that account's orders without sending them)")
+            if body.mode != "paper" and body.account_id and not c.execute("SELECT 1 FROM live_accounts WHERE id = %s AND user_id = %s",
+                                                                       (body.account_id, u["id"])).fetchone():
+                raise HTTPException(404, "No such account")
+            m = "paper" if body.mode == "paper" else "live"
+            for d in deps:
+                c.execute("UPDATE live_deployments SET mode = %s, account_id = %s, settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{shadow}', %s::jsonb), "
+                          "updated_at = now() WHERE id = %s", (m, body.account_id if m == "live" else None, "true" if body.mode == "shadow" else "false", d["id"]))
+            return {"ok": True, "changed": len(deps)}
+    done, skipped = 0, []
+    for d in deps:
+        try:
+            deployment_act(d["id"], DeployAct(action=body.action), u)
+            done += 1
+        except HTTPException as e:
+            skipped.append(f"#{d['id']}: {e.detail}")
+    if body.action == "delete" and not skipped:
+        with udb(u) as c:
+            c.execute("DELETE FROM live_portfolios WHERE id = %s AND user_id = %s", (lid, u["id"]))
+    return {"ok": True, "done": done, "skipped": skipped}
 
 
 class PmCompIn(Model):
@@ -3491,6 +3568,9 @@ def _pm_compound(c, pid, uid, mode, capital):
                      (pid, uid)).fetchall()
     if not deps:
         raise HTTPException(409, "Deploy the portfolio first — the compounder sizes its running deployments")
+    if c.execute("SELECT count(DISTINCT live_pf_id) AS n FROM live_deployments WHERE portfolio_id = %s AND user_id = %s AND status IN ('running', 'paused')",
+                 (pid, uid)).fetchone()["n"] > 1:
+        raise HTTPException(409, "This portfolio runs as more than one live portfolio — auto-compound works on one live copy at a time; stop the others first")
     run = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], uid)).fetchone() if p["last_run_id"] else None
     res = (run or {}).get("result") or {}
     if res.get("version") != 2:
