@@ -222,6 +222,10 @@ def from_deploy(s, started_at, today):
 
 def paper_ready(s):
     """why a quant can't run in Paper yet (None = it can)"""
+    if (s.get("options") or {}).get("cases") == "parallel" and len(s.get("cases") or []) > 1:
+        # owner 2026-12-20: cases in parallel are backtested and optimized; Lens Live keeps one trade at a time per deployment for now
+        return ("This quant's cases run in parallel — Lens Live runs a quant's cases one at a time for now. Deploy each case as its own quant, "
+                "or set Cases to \"In sequence\".")
     return None
 
 

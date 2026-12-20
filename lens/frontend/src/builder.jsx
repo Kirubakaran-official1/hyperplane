@@ -37,6 +37,7 @@ export const KINDS = {
   lastn: ["Last N candles", "Price", { period: "No of candles" }],
   yesterday: ["Yesterday's candle", "Price", { days: "Days back (1 = yesterday)" }],
   candle_at: ["Candle at a time", "Price", { start: "From", end: "To (not included)" }],
+  dte: ["Days to expiry", "Price", { expiry: "Expiry" }],                    // owner 2026-12-20: trading days to that expiry, 0 on the expiry day
   vwap: ["VWAP", "Price", { price: "Price" }],
   sma: ["Simple moving average", "Moving averages", { period: "No of candles" }],
   ema: ["Exponential moving average", "Moving averages", { period: "No of candles" }],
@@ -73,8 +74,8 @@ export const KINDS = {
   signal: ["Signal (a named condition, true / false)", "Built from the items above", {}],
 };
 const GROUPS = [...new Set(Object.values(KINDS).map(k => k[1]))];
-export const DERIVED = ["math", "prev", "signal"], DAILY = ["cpr", "yesterday", "candle_at"];
-export const CHOICE_L = { rma: "RMA (Wilder)", day: "Day", week: "Week", month: "Month", classic: "Traditional", fibonacci: "Fibonacci", camarilla: "Camarilla", woodie: "Woodie",
+export const DERIVED = ["math", "prev", "signal"], DAILY = ["cpr", "yesterday", "candle_at", "dte"];
+export const CHOICE_L = { current_week: "Current week", next_week: "Next week", current_month: "Current month", next_month: "Next month", rma: "RMA (Wilder)", day: "Day", week: "Week", month: "Month", classic: "Traditional", fibonacci: "Fibonacci", camarilla: "Camarilla", woodie: "Woodie",
   typical: "Typical (H + L + C) / 3", close: "Close", hl2: "(H + L) / 2", ohlc4: "(O + H + L + C) / 4", wilder: "Wilder (RMA)", sma: "Simple moving average",
   ema: "Exponential moving average", yes: "Yes", no: "No" };
 export const OUTS = { mean: "Mean", wide: "Is wide", narrow: "Is narrow", value: "", direction: "Direction (1 up, -1 down)", macd: "MACD line", signal: "Signal line", histogram: "Histogram", upper: "Upper", middle: "Middle",
@@ -267,7 +268,39 @@ const withLeft = (t, v) => {
   return { ...t, left: v, right: "time" in r && t.left && "clock" in t.left ? { num: 0 } : t.right };
 };
 
-function Conditions({ title, cond, onChange, inds, cat, optional, legs, kind, onSuggest, sgId }) {
+// copy / paste conditions (owner 2026-12-20: "copy the conditions from one quant and paste into another along with the indicators … from any
+// condition place to any place … never the legs"): the clipboard (localStorage, so another quant's builder reads it) holds the terms, their
+// joins and every indicator they read (Math / Previous value / Signal items and what those read). Pasting adds the terms (AND) and the
+// indicators the quant lacks — one with the same settings is reused, a clash of ids gets a new id. Terms reading a leg go only where legs can.
+const CLIP = "lens_cond_clip";
+const opIds = (o, out) => { if (!o || typeof o !== "object") return; if (o.ind) out.add(o.ind); if (o.cond) (o.cond.terms || []).forEach(t => { opIds(t.left, out); opIds(t.right, out); });
+  if (Array.isArray(o.math)) o.math.forEach(x => opIds(x, out)); };
+function copyCond(c, inds) {
+  const ids = new Set(); c.terms.forEach(t => { opIds(t.left, ids); opIds(t.right, ids); });
+  const by = Object.fromEntries(inds.map(x => [x.id, x])), todo = [...ids];
+  while (todo.length) { const x = by[todo.pop()]; if (!x) continue; for (const r of refsOf(x)) if (r && !ids.has(r)) { ids.add(r); todo.push(r); } }
+  try { localStorage.setItem(CLIP, JSON.stringify({ terms: c.terms, joins: c.joins, inds: inds.filter(x => ids.has(x.id)) })); } catch (e) { return 0; }
+  return c.terms.length;
+}
+const readClip = () => { try { return JSON.parse(localStorage.getItem(CLIP) || "null"); } catch (e) { return null; } };
+const readsLeg = t => [t.left, t.right].some(o => o && typeof o === "object" && "leg" in o);
+export function mergeClip(have, clip, legsOk) {
+  const sig = x => JSON.stringify({ ...x, id: undefined, name: undefined }), map = {}, out = [...have], ids = new Set(have.map(x => x.id));
+  const fix = o => JSON.parse(JSON.stringify(o), (k, v) => ((k === "ind" || k === "of") && typeof v === "string" && map[v] ? map[v] : v));
+  for (const x0 of clip.inds || []) {
+    const x = fix(x0), same = have.find(h => sig(h) === sig(x));
+    if (same) { map[x0.id] = same.id; continue; }
+    let id = x0.id, n = 2; while (ids.has(id)) id = `${x0.id}_${n++}`;
+    ids.add(id); map[x0.id] = id; out.push({ ...x, id });
+  }
+  const kept = clip.terms.map((tm, i) => [i ? clip.joins[i - 1] : null, fix(tm)]).filter(([, tm]) => legsOk || !readsLeg(tm));
+  return { inds: out, terms: kept.map(k => k[1]), joins: kept.slice(1).map(k => k[0] || "AND"), dropped: clip.terms.length - kept.length };
+}
+export const addTerms = (c, terms, joins) => { const b = c || { terms: [], joins: [] };
+  return { terms: [...b.terms, ...terms], joins: b.terms.length && terms.length ? [...b.joins, "AND", ...joins] : b.terms.length ? b.joins : joins }; };
+
+function Conditions({ title, cond, onChange, inds, cat, optional, legs, kind, onSuggest, sgId, onPaste }) {
+  const [cp, setCp] = useState("");
   const c = cond || { terms: [], joins: [] };
   const upd = (terms, joins) => onChange(terms.length ? { terms, joins } : (optional ? null : { terms, joins }));
   const setTerm = (i, t) => upd(c.terms.map((x, k) => k === i ? t : x), c.joins);
@@ -278,7 +311,18 @@ function Conditions({ title, cond, onChange, inds, cat, optional, legs, kind, on
   const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
   return (
     <div className={`cond ${kind || (title.startsWith("Exit") ? "exit" : "entry")}`}>
-      <div className="cond-h"><b>{title}</b>{optional && <small className="muted">optional · closes every leg at the next minute</small>}</div>
+      <div className="cond-h"><b>{title}</b>{optional && <small className="muted">optional · closes every leg at the next minute</small>}
+        <span className="row" style={{ gap: 6, marginLeft: "auto" }}>{cp && <small className="muted">{cp}</small>}
+          <button type="button" className="ghost sm cond-copy" disabled={!c.terms.length} title="Copy these conditions (and the indicators they read) — paste into any condition box, in this quant or another"
+            onClick={() => setCp(copyCond(c, inds) ? `Copied ${c.terms.length}` : "Could not copy")}>Copy</button>
+          <button type="button" className="ghost sm cond-paste" title="Add the copied conditions here (with AND); missing indicators are added"
+            onClick={() => { const clip = readClip(); if (!clip || !clip.terms || !clip.terms.length) { setCp("Nothing copied yet"); return; }
+              if (onPaste) { const n = onPaste(clip, !!legs); setCp(n ? `Pasted ${n}` : "Nothing pasted"); return; }
+              const have = new Set(inds.map(x => x.id)), need = new Set(); clip.terms.forEach(tm => { opIds(tm.left, need); opIds(tm.right, need); });
+              if ([...need].some(x => !have.has(x))) { setCp("Here only the items above can be read — paste into an Entry / Exit / Adjust box"); return; }
+              const ok = clip.terms.map((tm, i) => [i ? clip.joins[i - 1] : null, tm]).filter(([, tm]) => legs || !readsLeg(tm));
+              upd(addTerms(c, ok.map(k => k[1]), ok.slice(1).map(k => k[0] || "AND")).terms, addTerms(c, ok.map(k => k[1]), ok.slice(1).map(k => k[0] || "AND")).joins);
+              setCp(`Pasted ${ok.length}`); }}>Paste</button></span></div>
       {c.terms.length > 0 && <div className="cond-say" aria-label={`${title} in words`}>{c.terms.map((t, i) => <React.Fragment key={i}>
         {i > 0 && <span className="j">{c.joins[i - 1]}</span>}<span className="w">{opText(t.left, inds)}</span><u>{cmp(t.op).toLowerCase()}</u>{!UNARY.includes(t.op) && <span className="w">{opText(t.right, inds)}</span>}
       </React.Fragment>)}</div>}
@@ -364,7 +408,10 @@ function DerivedFields({ x, setX, earlier, cat }) {
         <label className="fld">Indicator<select id="ind-prev-of" value={x.of || ""} onChange={e => { const r = reals.find(i => i.id === e.target.value); setX({ ...x, of: r.id, out: outsOf(r, cat)[0] }); }}>
           {!of && <option value="">Choose…</option>}{reals.map(i => <option key={i.id} value={i.id}>{i.name || i.id}</option>)}</select></label>
         {outs.length > 1 && <label className="fld">Output<select value={x.out} onChange={e => setX({ ...x, out: e.target.value })}>{outs.map(o => <option key={o} value={o}>{OUTS[o] || o}</option>)}</select></label>}
-        <label className="fld">Candles back<input id="ind-prev-n" type="number" min="1" max="10" step="1" value={x.n} title="1 – 10 candles back (as Quantman)" onChange={e => setX({ ...x, n: e.target.value === "" ? "" : Math.min(10, Math.max(1, Math.round(+e.target.value))) })}/></label>
+        {/* owner 2026-12-20: Quantman's Previous value Period list is 1 – 5 — Lens offers the same (an older item at 6 – 10 shows its number until changed) */}
+        <label className="fld">Candles back<select id="ind-prev-n" value={x.n} title="1 – 5 candles back (as Quantman)" onChange={e => setX({ ...x, n: +e.target.value })}>
+          {[1, 2, 3, 4, 5].map(k => <option key={k} value={k}>{k}</option>)}
+          {+x.n > 5 && <option value={x.n} disabled>{x.n} — Quantman goes to 5, choose 1 – 5</option>}</select></label>
         <p className="note" style={{ gridColumn: "1 / -1" }}>The value that many of its own candles back (1 = the candle before), for example RSI now − RSI one candle back.</p></>}
     </div>);
 }
@@ -568,7 +615,7 @@ function Legs({ legs, onChange, data, inds, numbers, single }) {
 
 // a case's adjustments (owner 2026-11-24: "any number of adjustments — if this condition is met, open a new leg or close an existing leg"):
 // "Adjust when" + its orders; each at most once a trade, at the next minute's open; a new leg gets the next leg number
-function Adjustments({ c, onChange, inds, cat, data }) {
+function Adjustments({ c, onChange, inds, cat, data, onPasteAdj }) {
   const adjs = c.adjustments || [], all = caseLegs(c);
   let nx = c.legs.length;
   const nums = adjs.map(a => (a.actions || []).map(x => (x.do === "open" ? ++nx : null)));
@@ -583,7 +630,8 @@ function Adjustments({ c, onChange, inds, cat, data }) {
         <div className="row"><span className="chip">Adjustment {k + 1}</span>
           <input className="adj-name" value={a.name} maxLength={60} onChange={e => setA(k, { ...a, name: e.target.value })} aria-label="Adjustment name"/>
           <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} onClick={() => onChange(adjs.filter((_, j) => j !== k))}>Remove</button></div>
-        <Conditions title="Adjust when" kind="adj" cond={a.when} inds={inds} cat={cat} legs={all} onChange={v => setA(k, { ...a, when: v || { terms: [], joins: [] } })}/>
+        <Conditions title="Adjust when" kind="adj" cond={a.when} inds={inds} cat={cat} legs={all} onChange={v => setA(k, { ...a, when: v || { terms: [], joins: [] } })}
+          onPaste={onPasteAdj ? (clip, lg) => onPasteAdj(k, clip, lg) : null}/>
         {(a.actions || []).map((x, xi) => <div key={xi} className="adj-act" data-act={xi}>
           <select value={x.do} aria-label="What to do" onChange={e => setX(k, xi, e.target.value === "open" ? { do: "open", leg: newLeg(data) } : { do: "close", leg: 1 })}>
             <option value="open">Open a new leg</option><option value="close">Close a leg</option></select>
@@ -655,6 +703,15 @@ export function Builder({ from, market }) {
   };
   const rg = span(data, s, cat);
   const setCase = (k, c) => set({ cases: s.cases.map((x, j) => j === k ? c : x) });
+  // a paste into case k: "entry" / "exit" or an adjustment's index — the indicators and the condition in ONE update (→ terms pasted)
+  const pasteAt = (k, where, clip, legsOk) => {
+    const m = mergeClip(s.indicators, clip, legsOk), c = s.cases[k];
+    if (!m.terms.length) return 0;
+    const nc = typeof where === "number" ? { ...c, adjustments: c.adjustments.map((a, j) => j === where ? { ...a, when: addTerms(a.when, m.terms, m.joins) } : a) }
+      : { ...c, [where]: addTerms(c[where], m.terms, m.joins) };
+    set({ indicators: m.inds, cases: s.cases.map((x, j) => j === k ? nc : x) });
+    return m.terms.length;
+  };
   const used = iid => s.cases.some(c => [c.entry, c.exit, ...(c.adjustments || []).map(a => a.when)].some(x => x && x.terms.some(t => [t.left, t.right].some(o => o && o.ind === iid))))
     || s.indicators.some(x => refsOf(x).includes(iid));
   const save = async () => {
@@ -771,9 +828,9 @@ export function Builder({ from, market }) {
         <button type="button" className="ghost sm" id="b-add-case" disabled={s.cases.length >= 10} onClick={() => { set({ cases: [...s.cases, { name: `Case ${s.cases.length + 1}`, entry: { terms: [], joins: [] }, exit: null, legs: [newLeg(data)] }] }); setCi(s.cases.length); }}>+ Add case</button>
         {s.cases.length > 1 && <button type="button" className="ghost sm" onClick={() => { set({ cases: s.cases.filter((_, k) => k !== cix) }); setCi(0); }}>Remove this case</button>}</div>
       <p className="muted small" style={{ margin: 0 }}>One case trades at a time: the first case whose entry is true opens its legs at the next minute; nothing else opens until that trade is closed.</p>
-      <Conditions title="Entry when" cond={c.entry} inds={s.indicators} cat={cat} onChange={v => setCase(cix, { ...c, entry: v })}
+      <Conditions title="Entry when" cond={c.entry} inds={s.indicators} cat={cat} onChange={v => setCase(cix, { ...c, entry: v })} onPaste={(clip, lg) => pasteAt(cix, "entry", clip, lg)}
         onSuggest={canSuggest ? () => setSg("entry") : null} sgId="b-sg-entry"/>
-      <Conditions title="Exit when" cond={c.exit} inds={s.indicators} cat={cat} optional legs={caseLegs(c)} onChange={v => setCase(cix, { ...c, exit: v })}
+      <Conditions title="Exit when" cond={c.exit} inds={s.indicators} cat={cat} optional legs={caseLegs(c)} onChange={v => setCase(cix, { ...c, exit: v })} onPaste={(clip, lg) => pasteAt(cix, "exit", clip, lg)}
         onSuggest={canSuggest ? () => setSg("exit") : null} sgId="b-sg-exit"/>
       <div className="c-h"><h3>Legs</h3>
         <button type="button" className="ghost sm" id="b-add-leg" disabled={c.legs.length >= 10} onClick={() => setCase(cix, { ...c, legs: [...c.legs, newLeg(data)] })}>+ Add leg</button>
@@ -782,7 +839,7 @@ export function Builder({ from, market }) {
       <Legs legs={c.legs} data={data} inds={s.indicators} onChange={legs => setCase(cix, { ...c, legs })}/>
       <div className="tx-tg"><b>Transaction targets</b><small className="muted">the whole trade: all its legs together — % of the money at entry, ₹, or the legs' points added</small>
         <TargetPair id="b-txn" v={c.targets} units={UNITS} onChange={t => setCase(cix, { ...c, targets: t })}/></div>
-      <Adjustments c={c} inds={s.indicators} cat={cat} data={data} onChange={adjustments => setCase(cix, { ...c, adjustments })}/>
+      <Adjustments c={c} inds={s.indicators} cat={cat} data={data} onChange={adjustments => setCase(cix, { ...c, adjustments })} onPasteAdj={(k, clip, lg) => pasteAt(cix, k, clip, lg)}/>
     </div>
 
     <div className="card c-pad"><h3>Trading</h3>
@@ -793,6 +850,12 @@ export function Builder({ from, market }) {
           <select id="b-fill" value={s.options.fill || "signal"} onChange={e => set({ options: { ...s.options, fill: e.target.value } })}>
             <option value="signal">At the signal price</option><option value="next_open">At the next minute's open (stricter)</option></select></label>
         <label className="fld">Max trades per day<input id="b-max" type="number" min="1" max="100" value={s.options.max_trades_per_day} onChange={e => set({ options: { ...s.options, max_trades_per_day: e.target.value === "" ? "" : Math.round(+e.target.value) } })}/></label>
+        {/* owner 2026-12-20: how the cases trade — in sequence (default: one trade at a time, Case 1 first) or in parallel (each case on its own) */}
+        {(s.cases || []).length > 1 && <label className="fld" title={s.options.cases === "parallel"
+            ? "Each case trades on its own, as if it were its own quant — trades can overlap; max trades a day and daily targets count per case. Backtests and optimizations; Lens Live runs cases one at a time for now"
+            : "One trade at a time: at each minute the first case whose entry is true trades (Case 1 first); while a trade is open the other cases wait"}>Cases
+          <select id="b-cases" value={s.options.cases || "sequence"} onChange={e => set({ options: { ...s.options, cases: e.target.value } })}>
+            <option value="sequence">In sequence — one trade at a time</option><option value="parallel">In parallel — each case on its own</option></select></label>}
       </div>
       <div className="tx-tg"><b>Daily targets</b><small className="muted">the day's closed trades + the open one, in ₹ — when reached, everything closes and no more trades that day</small>
         <TargetPair id="b-daily" units={[["rs", "₹"]]} v={Object.fromEntries(Object.entries(s.options.daily || {}).map(([k, x]) => [k, x == null ? null : { unit: "rs", value: x }]))}

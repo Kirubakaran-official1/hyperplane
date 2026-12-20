@@ -29,14 +29,16 @@ Every candidate is an ordinary backtest on the Rust kernel (the sweep checked ag
 the unseen days shown as they are; every stop loss 10 % or more (the owner's live rules).
 """
 import copy
+import heapq
 import math
+import os
 import time
 
 import numpy as np
 
-from . import auto as A, optimise as O, tfrule as TF
+from . import auto as A, core, optimise as O, tfrule as TF
 from .sim import Run
-from .strategy import normalize
+from .strategy import Invalid, normalize
 
 FAMS = {"reverse": "Reverse trade", "quick": "Quick exit", "scale": "Scaling", "repair": "Straddle / strangle repair"}
 ORDER = ("reverse", "quick", "scale", "repair")
@@ -426,8 +428,14 @@ def variant(base, s0, tpl, vals=None, ci=0, grid=None):
 
 def vals_of(knobs, combo, tpl):
     """a setting (combo) → the template's numbers by key"""
-    by_label = {f"{FAMS[tpl.fam]} · {label}": k for k, (_, label) in tpl.nums.items()}
-    return {by_label[kb["label"]]: kb["values"][i] for kb, i in zip(knobs, combo)}
+    # (2026-12-20, O2050) optimise.check_knobs cuts a knob's label at 80 characters — a long condition text of the owner's own adjustment
+    # did not match its full label: match on the label as check_knobs keeps it, each template number once, in order
+    left = [(k, f"{FAMS[tpl.fam]} · {label}"[:80]) for k, (_, label) in tpl.nums.items()]
+    out = {}
+    for kb, i in zip(knobs, combo):
+        j = next(n for n, (_, lab) in enumerate(left) if lab == kb["label"][:80])
+        out[left.pop(j)[0]] = kb["values"][i]
+    return out
 
 
 def _daily(H, trades):
@@ -1322,7 +1330,13 @@ class AdjMut(AdjSmart):
         if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
             self.genes = GM.same_tf(self.genes, self.tf_rule["main"])
         self.hall, self.seen, self.gens, self.bank, self.T, self.R, self.NK = {}, set(), 0, [], [], [], []
-        self.batch = max(32, 4 * self.cores)
+        # owner 2026-12-19 ("the mutation on the adjustments takes 40 minutes for 10 lakh"): a generation = 16 a core (was 4) — each core builds,
+        # checks and tests its own candidates (_gene_task), so the cores are busy instead of waiting on the main process
+        self.batch = max(64, 16 * self.cores)
+        # 2026-12-20: breeding draws from Python's random (numpy's scalar draws cost microseconds each — the main process bred slower than
+        # 16 Rust threads tested); seeded from the search's own generator, so a run is reproducible
+        import random as _random
+        self.pr = _random.Random(int(self.rng.integers(1 << 62)))
 
     def _vol(self):
         try:
@@ -1448,14 +1462,14 @@ class AdjMut(AdjSmart):
             if x[0] == "a":
                 cnt[x[1]] = cnt.get(x[1], 0) + 1
         for _ in range(30):
-            ti = int(self.rng.integers(len(self.T)))
+            ti = self.pr.randrange(len(self.T))
             kind = self.T[ti][0]
             if cnt.get(ti, 0) >= (self.MAX_O if kind == "o" else self.MAX_C):
                 continue
-            gi = self.bank[int(self.rng.integers(len(self.bank)))]
+            gi = self.bank[self.pr.randrange(len(self.bank))]
             if not self._gene_ok(gi, kind):
                 continue
-            return ("a", ti, gi, self.GM.OPS[int(self.rng.integers(2))], int(self.rng.integers(len(self.genes[gi].levels))))
+            return ("a", ti, gi, self.GM.OPS[self.pr.randrange(2)], self.pr.randrange(len(self.genes[gi].levels)))
         return None
 
     def _canon(self, gn):
@@ -1481,42 +1495,42 @@ class AdjMut(AdjSmart):
     def mutate(self, gn, strength=1):
         gn = list(gn)
         for _ in range(max(1, strength)):
-            p = self.rng.random()
+            p = self.pr.random()
             adds = [i for i, x in enumerate(gn) if x[0] == "a"]
             if p < 0.32 or not gn:
                 x = self._rand_add(gn)
                 if x:
                     gn.append(x)
             elif p < 0.44:
-                del gn[int(self.rng.integers(len(gn)))]
+                del gn[self.pr.randrange(len(gn))]
             elif p < 0.52 and self.R:
-                x = ("r", int(self.rng.integers(len(self.R))))
+                x = ("r", self.pr.randrange(len(self.R)))
                 if x in gn:
                     gn.remove(x)
                 else:
                     gn.append(x)
             elif p < 0.62 and self.NK:
-                ni = int(self.rng.integers(len(self.NK)))
-                gn = [x for x in gn if not (x[0] == "n" and x[1] == ni)] + [("n", ni, int(self.rng.integers(len(self.NK[ni][1]))))]
+                ni = self.pr.randrange(len(self.NK))
+                gn = [x for x in gn if not (x[0] == "n" and x[1] == ni)] + [("n", ni, self.pr.randrange(len(self.NK[ni][1])))]
             elif adds:
-                i = adds[int(self.rng.integers(len(adds)))]
+                i = adds[self.pr.randrange(len(adds))]
                 _, ti, gi, op, li = gn[i]
-                q = self.rng.random()
+                q = self.pr.random()
                 if q < 0.3:
                     for _ in range(10):
-                        g2 = self.bank[int(self.rng.integers(len(self.bank)))]
+                        g2 = self.bank[self.pr.randrange(len(self.bank))]
                         if self._gene_ok(g2, self.T[ti][0]):
-                            gn[i] = ("a", ti, g2, op, int(self.rng.integers(len(self.genes[g2].levels))))
+                            gn[i] = ("a", ti, g2, op, self.pr.randrange(len(self.genes[g2].levels)))
                             break
                 elif q < 0.5:
                     gn[i] = ("a", ti, gi, "below" if op == "above" else "above", li)
                 elif q < 0.62 and len(self.T) > 1:
-                    t2 = int(self.rng.integers(len(self.T)))
+                    t2 = self.pr.randrange(len(self.T))
                     if self._gene_ok(gi, self.T[t2][0]):
                         gn[i] = ("a", t2, gi, op, li)
                 else:
                     L = len(self.genes[gi].levels)
-                    gn[i] = ("a", ti, gi, op, int(min(L - 1, max(0, li + (1 if self.rng.random() < 0.5 else -1)))))
+                    gn[i] = ("a", ti, gi, op, int(min(L - 1, max(0, li + (1 if self.pr.random() < 0.5 else -1)))))
             else:
                 x = self._rand_add(gn)
                 if x:
@@ -1527,7 +1541,7 @@ class AdjMut(AdjSmart):
         pool = list(dict.fromkeys(list(a) + list(b)))
         if not pool:
             return ()
-        child = [x for x in pool if self.rng.random() < 0.5] or [pool[int(self.rng.integers(len(pool)))]]
+        child = [x for x in pool if self.pr.random() < 0.5] or [pool[self.pr.randrange(len(pool))]]
         return self._canon(child)
 
     def fit(self, gn, r):
@@ -1556,23 +1570,105 @@ class AdjMut(AdjSmart):
         return float(f - 0.004 * sum(1 for x in gn if x[0] == "a"))
 
     def evaluate(self, gs):
+        self._collect(self._submit(gs))
+
+    def _submit(self, gs, ex=None):
+        """the new genomes marked tried and sent to the engine — on Rust through `ex` (a thread: the core releases the GIL, so the main
+        process breeds the next generation while every core tests this one, 2026-12-20), else at once; _collect takes their rows"""
         gs = [g for g in dict.fromkeys(gs) if g is not None and g not in self.seen]
         self.seen.update(gs)
         if not gs:
+            return None
+        if getattr(self, "rplan", None) is not None:
+            if ex is not None:
+                return (gs, ex.submit(self.rplan.eval, gs, self.cores))
+            return (gs, self.rplan.eval(gs, self.cores))
+        return (gs, (self.rows_g(gs), None))
+
+    def _collect(self, h):
+        if h is None:
             return
-        for g, r in zip(gs, self.rows([self.build(g) for g in gs])):
+        gs, x = h
+        rows, ok_ = x.result() if hasattr(x, "result") else x
+        if ok_ is not None:
+            self.tested += ok_
+        for g, r in zip(gs, rows):
             f = self.fit(g, r)
             if f is not None:
                 self.hall[g] = (f, r)
-        if len(self.hall) > 800:
-            for g, _ in sorted(self.hall.items(), key=lambda kv: kv[1][0])[:400]:
-                self.hall.pop(g)
+        if len(self.hall) > 800:                                   # (the best 400 kept — 2026-12-20: it dropped only 400 a time, so with
+            self.hall = dict(heapq.nlargest(400, self.hall.items(), key=lambda kv: kv[1][0]))   # 1,000 new a generation it grew past 1 lakh)
+
+    def _row_g(self, g):
+        """one genome → (checked, its row): built, checked (normalize, realistic) and tested — exactly what rows([build(g)]) does"""
+        q = self.build(g)
+        try:
+            n = normalize(q)
+        except Invalid:
+            return (False, None)
+        if n is None or not self.realistic(q):
+            return (False, None)
+        return (True, self._row_n(n))
+
+    def rows_g(self, gs):
+        """the genomes' rows, each built, checked and tested in a forked core (they hold q0, the genes and their levels — forked after
+        _bank); the main process sends only the small genomes (profile 2026-12-19: building + normalize here took 2.4 ms a candidate, one at
+        a time, so 16 cores waited on it). The same rows as rows([build(g)]): the same build, normalize and engine"""
+        out = [None] * len(gs)
+        if not gs:
+            return out
+        t0 = time.monotonic()
+        rp = (self._rp or {}).get("grows") or {}
+        todo = [i for i, g in enumerate(gs) if repr(g) not in rp]
+        ok = 0
+        for i, g in enumerate(gs):
+            if repr(g) in rp:
+                ok_, out[i] = rp[repr(g)]
+                ok += ok_
+        res = self._on_cores_g([gs[i] for i in todo]) if len(todo) >= 2 else None
+        if res is None:
+            res = [self._row_g(gs[i]) for i in todo]
+        jr = self._jr.setdefault("grows", {})
+        for i, (ok_, r) in zip(todo, res):
+            out[i] = r
+            ok += ok_
+            jr[repr(gs[i])] = (ok_, r)
+        self.tested += ok                                          # (as rows(): the candidates that passed the check)
+        self.tm["quick"] += time.monotonic() - t0
+        return out
+
+    def _on_cores_g(self, gs):
+        """_on_cores for genomes (the same watch for a killed core, the same fork-again)"""
+        if os.environ.get("AUTO_SERIAL"):
+            return None
+        for _ in range(4):
+            free = A._mem_free()
+            if self.pool is not None and free is not None and free < A.LOW_MB:
+                self.close(keep=True)
+            if self.pool is None:
+                self._fork()
+                if self.pool is None:
+                    return None
+            procs = list(self.pool._pool)
+            res = self.pool.map_async(_gene_task, gs, chunksize=max(1, len(gs) // (self.pool_n * 2)))
+            t0 = time.monotonic()
+            while not res.ready():
+                res.wait(1)
+                if any(p.exitcode is not None for p in procs):
+                    break
+                if time.monotonic() - t0 > O.WATCH:
+                    raise RuntimeError("A core of the mutation stopped answering — start it again with a smaller budget")
+            else:
+                return res.get()
+            self.close(keep=True)
+            self.shrink += 1
+        return None
 
     def _best_f(self):
         return max((v[0] for v in self.hall.values()), default=-9.0)
 
     def _pick(self, top):
-        return top[min(int(self.rng.integers(len(top))) for _ in range(3))][0]      # (a tournament of 3 among the best)
+        return top[min(self.pr.randrange(len(top)) for _ in range(3))][0]      # (a tournament of 3 among the best)
 
     def explore(self, cap, until):
         t0 = self.tested
@@ -1580,32 +1676,73 @@ class AdjMut(AdjSmart):
         first += [self.mutate(g, 1) for g in first[1:self.batch + 1]]
         self.evaluate(first)
         best, stale, self.epochs = self._best_f(), 0, 1
+        self.dry, self.exhausted, self.lvl = 0, False, 0
+        from concurrent.futures import ThreadPoolExecutor
+        ex = ThreadPoolExecutor(1) if getattr(self, "rplan", None) is not None else None
+        try:
+            self._explore_loop(t0, cap, until, best, stale, ex)
+        finally:
+            if ex is not None:
+                ex.shutdown(wait=True)
+
+    def _explore_loop(self, t0, cap, until, best, stale, ex):
+        pending = None
         while self.tested - t0 < cap and time.monotonic() < until and self.left() > 180:
-            if stale >= 25:                                        # stuck: a fresh start from new random versions and the best few — the
+            if stale >= 25:
+                self._collect(pending)
+                pending = None                                        # stuck: a fresh start from new random versions and the best few — the
                 self.epochs += 1                                   # budget is used to explore further, never left unspent
-                top = sorted(self.hall.items(), key=lambda kv: -kv[1][0])[:6]
+                top = heapq.nlargest(6, self.hall.items(), key=lambda kv: kv[1][0])
                 fresh = [self._canon([x]) for x in (self._rand_add(()) for _ in range(self.batch)) if x]
                 fresh += [self.mutate(g, 3) for g, _ in top]
                 self.evaluate(fresh)
                 stale = 0
                 continue
             self.gens += 1
-            top = sorted(self.hall.items(), key=lambda kv: -kv[1][0])[:24] or [((), (0.0, None))]
-            kids = []
-            for _ in range(self.batch):
-                p = self.rng.random()
-                if p < 0.15 and len(top) > 1:
-                    kids.append(self.mutate(self.cross(self._pick(top), self._pick(top)), 1))
-                elif p < 0.25:
-                    x = self._rand_add(())
-                    kids.append(self._canon([x]) if x else ())
-                else:
-                    kids.append(self.mutate(self._pick(top), 1 + stale // 6))
-            self.evaluate(kids)
+            top = heapq.nlargest(24, self.hall.items(), key=lambda kv: kv[1][0]) or [((), (0.0, None))]
+            # 2026-12-20 (O2014: 19 generations a second but ~3 new versions each — 1,024 children made in Python, nearly all tried
+            # before, so the Rust threads waited): children are made until the batch is NEW versions; each round of repeats mutates
+            # harder and brings more random ones. A generation that finds under 1 / 20 of a batch new after every round counts as
+            # "used up"; three in a row → the search around the best is exhausted and it moves on (the budget is "up to").
+            kids, local = [], set()
+            r0 = min(6, max(0, self.lvl - 1))                      # (start one round below where the last generation filled up)
+            for rnd in range(r0, r0 + 8):
+                want = self.batch - len(kids)
+                if want <= 0:
+                    break
+                self.lvl = rnd
+                for _ in range(2 * want if rnd > r0 else want):
+                    p = self.pr.random()
+                    if p < 0.15 and len(top) > 1:
+                        g = self.mutate(self.cross(self._pick(top), self._pick(top)), 1 + rnd)
+                    elif p < min(0.6, 0.25 + 0.05 * rnd):
+                        x = self._rand_add(())
+                        g = self.mutate(self._canon([x]), rnd) if x and rnd else (self._canon([x]) if x else ())
+                    else:
+                        g = self.mutate(self._pick(top), 1 + stale // 6 + rnd)
+                    if g in self.seen or g in local:
+                        continue
+                    local.add(g)
+                    kids.append(g)
+                    if len(kids) >= self.batch:
+                        break
+            if len(kids) < max(1, self.batch // 20):
+                self.dry = getattr(self, "dry", 0) + 1
+                if self.dry >= 3:
+                    self.exhausted = True
+                    self._collect(pending)
+                    self.evaluate(kids)
+                    return
+            else:
+                self.dry = 0
+            h = self._submit(kids, ex)                            # (this generation on the cores …)
+            self._collect(pending)                                 # (… while the last one's rows are read)
+            pending = h
             nb = self._best_f()
             stale = 0 if nb > best + 1e-6 else stale + 1
             best = max(best, nb)
             self.say(f"Mutation · generation {self.gens} · {len(self.seen):,} versions of the adjustments tried")
+        self._collect(pending)
 
     def _neighbours(self, gn):
         out = []
@@ -1676,6 +1813,25 @@ class AdjMut(AdjSmart):
         self._bank(q0)
         if not self.bank:
             return self.run_adj(base0, q0, start_label, walk=False), {"why": "no gene with levels"}
+        # round 70 (owner 2026-12-19: "1 crore under 10 minutes … Rust alone, Python only the backup"): the candidates on the Rust mutation
+        # engine (engine/adjplan.py) once 40 random ones equal the Python engine bit for bit — else the Python path (rows_g), and why
+        self.rplan, self.rust_why = None, ""
+        if os.environ.get("LENS_ADJ_RUST", "1") != "0":
+            from . import adjplan
+            self.say("Mutation · preparing the Rust engine and checking it against the Python engine")
+            try:
+                rp_ = adjplan.AdjPlan(self, cores=self.cores)
+                ok_, why_ = rp_.check(threads=self.cores)
+                if ok_:
+                    self.rplan = rp_
+                    self.batch = max(self.batch, 64 * self.cores)  # (no Python per candidate: large generations keep the threads busy)
+                else:
+                    rp_.free()
+                    self.rust_why = why_
+            except (adjplan.Unsupported, core.Unsupported) as e:
+                self.rust_why = str(e)
+            if self.rust_why:
+                print(f"adjres: the mutation stays on Python — {self.rust_why}", flush=True)
         T = self.left()
         self.explore(int(budget * 0.75), time.monotonic() + max(60.0, 0.55 * T))
         n1 = self.tested
@@ -1685,7 +1841,10 @@ class AdjMut(AdjSmart):
             fins.append(((self.goal_met(r), self.oos_ok(r, self.cur, A.TOL_OOS), not self.fades_in(r), f), g, r))
         fins.sort(key=lambda x: x[0], reverse=True)
         info = {"generations": self.gens, "epochs": getattr(self, "epochs", 1), "tried": len(self.seen), "tested": self.tested, "genes": len(self.bank),
-                "engine": "python", "hall": []}
+                "engine": "rust" if getattr(self, "rplan", None) is not None else "python", "why_python": getattr(self, "rust_why", ""), "exhausted": bool(getattr(self, "exhausted", False)), "hall": []}
+        if getattr(self, "rplan", None) is not None:
+            self.rplan.free()
+            self.rplan = None
         if not fins:
             return self.run_adj(base0, q0, start_label, walk=False), {**info, "why": "no version with enough trades"}
         _, gb, rb = fins[0]
@@ -1703,12 +1862,20 @@ class AdjMut(AdjSmart):
                                  "kelly": gg(2, "kelly"), "trades": int(r[2 * O.NF + 1])})
         q1 = self.build(gb)
         self.budget = max(self.reserve, self.budget - self.tested)  # (the search's own tests count: the final ranking gets what is left)
-        self.note("explore", f"Mutation: {len(self.seen):,} versions of the adjustments tried in {self.gens} generations, then the best ones walked "
-                  "step by step", items=info["added"] or ["nothing better than where it started — the adjustments stay as they were"])
+        self.note("explore", f"Mutation: {len(self.seen):,} versions of the adjustments tried in {self.gens} generations"
+                  + (" (every new version around the best was tried — the search stopped there)" if info["exhausted"] else "")
+                  + ", then the best ones walked step by step", items=info["added"] or ["nothing better than where it started — the adjustments stay as they were"])
         self.adj_rows += [{"part": w.split(" — ")[0], "what": w.split(" — ", 1)[-1], "tag": "added" if " no longer needs" not in w else "removed"}
                           for w in info["added"] if " — " in w]
         rep = self.run_adj(base0, q1, "The mutation's best", walk=False)
         return rep, info
+
+
+def _gene_task(g):
+    """one genome's (checked, row) in a forked core of the adjustment mutation (AdjMut.rows_g) — a small indicator cache, as auto._row_task"""
+    sm = A._SM["sm"]
+    sm.S.cache.LIMIT = 30e6
+    return sm._row_g(g)
 
 
 def plan_budget(plan, sh, B):

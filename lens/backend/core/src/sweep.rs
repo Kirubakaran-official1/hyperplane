@@ -116,6 +116,9 @@ pub struct Sweep {
     pub(crate) dynmap: Vec<i32>,
     pub(crate) ndyn: usize,
     pub(crate) genes: Vec<*const u8>,
+    // round 70, the adjustment mutation on Rust: an adjustment's own terms a candidate may switch off — (case, the term's op in its
+    // descriptor, the op, the neutral op 9 true · 10 false); a candidate's Genome.rm names the ones it switches off (lc_sw_rmtab)
+    pub(crate) rmtab: Vec<(usize, usize, f64, f64)>,
 }
 
 unsafe impl Sync for Sweep {}
@@ -313,16 +316,21 @@ impl<'a> Worker<'a> {
         let sw = self.sw;
         let mut w = vec![0u64; self.nw].into_boxed_slice();
         let k = lv as u32;
-        for i in 0..sw.m {
-            let x = unsafe { *b.add(i) };
-            if x == 255 {
-                continue;
-            }
+        // (2026-12-20 profile of the genetic mutation: this loop's branch per minute was ~14 % of the search) — each byte's answer from a
+        // 256-entry table worked out once, 64 minutes to a word without a branch; the same bits
+        let mut tab = [0u64; 256];
+        for (x, e) in tab.iter_mut().enumerate() {
+            let x = x as u8;
             let lt = (x & 31) as u32;
-            let on = if op == 0 { lt > k } else { lt + ((x >> 5) & 1) as u32 <= k };
-            if on {
-                w[i >> 6] |= 1u64 << (i & 63);
+            *e = (x != 255 && if op == 0 { lt > k } else { lt + ((x >> 5) & 1) as u32 <= k }) as u64;
+        }
+        let bs = unsafe { slice::from_raw_parts(b, sw.m) };
+        for (wi, ch) in bs.chunks(64).enumerate() {
+            let mut m = 0u64;
+            for (j, &x) in ch.iter().enumerate() {
+                m |= tab[x as usize] << j;
             }
+            w[wi] = m;
         }
         let p = w.as_ptr();
         self.bytes += self.nw * 8 + 64;
@@ -396,6 +404,12 @@ impl<'a> Worker<'a> {
         for &q in self.kk.as_ref().unwrap() {
             mix(0xA0 ^ ((q as u64) << 8) ^ ((self.c[q] as u64) << 32), &mut x, &mut y);
         }
+        if !self.geno.is_null() {
+            // (round 70) the terms it switches off change its descriptors: part of what the kernel reads
+            for &r in &(*self.geno).rm {
+                mix(0xB0 ^ ((r as u64) << 8), &mut x, &mut y);
+            }
+        }
         mix(self.nd_cut as u64 ^ 0xE0E0_0000_0000_0000, &mut x, &mut y);
         // a final avalanche per lane
         let fin = |mut h: u64| {
@@ -424,7 +438,7 @@ impl<'a> Worker<'a> {
 
     #[inline]
     fn ring_on(&self) -> bool {
-        self.w >= 0 && !self.ring_w.is_empty()
+        self.w >= 0 && !self.ring_w.is_empty() && self.sw.rmtab.is_empty()
     }
 
     /// a setting one step lower in a conditions-only knob, worked out by this thread, whose run read exactly the bits this setting's
@@ -604,6 +618,22 @@ impl<'a> Worker<'a> {
             for &(off, q) in &ct.patch {
                 cd[off] = sw.vals[q][self.c[q]];
             }
+            if !sw.rmtab.is_empty() {
+                // (round 70) every switchable term back to its own op, then the candidate's switched off
+                for &(c, off, op, _) in &sw.rmtab {
+                    if c == ci {
+                        cd[off] = op;
+                    }
+                }
+                if !self.geno.is_null() {
+                    for &x in &(*self.geno).rm {
+                        let (c, off, _, nt) = sw.rmtab[x as usize];
+                        if c == ci {
+                            cd[off] = nt;
+                        }
+                    }
+                }
+            }
             cases.push(parse_case(cd)?);
         }
         prof_add(0, t0);
@@ -711,6 +741,7 @@ pub unsafe extern "C" fn lc_sw_new(mk: *const Mkts, pos: i32, head: *const f64, 
         keep: Vec::new(),
         need: Vec::new(),
         dynmap: Vec::new(),
+        rmtab: Vec::new(),
         ndyn: 0,
         genes: Vec::new(),
     }))
@@ -859,6 +890,13 @@ pub unsafe extern "C" fn lc_sw_case(h: *mut Sweep, cd: *const f64, ncd: usize, p
         src: srcs,
     });
     (s.cases.len() - 1) as i32
+}
+
+/// round 70: the switchable terms — flat [case, offset, op, neutral op] × n
+#[no_mangle]
+pub unsafe extern "C" fn lc_sw_rmtab(h: *mut Sweep, flat: *const f64, n: usize) {
+    let p = slice::from_raw_parts(flat, n * 4);
+    (*h).rmtab = (0..n).map(|k| (p[4 * k] as usize, p[4 * k + 1] as usize, p[4 * k + 2], p[4 * k + 3])).collect();
 }
 
 /// the header's knob places (positional days)

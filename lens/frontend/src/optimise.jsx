@@ -112,6 +112,14 @@ export function knobsOf(s) {
     const ost = x.source === "opt" && x.option && x.option.strike;                 // an indicator on an option: its strike can vary too
     if (ost && (ost.by === "itm" || ost.by === "otm")) out.push({ ...g, path: ["indicators", i, "option", "strike", "n"], label: `${x.name || x.id} · option ${ost.by.toUpperCase()} steps`, value: ost.n, int: true, n: true });
     if (ost && ost.by === "premium") out.push({ ...g, path: ["indicators", i, "option", "strike", "premium"], label: `${x.name || x.id} · option premium ₹`, value: ost.premium });
+    // owner 2026-12-20 ("iteration inside the signal"): every number / time a Signal item compares
+    if (x.type === "signal" && x.cond) x.cond.terms.forEach((t, ti) => ["left", "right"].forEach(side => {
+      const lab = `${x.name || x.id} · ${side === "left" ? "…" : opnd(t.left)} ${OPS[t.op] || t.op} ${side === "right" ? "…" : opnd(t.right)}`;
+      if (t[side] && typeof t[side].num === "number")
+        out.push({ sec: "sig", grp: x.name || x.id, path: ["indicators", i, "cond", "terms", ti, side, "num"], value: t[side].num, label: lab });
+      if (t[side] && typeof t[side].time === "string" && !isNaN(minOf(t[side].time)))
+        out.push({ sec: "sig", grp: x.name || x.id, path: ["indicators", i, "cond", "terms", ti, side, "time"], value: minOf(t[side].time), time: true, int: true, label: lab });
+    }));
   });
   s.cases.forEach((c, ci) => {
     const pre = multi ? `${c.name} · ` : "";
@@ -159,6 +167,16 @@ export function knobsOf(s) {
         out.push({ sec: "adj", grp: `${pre}${a.name || `Adjustment ${ai + 1}`}`, path: ["cases", ci, "adjustments", ai, "when", "terms", ti, side, "time"], value: minOf(t[side].time),
                    time: true, int: true, label: lab });
     })));
+    (c.adjustments || []).forEach((a, ai) => (a.actions || []).forEach((x, xi) => {      // owner 2026-12-20: the legs an adjustment opens
+      if (x.do !== "open" || !x.leg) return;
+      const l = x.leg, an = `${pre}${a.name || `Adjustment ${ai + 1}`}`, P = ["cases", ci, "adjustments", ai, "actions", xi, "leg"];
+      const add = (sub, label, value, ex = {}) => typeof value === "number" && out.push({ sec: "legs", grp: `${an} · new leg`, path: [...P, ...sub], label: `${an} · new leg · ${label}`, value, ...ex });
+      ["sl", "tp"].forEach(k => l[k] && add([k, "value"], `${k === "sl" ? "stop loss" : "take profit"} (${UNIT[l[k].unit]})`, l[k].value));
+      if (l.trail) {
+        add(["trail", "x"], "trailing: every X % move", l.trail.x); add(["trail", "y"], "trailing: stop moves Y %", l.trail.y);
+        if (l.trail.book) { add(["trail", "book", "p1"], "book profit: at P1 % profit", l.trail.book.p1); add(["trail", "book", "p2"], "book profit: lock P2 %", l.trail.book.p2, { zero: true }); }
+      }
+    }));
     const tg = c.targets || {};                                          // the whole trade's stop loss / take profit
     ["sl", "tp"].forEach(k => tg[k] && typeof tg[k].value === "number" && out.push({ sec: "trade", grp: "", path: ["cases", ci, "targets", k, "value"], value: tg[k].value,
       label: `${pre}Trade ${k === "sl" ? "stop loss" : "take profit"} (${UNIT[tg[k].unit]})` }));
@@ -216,7 +234,7 @@ const FOCUS_TXT = { trades: "fewer trades", drawdown: "a smaller worst fall", pr
 const Seg = ({ id, value, options, onChange }) => <span className="seg sm" id={id}>{options.map(([v, l]) =>
   <button key={v} type="button" data-v={v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>{l}</button>)}</span>;
 const PAUSABLE = ["grid", "smart", "genmut", "smartauto"];   // (every kind: each engine saves its place)
-const SECS = [["ind", "Indicators"], ["entry", "Entry levels"], ["exit", "Exit levels"], ["legs", "Legs"], ["adj", "Adjustment levels"], ["trade", "Trade & day"]];
+const SECS = [["ind", "Indicators"], ["sig", "Signal levels"], ["entry", "Entry levels"], ["exit", "Exit levels"], ["legs", "Legs"], ["adj", "Adjustment levels"], ["trade", "Trade & day"]];
 
 // the Adjustment Research (owner 2026-12-15: "the money from the adjustment legs … all the research in my control"): the families it may add
 const ADJ_FAMS = [["reverse", "Reverse trade", "The trade turns against you soon after the entry, or closes without a big profit and the trend turns: a small opposite trade with its own stop loss, target and time limit."],
@@ -311,7 +329,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         : isSmart
         ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
           ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody, ...secBody }
-        : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: k.label, scope: k.scope, also: k.also || [] })),
+        : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: (k.label || "").slice(0, 300), scope: k.scope, also: k.also || [] })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
           only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
       onStarted(r.id);

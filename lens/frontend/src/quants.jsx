@@ -22,6 +22,15 @@ function Ask({ title, label, value = "", onOk, onClose, options }) {
     </div>);
 }
 
+// Search: a quant id ("Q12", "12", or several: "Q12, Q45") finds those quants exactly; other words search name, script and folder.
+function matchQ(x, q) {
+  const t = q.trim().toLowerCase();
+  if (!t) return true;
+  const parts = t.split(/[\s,]+/).filter(Boolean);
+  if (parts.every(p => /^q?\d+$/.test(p))) return parts.some(p => Number(p.replace("q", "")) === x.id);
+  return `q${x.id} ${x.name} ${x.idx} ${x.folder || ""}`.toLowerCase().includes(t);
+}
+
 export function Quants({ market = "nse" }) {
   const mcx = market === "mcx";                                     // round 58: the Quant – Commodity tab lists the commodity quants
   const [qs, setQs] = useState(null), [fs, setFs] = useState([]), [f, setF] = useState("all"), [q, setQ] = useState(""), [msg, setMsg] = useState(""), [ask, setAsk] = useState(null);
@@ -39,7 +48,7 @@ export function Quants({ market = "nse" }) {
   useEffect(() => { if (!live) return; const t = setInterval(load, 2500); return () => clearInterval(t); }, [live]);
   const post = async (path, json) => { setMsg(""); try { const r = await api(path, { method: "POST", json }); await load(); return r; } catch (e) { setMsg(e.message); } };
   const shown = useMemo(() => (qs || []).filter(x => (f === "all" || (f === "none" ? !x.folder_id : String(x.folder_id) === f))
-    && (!q.trim() || `${x.name} ${x.idx} ${x.folder || ""}`.toLowerCase().includes(q.trim().toLowerCase()))), [qs, f, q]);
+    && matchQ(x, q)), [qs, f, q]);
   if (!qs) return <p className="muted">{msg || "Loading…"}</p>;
   const groups = f === "all" ? [...fs.map(x => [x, shown.filter(s => s.folder_id === x.id)]), [null, shown.filter(s => !s.folder_id)]] : [[fs.find(x => String(x.id) === f) || null, shown]];
   const row = x => { const m = x.metrics || {}, stop = e => e.stopPropagation();
@@ -72,7 +81,7 @@ export function Quants({ market = "nse" }) {
       <button type="button" className="primary" id="q-create" onClick={() => go(mcx ? "/quants/new?market=mcx" : "/quants/new")}>{mcx ? "+ Create commodity quant" : "+ Create quant"}</button>
       <button type="button" className="ghost" id="q-folder" onClick={() => setAsk({ title: "New folder", label: "Folder name",
         onOk: v => api("/api/folders", { method: "POST", json: { name: v.trim() } }).then(load) })}>+ New folder</button>
-      <input className="q-search" placeholder="Search quants" value={q} onChange={e => setQ(e.target.value)} id="q-search"/>
+      <input className="q-search" placeholder="Search quants — name or id (Q12, Q45)" value={q} onChange={e => setQ(e.target.value)} id="q-search"/>
     </div>
     <div className="row" id="q-folders">
       {[["all", `All (${qs.length})`], ...fs.map(x => [String(x.id), `📁 ${x.name} (${x.quants})`]), ["none", `No folder (${qs.filter(x => !x.folder_id).length})`]].map(([k, l]) =>

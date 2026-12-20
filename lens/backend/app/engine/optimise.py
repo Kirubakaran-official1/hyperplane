@@ -349,7 +349,11 @@ def knob_path(path):
                 and P(7, "left", "right") and P(8, "num", "time", "out"))
             # the stop loss / take profit / trailing of a leg an adjustment opens (2026-12-15, the Adjustment Research: engine/adjres.py)
             or (n == 9 and P(0, "cases") and I(1) and P(2, "adjustments") and I(3) and P(4, "actions") and I(5) and P(6, "leg")
-                and ((P(7, "sl", "tp") and P(8, "value")) or (P(7, "trail") and P(8, "x", "y")))))
+                and ((P(7, "sl", "tp") and P(8, "value")) or (P(7, "trail") and P(8, "x", "y"))))
+            # (owner 2026-12-20) an adjustment leg's book profit P1 / P2, and a number / time inside a Signal item ("iteration inside the signal")
+            or (n == 10 and P(0, "cases") and I(1) and P(2, "adjustments") and I(3) and P(4, "actions") and I(5) and P(6, "leg")
+                and P(7, "trail") and P(8, "book") and P(9, "p1", "p2"))
+            or (n == 7 and P(0, "indicators") and I(1) and P(2, "cond") and P(3, "terms") and I(4) and P(5, "left", "right") and P(6, "num", "time")))
 
 
 # a CPR level read by a condition as a knob (owner 2026-11-28: "bring the CPR levels for the optimization"): its values are level names —
@@ -429,7 +433,7 @@ def check_knobs(base, knobs):
             if any(v != int(v) or not 1 <= v <= 20 for v in vals):
                 raise Invalid(f"{name}: ITM / OTM steps are whole numbers 1 – 20")
             vals = [int(v) for v in vals]
-        elif path[0] == "indicators" and path[2] != "option":
+        elif path[0] == "indicators" and path[2] not in ("option", "cond"):     # (a Signal's level may be negative: Williams %R −16)
             if any(not 0 <= v <= 100_000 for v in vals):
                 raise Invalid(f"{name}: settings are 0 – 1,00,000")
             if last in INT_PARAMS:

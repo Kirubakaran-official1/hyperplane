@@ -9,7 +9,7 @@ use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STEP: f64 = 0.25;
-const F_MAX: f64 = 20.0;
+const F_MAX: f64 = 1000.0;                 // = pfcomp.F_MAX (owner 2026-12-18: no 20× top — 1,000 lots a deployment is the limit)
 
 #[inline]
 fn npmax(a: f64, b: f64) -> f64 {
@@ -470,6 +470,12 @@ struct Steps {
     every: f64,
     smin: f64,
     smax: f64,
+    // profit-funded (pfcomp.Funded): its de-compounding numbers
+    funded: bool,
+    dd_at: f64,
+    dd_more: f64,
+    cut: f64,
+    down_on: bool,
 }
 
 const NBASE: usize = 7;                                           // equity, profit, fall, since_step, days_since, new_high, curve
@@ -532,7 +538,19 @@ fn decode(a: &[f64], max_conds: usize) -> Option<Strat> {
             sides[s].push(Cond { l, op, r });
         }
     }
-    let st = Steps { up_by: take()?, down_by: take()?, every: take()?, smin: take()?, smax: take()? };
+    let (up_by, down_by, every, smin, smax) = (take()?, take()?, take()?, take()?, take()?);
+    // the profit-funded block (optional, pfcomp.encode): kind, buffer, dd_at, dd_more, cut, down_on
+    let mut st = Steps { up_by, down_by, every, smin, smax, funded: false, dd_at: 0.0, dd_more: 0.0, cut: 0.0, down_on: false };
+    if let Some(kind) = take() {
+        if kind as i64 == 1 {
+            let _buffer = take()?;
+            st.funded = true;
+            st.dd_at = take()?;
+            st.dd_more = take()?;
+            st.cut = take()?;
+            st.down_on = take()? as i64 == 1;
+        }
+    }
     let [up, down] = sides;
     Some(Strat { src_pnl, inds, keep, nodes, up, down, st })
 }
@@ -757,6 +775,224 @@ fn report(a: &Acct, o: &mut [f64]) {
     o[8] = a.chg;
 }
 
+/// the profit-funded ladder (pfcomp.ladder_of): its sizes, the lots of each quant at each (K × Q), the real size of each rung
+#[derive(Clone, Copy)]
+pub struct Ladder<'a> {
+    fs: &'a [f64],
+    lots: &'a [f64],
+    e: &'a [f64],
+}
+
+/// how many rungs have a size ≤ x (numpy searchsorted(fs, x, "right"))
+#[inline]
+fn rungs_le(fs: &[f64], x: f64) -> i64 {
+    fs.iter().take_while(|&&f| f <= x).count() as i64
+}
+
+/// the profit-funded account (pfcomp.Funded, line for line)
+struct FAcct {
+    c0: f64,
+    lim: f64,
+    u: f64,
+    floor: f64,
+    fmax: f64,
+    money1: f64,
+    n1: f64,
+    k: i64,
+    kmin: i64,
+    kmax: i64,
+    eq: f64,
+    high: f64,
+    c1: f64,
+    dmark: f64,
+    anchor: f64,
+    last: f64,
+    day: i64,
+    stopped: bool,
+    low: f64,
+    hit: bool,
+    dd: f64,
+    sw: f64,
+    nw: f64,
+    sl: f64,
+    nl: f64,
+    chg: f64,
+}
+impl FAcct {
+    fn new(pr: &[f64], st: &Steps, lad: &Ladder) -> FAcct {
+        let (c0, lim, u0, flo_f, fmax, money1, n1) = (pr[0], pr[1], pr[2], pr[3], pr[4], pr[5], pr[6]);
+        let fs = lad.fs;
+        // the rung of 1× (numpy argmin of |fs − 1|: the first of the nearest)
+        let mut k1 = 0usize;
+        for (i, f) in fs.iter().enumerate() {
+            if (f - 1.0).abs() < (fs[k1] - 1.0).abs() {
+                k1 = i;
+            }
+        }
+        let kmax = rungs_le(fs, st.smax + 1e-9) - 1;
+        let kmin = fs.iter().take_while(|&&f| f < st.smin - 1e-9).count() as i64;
+        let mut a = FAcct { c0, lim, u: if 1e-9 > u0 { 1e-9 } else { u0 }, floor: c0 - flo_f * lim, fmax, money1, n1, k: 0, kmin, kmax, eq: c0, high: c0, c1: c0,
+                            dmark: 0.0, anchor: c0, last: 0.0, day: 0, stopped: false, low: c0, hit: false, dd: 0.0, sw: 0.0, nw: 0.0, sl: 0.0, nl: 0.0, chg: 0.0 };
+        let k0 = if (k1 as i64) < kmax { k1 as i64 } else { kmax };
+        a.k = k0.min(a.feasible(lad, c0));
+        a
+    }
+    /// the highest rung the account can hold: the cushion on the real size and the money (the rungs from the bottom while they all pass)
+    fn feasible(&self, lad: &Ladder, c: f64) -> i64 {
+        let mut n = 0i64;
+        for (i, &e) in lad.e.iter().enumerate() {
+            let ok = e * self.u <= c - self.floor + 1e-9 && e * self.money1 <= c + 1e-9 && lad.fs[i] <= self.fmax + 1e-9;
+            if !ok {
+                break;
+            }
+            n += 1;
+        }
+        n - 1
+    }
+    fn f(&self, lad: &Ladder) -> f64 {
+        if self.k >= 0 { lad.fs[self.k as usize] } else { 0.0 }
+    }
+    fn day<F: FnMut(&[f64; NBASE], f64, f64, f64, f64) -> (bool, bool)>(&mut self, v: f64, v1: f64, st: &Steps, lad: &Ladder, mut rules: F) {
+        let o = self.eq;
+        let c = o + v;
+        let o1 = self.c1;
+        let c1 = o1 + v1;
+        let high = if self.high >= c { self.high } else { c };
+        let d = self.day + 1;
+        let lt = self.lim * (if c >= self.c0 { c } else { self.c0 }) / self.c0;
+        let base = [c, c - self.c0, 100.0 * (high - c) / lt, 100.0 * (c - self.anchor) / self.c0, d as f64 - self.last,
+                    if c >= high - 1e-9 { 1.0 } else { 0.0 }, 0.0];
+        let (up_ok, dn) = rules(&base, o, c, o1, c1);
+        let fall = high - c;
+        let newhi = c >= high - 1e-9;
+        let mut dmark = if newhi { 0.0 } else { self.dmark };
+        let aff = c / self.n1;                          // the account ÷ the money one 1× needs (owner 2026-12-18: "utilize the extra for a few points")
+        let k_aff = rungs_le(lad.fs, aff + 1e-9) - 1;
+        let mut k = self.k;
+        let trig = st.down_on && fall >= st.dd_at / 100.0 * lt && fall >= dmark + if dmark > 0.0 { st.dd_more / 100.0 * lt } else { 0.0 } && !newhi;
+        let down = (trig || dn) && k > self.kmin;
+        let f_now = if k >= 0 { lad.fs[k as usize] } else { 0.0 };
+        let tgt = npmax(st.smin, npmin(aff, f_now * (1.0 - st.cut / 100.0)));
+        let mut k_dn = rungs_le(lad.fs, tgt + 1e-9) - 1;
+        k_dn = (k_dn.min(k - 1)).max(self.kmin);
+        if down {
+            k = k_dn;
+        }
+        if trig {
+            dmark = fall;
+        }
+        let kup = k_aff.min(self.kmax);
+        let up = !down && up_ok && (d as f64 - self.last >= st.every) && !self.stopped && k >= 0 && kup > k;
+        if up {
+            k = kup;
+        }
+        let stopped2 = self.stopped || c <= self.floor;
+        k = k.min(self.feasible(lad, c));
+        if stopped2 {
+            k = -1;
+        }
+        if k != self.k {
+            self.last = d as f64;
+            self.anchor = c;
+            self.chg = self.chg + 1.0;
+        }
+        if o > 0.0 {
+            let r = v / o;
+            if r > 0.0 {
+                self.sw = self.sw + r;
+                self.nw = self.nw + 1.0;
+            } else if r < 0.0 {
+                self.sl = self.sl + r;
+                self.nl = self.nl + 1.0;
+            }
+        }
+        self.eq = c;
+        self.high = high;
+        self.c1 = c1;
+        self.k = k;
+        self.dmark = dmark;
+        self.stopped = stopped2;
+        self.day = d;
+        self.low = if c < self.low { c } else { self.low };
+        self.hit = self.hit || c <= self.floor;
+        self.dd = npmax(self.dd, (high - c) / high);
+    }
+    fn report(&self, o: &mut [f64]) {
+        o[0] = self.eq;
+        o[1] = self.low;
+        o[2] = if self.hit { 1.0 } else { 0.0 };
+        o[3] = self.dd;
+        o[4] = self.sw;
+        o[5] = self.nw;
+        o[6] = self.sl;
+        o[7] = self.nl;
+        o[8] = self.chg;
+    }
+}
+
+/// the day's profit on a ladder rung (k < 0 = no lots) and at the starting lots
+#[inline]
+fn day_pnl_rung(b: &Book, lad: &Ladder, row: usize, k: i64, rough: f64) -> (f64, f64) {
+    let rp = &b.p[row * b.q..(row + 1) * b.q];
+    let (mut v, mut v1) = (0.0, 0.0);
+    for q in 0..b.q {
+        let mut pq = rp[q];
+        if rough != 1.0 && pq < 0.0 {
+            pq = pq * rough;
+        }
+        let n = if k >= 0 { lad.lots[k as usize * b.q + q] } else { 0.0 };
+        v = v + pq * n;
+        v1 = v1 + pq * b.l1[q];
+    }
+    (v, v1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_funded(s: &Strat, pr: &[f64], b: &Book, lad: &Ladder, ix: &[i64], rough: f64, mut cv: Option<(&mut [f64], &mut [f64], &mut [f64])>, out: &mut [f64]) {
+    let mut inds: Vec<Ind> = s.inds.iter().enumerate().map(|(i, (k, p))| {
+        let mut x = new_ind(*k, *p).unwrap();
+        x.keep = s.keep[i];
+        x
+    }).collect();
+    let mut prev = vec![(f64::NAN, f64::NAN); s.up.len() + s.down.len()];
+    let mut vals = Vec::with_capacity(s.nodes.len());
+    let mut a = FAcct::new(pr, &s.st, lad);
+    for (d, &row) in ix.iter().enumerate() {
+        let (v, v1) = day_pnl_rung(b, lad, row as usize, a.k, rough);
+        if let Some((cp, cf, _)) = cv.as_mut() {
+            cp[d] = v;
+            cf[d] = a.f(lad);
+        }
+        let src = s.src_pnl;
+        a.day(v, v1, &s.st, lad, |base, o, c, o1, c1| {
+            let (so, sc, sv) = if src { (o1, c1, v1) } else { (o, c, v) };
+            let lo = so + if sv <= 0.0 { sv } else { 0.0 };
+            let hi = if so >= sc { so } else { sc };
+            for ind in inds.iter_mut() {
+                ind.feed(hi, lo, sc);
+            }
+            let mut bv = *base;
+            bv[6] = sc;
+            nodes_eval(&s.nodes, &bv, &inds, &mut vals);
+            let mut up = true;
+            let mut down = false;
+            for (ci, cd) in s.up.iter().chain(s.down.iter()).enumerate() {
+                let r = cond_eval(cd.op, vals[cd.l], vals[cd.r], &mut prev[ci]);
+                if ci < s.up.len() {
+                    up = up && r;
+                } else {
+                    down = down || r;
+                }
+            }
+            (up, down)
+        });
+        if let Some((_, _, ce)) = cv.as_mut() {
+            ce[d] = a.eq;
+        }
+    }
+    a.report(out);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn account(s: &Strat, pr: &[f64], f0: f64, b: &Book, ix: &[i64], rough: f64, mut cv: Option<(&mut [f64], &mut [f64], &mut [f64])>, out: &mut [f64]) {
     let mut inds: Vec<Ind> = s.inds.iter().enumerate().map(|(i, (k, p))| {
@@ -811,6 +1047,9 @@ unsafe fn strats_of(enc: *const f64, off: *const i64, ns: usize, max_conds: usiz
     (0..ns).map(|si| decode(&all[offs[si] as usize..offs[si + 1] as usize], max_conds)).collect()
 }
 
+/// the params of each strategy: C0, L, U, floor share, fmax, money1, N1 (the money one more 1× needs — profit-funded)
+pub const PW: usize = 7;
+
 /// many compound strategies over the same paths, on `threads` threads. enc = the strategies one after the other (offsets `off`, ns + 1),
 /// prm = ns × 6 (C0, L, U, floor share, fmax, money1), f0 = the starting size of each, p = D × Q day profit at 1 lot, ix = npath × ndays rows,
 /// out = ns × npath × 9 (end, low, floor hit, worst fall %, Σ winning returns, wins, Σ losing returns, losses, size changes); cp / cf / ce (nullable) = the day profit, the size
@@ -819,7 +1058,7 @@ unsafe fn strats_of(enc: *const f64, off: *const i64, ns: usize, max_conds: usiz
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn lc_comp(enc: *const f64, off: *const i64, ns: usize, prm: *const f64, f0: *const f64, p: *const f64, d: usize, q: usize,
                                  l1: *const f64, cap: *const f64, ix: *const i64, npath: usize, ndays: usize, rough: f64, threads: usize,
-                                 out: *mut f64, cp: *mut f64, cf: *mut f64, ce: *mut f64) -> i32 {
+                                 out: *mut f64, cp: *mut f64, cf: *mut f64, ce: *mut f64, nk: usize, lfs: *const f64, llots: *const f64, le: *const f64) -> i32 {
     let r = std::panic::catch_unwind(|| -> i32 {
         if ns == 0 || npath == 0 {
             return 0;
@@ -829,10 +1068,14 @@ pub unsafe extern "C" fn lc_comp(enc: *const f64, off: *const i64, ns: usize, pr
             None => return -2,
         };
         let book = Book { p: slice::from_raw_parts(p, d * q), q, l1: slice::from_raw_parts(l1, q), cap: slice::from_raw_parts(cap, q) };
-        let prm = slice::from_raw_parts(prm, ns * 6);
+        let prm = slice::from_raw_parts(prm, ns * PW);
         let f0 = slice::from_raw_parts(f0, ns);
         let ix = slice::from_raw_parts(ix, npath * ndays);
         if ix.iter().any(|&r| r < 0 || r as usize >= d) {
+            return -2;
+        }
+        let lad = if nk > 0 { Some(Ladder { fs: slice::from_raw_parts(lfs, nk), lots: slice::from_raw_parts(llots, nk * q), e: slice::from_raw_parts(le, nk) }) } else { None };
+        if strats.iter().any(|s| s.st.funded) && lad.is_none() {
             return -2;
         }
         let tasks = ns * npath;
@@ -841,7 +1084,7 @@ pub unsafe extern "C" fn lc_comp(enc: *const f64, off: *const i64, ns: usize, pr
         let next = AtomicUsize::new(0);
         std::thread::scope(|sc| {
             for _ in 0..threads.max(1).min(tasks) {
-                let (strats, book, next) = (&strats, &book, &next);
+                let (strats, book, next, lad) = (&strats, &book, &next, &lad);
                 sc.spawn(move || loop {
                     let t = next.fetch_add(1, Ordering::Relaxed);
                     if t >= tasks {
@@ -856,7 +1099,12 @@ pub unsafe extern "C" fn lc_comp(enc: *const f64, off: *const i64, ns: usize, pr
                         None
                     };
                     let o = slice::from_raw_parts_mut((po as *mut f64).add(t * NOUT), NOUT);
-                    account(&strats[si], &prm[si * 6..si * 6 + 6], f0[si], book, &ix[pi * ndays..(pi + 1) * ndays], rough, cv, o);
+                    let pr = &prm[si * PW..si * PW + PW];
+                    if strats[si].st.funded {
+                        account_funded(&strats[si], pr, book, lad.as_ref().unwrap(), &ix[pi * ndays..(pi + 1) * ndays], rough, cv, o);
+                    } else {
+                        account(&strats[si], pr, f0[si], book, &ix[pi * ndays..(pi + 1) * ndays], rough, cv, o);
+                    }
                 });
             }
         });
@@ -941,12 +1189,12 @@ pub unsafe extern "C" fn lc_comp_lib(enc: *const f64, nenc: usize, p: *const f64
 /// many genomes over the library's bitsets (lc_comp_lib) on `threads` threads. A genome (row of 15): up to 3 library conditions to step up
 /// (−1 = none), up to 2 to step down, one state condition each side (kind, level — on the account itself), up_by, down_by, every, min, max,
 /// and per genome its prm (6) and f0. out = G × npath × 9 as lc_comp. Status as lc_comp.
-pub const GL: usize = 15;
+pub const GL: usize = 21;                                         // 15 + kind, dd_at, dd_more, cut, down_on, (spare)
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn lc_comp_gen(bits: *const u64, k: usize, npath: usize, ndays: usize, gen: *const f64, g: usize, prm: *const f64, f0: *const f64,
                                      p: *const f64, d: usize, q: usize, l1: *const f64, cap: *const f64, ix: *const i64, rough: *const f64,
-                                     threads: usize, out: *mut f64) -> i32 {
+                                     threads: usize, out: *mut f64, nk: usize, lfs: *const f64, llots: *const f64, le: *const f64) -> i32 {
     let r = std::panic::catch_unwind(|| -> i32 {
         if g == 0 {
             return 0;
@@ -967,14 +1215,18 @@ pub unsafe extern "C" fn lc_comp_gen(bits: *const u64, k: usize, npath: usize, n
         }
         let rough = slice::from_raw_parts(rough, npath);
         let book = Book { p: slice::from_raw_parts(p, d * q), q, l1: slice::from_raw_parts(l1, q), cap: slice::from_raw_parts(cap, q) };
-        let prm = slice::from_raw_parts(prm, g * 6);
+        let prm = slice::from_raw_parts(prm, g * PW);
         let f0 = slice::from_raw_parts(f0, g);
+        let lad = if nk > 0 { Some(Ladder { fs: slice::from_raw_parts(lfs, nk), lots: slice::from_raw_parts(llots, nk * q), e: slice::from_raw_parts(le, nk) }) } else { None };
+        if gen.chunks(GL).any(|r| r[15] as i64 == 1) && lad.is_none() {
+            return -2;
+        }
         let tasks = g * npath;
         let po = out as usize;
         let next = AtomicUsize::new(0);
         std::thread::scope(|sc| {
             for _ in 0..threads.max(1).min(tasks) {
-                let (book, next) = (&book, &next);
+                let (book, next, lad) = (&book, &next, &lad);
                 sc.spawn(move || loop {
                     let t = next.fetch_add(1, Ordering::Relaxed);
                     if t >= tasks {
@@ -982,11 +1234,47 @@ pub unsafe extern "C" fn lc_comp_gen(bits: *const u64, k: usize, npath: usize, n
                     }
                     let (gi, pi) = (t / npath, t % npath);
                     let gr = &gen[gi * GL..(gi + 1) * GL];
-                    let st = Steps { up_by: gr[9], down_by: gr[10], every: gr[11], smin: gr[12], smax: gr[13] };
+                    let st = Steps { up_by: gr[9], down_by: gr[10], every: gr[11], smin: gr[12], smax: gr[13], funded: gr[15] as i64 == 1, dd_at: gr[16],
+                                     dd_more: gr[17], cut: gr[18], down_on: gr[19] as i64 == 1 };
                     let ups: Vec<usize> = gr[0..3].iter().filter(|&&x| x >= 0.0).map(|&x| x as usize).collect();
                     let dns: Vec<usize> = gr[3..5].iter().filter(|&&x| x >= 0.0).map(|&x| x as usize).collect();
                     let (uk, uv, dk, dv) = (gr[5] as i64, gr[6], gr[7] as i64, gr[8]);
-                    let mut a = Acct::new(&prm[gi * 6..gi * 6 + 6], f0[gi]);
+                    let pr = &prm[gi * PW..gi * PW + PW];
+                    let rules = |base: &[f64; NBASE], dd: usize| {
+                        let (wi, bi) = (dd / 64, 1u64 << (dd % 64));
+                        let mut up = true;
+                        for &c in &ups {
+                            up = up && (bits[(c * npath + pi) * nw + wi] & bi) != 0;
+                        }
+                        up = up && match uk {
+                            1 => base[5] >= 1.0,
+                            2 => base[3] >= uv,
+                            3 => base[2] <= uv,
+                            4 => base[4] >= uv,
+                            _ => true,
+                        };
+                        let mut down = false;
+                        for &c in &dns {
+                            down = down || (bits[(c * npath + pi) * nw + wi] & bi) != 0;
+                        }
+                        down = down || match dk {
+                            1 => base[2] >= dv,
+                            2 => base[3] <= dv,
+                            _ => false,
+                        };
+                        (up, down)
+                    };
+                    if st.funded {
+                        let lad = lad.as_ref().unwrap();
+                        let mut a = FAcct::new(pr, &st, lad);
+                        for (dd, &row) in ix[pi * ndays..(pi + 1) * ndays].iter().enumerate() {
+                            let (v, v1) = day_pnl_rung(book, lad, row as usize, a.k, rough[pi]);
+                            a.day(v, v1, &st, lad, |base, _, _, _, _| rules(base, dd));
+                        }
+                        a.report(slice::from_raw_parts_mut((po as *mut f64).add(t * NOUT), NOUT));
+                        continue;
+                    }
+                    let mut a = Acct::new(pr, f0[gi]);
                     let mut lots = Lots::new(book.q);
                     for (dd, &row) in ix[pi * ndays..(pi + 1) * ndays].iter().enumerate() {
                         let (v, v1) = day_pnl(book, row as usize, &mut lots, a.f, rough[pi]);

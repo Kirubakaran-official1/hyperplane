@@ -167,6 +167,8 @@ class Plan:
         K = len(knobs)
         self.keep, self.h = [], None
         s0 = normalize(base)
+        if (s0.get("options") or {}).get("cases") == "parallel" and len(s0["cases"]) > 1:
+            raise core.Unsupported("its cases run in parallel (the Rust sweep runs them in sequence) — the Python engine runs each case on its own")
         n0 = _strip(s0)
         cache = _IndOnly(S.cache)
         r0 = Run(s0, self.mk, self.lot, cache=cache, lean=True)
@@ -393,6 +395,20 @@ class Plan:
             ext.append(cond(c["exit"], ("cases", ci, "exit")) if c.get("exit") and not reads_legs(c["exit"]) else None)
             adj.append([cond(a["when"], ("cases", ci, "adjustments", k, "when")) if not reads_legs(a["when"]) else None
                         for k, a in enumerate(c.get("adjustments") or [])])
+        # round 70 (the adjustment mutation on Rust, engine/adjplan.py): S.gates = {(case, adjustment): "and" | "or"} — each a condition of its
+        # own (a placeholder term: always true for "and", never for "or"; the candidates' genes replace it, gm.rs dynmap) read after the
+        # adjustment's own condition (kern.rs Adj.gate)
+        self.gate_cid, self.gate_tid = {}, {}
+        for (gci, gk), kind_ in sorted((getattr(S, "gates", None) or {}).items()):
+            td = np.array([core.OPS["above" if kind_ == "and" else "below"], 1, 3, 0, 0, 1, 1, -1e9, 0], np.float64)
+            self.keep.append(td)
+            tid_ = L.lc_sw_term(self.h, _a(td), len(td))
+            if tid_ < 0:
+                raise core.Unsupported("a gate")
+            ta_, ja_ = np.array([tid_], np.int64), np.array([0], np.uint8)
+            self.keep += [ta_, ja_]
+            self.gate_cid[(gci, gk)] = L.lc_sw_cond(self.h, _a(ta_), 1, _a(ja_))
+            self.gate_tid[(gci, gk)] = int(tid_)
         # 4 · the descriptors, the legs, the header — the quant's own, and with each number knob at another value
         src = {}
 
@@ -439,6 +455,11 @@ class Plan:
                         if cd1[off] != float(knobs[k]["values"][alt[k]]):
                             raise core.Unsupported("a descriptor number is not the knob's")
                         patch += [off, k]
+                for (gci, gk), gcid in self.gate_cid.items():         # (round 70: the gates, after the knobs' places were found)
+                    if gci == ci:
+                        cd0 = cd0.copy() if cd0 is d0["cd"] else cd0
+                        cd0[d0["gate_at"][gk]] = len(sv) // 3
+                        sv += [1, gcid, 0]
                 pa = np.array(patch or [0], np.int64)
                 sa = np.array(sv or [0], np.float64)
                 self.keep += [cd0, pa, sa, d0["keep"]]

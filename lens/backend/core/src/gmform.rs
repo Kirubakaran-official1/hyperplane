@@ -65,6 +65,51 @@ fn op(o: u8, x: f64, y: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Src {
+    N(f64),
+    P(*const f64),
+}
+
+#[inline(always)]
+fn op_loop<F: Fn(f64, f64) -> f64>(f: F, a: Src, b: Src, out: *mut f64, m: usize) {
+    // out may be a's or b's own array (each element read before it is written, as before)
+    unsafe {
+        match (a, b) {
+            (Src::P(x), Src::P(y)) => {
+                for i in 0..m {
+                    *out.add(i) = f(*x.add(i), *y.add(i));
+                }
+            }
+            (Src::P(x), Src::N(y)) => {
+                for i in 0..m {
+                    *out.add(i) = f(*x.add(i), y);
+                }
+            }
+            (Src::N(x), Src::P(y)) => {
+                for i in 0..m {
+                    *out.add(i) = f(x, *y.add(i));
+                }
+            }
+            (Src::N(x), Src::N(y)) => {
+                let v = f(x, y);
+                for i in 0..m {
+                    *out.add(i) = v;
+                }
+            }
+        }
+    }
+}
+
+fn run_op(o: u8, a: Src, b: Src, out: *mut f64, m: usize) {
+    match o {
+        0 => op_loop(|x, y| x + y, a, b, out, m),
+        1 => op_loop(|x, y| x - y, a, b, out, m),
+        2 => op_loop(|x, y| x * y, a, b, out, m),
+        _ => op_loop(|x, y| op(3, x, y), a, b, out, m),
+    }
+}
+
 /// a program's value at every one of m minutes into out (bank: the bank's arrays, each m values)
 pub fn eval_prog(prog: &[(u8, f64)], bank: &[*const f64], m: usize, out: &mut Vec<f64>) -> Result<(), i32> {
     let mut st: Vec<V> = Vec::with_capacity(8);
@@ -87,31 +132,29 @@ pub fn eval_prog(prog: &[(u8, f64)], bank: &[*const f64], m: usize, out: &mut Ve
                     st.push(V::Num(r));
                     continue;
                 }
-                let get = |x: &V, i: usize| -> f64 {
+                // (2026-12-20 profile: ~10 % of the genetic mutation) the operator and each side's kind are chosen once per step, so every
+                // minute's loop is plain arithmetic the compiler vectorizes — the same operation on the same numbers, element by element
+                let src = |x: &V| -> Src {
                     match x {
-                        V::Num(n) => *n,
-                        V::Arr(a) => a[i],
-                        V::Bank(j) => unsafe { *bank[*j].add(i) },
+                        V::Num(n) => Src::N(*n),
+                        V::Arr(a) => Src::P(a.as_ptr()),
+                        V::Bank(j) => Src::P(bank[*j]),
                     }
                 };
                 let r = match (a, b) {
                     (V::Arr(mut x), b2) => {
-                        for i in 0..m {
-                            x[i] = op(o, x[i], get(&b2, i));
-                        }
+                        let (pa, pb) = (Src::P(x.as_ptr()), src(&b2));
+                        run_op(o, pa, pb, x.as_mut_ptr(), m);
                         x
                     }
                     (a2, V::Arr(mut y)) => {
-                        for i in 0..m {
-                            y[i] = op(o, get(&a2, i), y[i]);
-                        }
+                        let (pa, pb) = (src(&a2), Src::P(y.as_ptr()));
+                        run_op(o, pa, pb, y.as_mut_ptr(), m);
                         y
                     }
                     (a2, b2) => {
                         let mut z = vec![0.0f64; m];
-                        for i in 0..m {
-                            z[i] = op(o, get(&a2, i), get(&b2, i));
-                        }
+                        run_op(o, src(&a2), src(&b2), z.as_mut_ptr(), m);
                         z
                     }
                 };
@@ -356,19 +399,45 @@ pub fn levels(v: &[f64]) -> Option<Vec<f64>> {
     }
     let stride = (n + 65_535) / 65_536;
     let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).step_by(stride).collect();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let mut u = s.clone();
-    u.dedup_by(|a, b| a == b);
+    // (2026-12-20 profile: the full sort of up to 65,536 values per new formula was ~7 % of the genetic mutation) — the same answer
+    // without it: the distinct values kept in the order met (= the stable sort's first of each equal run, so −0 / 0 as before), sorted
+    // when ≤ 4; else only the order statistics the 10 … 90 % points read, by selection (a level is nice(), which reads −0 as 0)
+    let mut u: Vec<f64> = Vec::with_capacity(5);
+    for &x in &s {
+        if !u.iter().any(|&y| y == x) {
+            u.push(x);
+            if u.len() > 4 {
+                break;
+            }
+        }
+    }
     if u.len() <= 1 {
         return None;
     }
     if u.len() <= 4 {
+        u.sort_by(|a, b| a.partial_cmp(b).unwrap());
         return Some(u.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect());
     }
+    let n1 = s.len() - 1;
+    let mut ks: Vec<usize> = Vec::with_capacity(2 * QS.len());
+    for &p in QS.iter() {
+        let lo = (p * n1 as f64).floor() as usize;
+        ks.push(lo);
+        ks.push((lo + 1).min(n1));
+    }
+    ks.sort_unstable();
+    ks.dedup();
+    let mut from = 0usize;
+    for &k in &ks {
+        if k >= from {
+            s[from..].select_nth_unstable_by(k - from, |a, b| a.partial_cmp(b).unwrap());
+            from = k + 1;
+        }
+    }
     let q = |p: f64| -> f64 {
-        let pos = p * (s.len() - 1) as f64;
+        let pos = p * n1 as f64;
         let lo = pos.floor() as usize;
-        let hi = (lo + 1).min(s.len() - 1);
+        let hi = (lo + 1).min(n1);
         s[lo] + (s[hi] - s[lo]) * (pos - lo as f64)
     };
     let qs: Vec<f64> = QS.iter().map(|&p| q(p)).collect();
@@ -389,7 +458,7 @@ pub fn bucket(v: &[f64], lv: &[f64]) -> Box<[u8]> {
             if x.is_nan() {
                 255u8
             } else {
-                let lt = lv.partition_point(|&l| l < x);
+                let lt = lv.iter().map(|&l| (l < x) as usize).sum::<usize>();
                 let eq = lt < lv.len() && lv[lt] == x;
                 lt as u8 | ((eq as u8) << 5)
             }

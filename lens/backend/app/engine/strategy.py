@@ -67,7 +67,10 @@ _SES = contextvars.ContextVar("lens_session", default=SESSION_NSE)
 
 
 NO_QUANTMAN = ("direction",)                        # outputs Lens computes but Quantman does not have (owner 2026-12-06)
-MAX_BACK = 10                                       # Quantman's Previous value: at most 10 candles back (owner 2026-12-06)
+MAX_BACK = 5                                        # Quantman's Previous value: its Period list is 1 – 5 (owner 2026-12-20, from two Qubit fills;
+                                                    # was 10 from 2026-12-06) — every new or edited quant, and everything the searches build
+RUN_BACK = 10                                       # a quant saved before 2026-12-20 with 6 – 10 back still runs as it is (backtests, searches,
+                                                    # live); saving it again asks for 5 or fewer (over_back, main.py)
 
 def minute_of(hhmm, what, ses=None):
     ses = ses or _SES.get()
@@ -116,8 +119,8 @@ def _operand(o, ids, where, derived=None, legs=None):
         if out in NO_QUANTMAN:
             raise Invalid(f"{where}: Quantman has no '{out}' output — use a Math item instead: the close − the indicator's value (above 0 = up)")
         ago = o.get("ago", 0) or 0
-        # owner 2026-12-06: Quantman's Previous value goes back at most 10 candles — Lens keeps the same limit (every quant can be rebuilt there)
-        if not isinstance(ago, int) or isinstance(ago, bool) or not 0 <= ago <= MAX_BACK:
+        # Quantman's Previous value goes back at most MAX_BACK candles; older saved quants up to RUN_BACK still run (over_back stops saving them)
+        if not isinstance(ago, int) or isinstance(ago, bool) or not 0 <= ago <= RUN_BACK:
             raise Invalid(f"{where}: candles back is a whole number 0 – {MAX_BACK} (as Quantman)")
         return {"ind": o["ind"], "out": out, **({"ago": ago} if ago else {})}
     if "cond" in o:                                               # a Signal already written out (a checked strategy checked again)
@@ -335,6 +338,40 @@ def _aroon_equal(cond, aroon):
         inner(r)
 
 
+def over_back(s):
+    """the items of a quant that read more than MAX_BACK candles back (a Previous value's n, or "n back" inside a Math / Signal / condition)
+    → their names, for the save check (owner 2026-12-20: Quantman's Previous value goes to 5 — Lens keeps the same)"""
+    out = []
+
+    def far(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("ago"), int) and not isinstance(o.get("ago"), bool) and o["ago"] > MAX_BACK:
+                return True
+            return any(far(v) for v in o.values())
+        if isinstance(o, list):
+            return any(far(v) for v in o)
+        return False
+    if not isinstance(s, dict):
+        return out
+    for x in s.get("indicators") or []:
+        if not isinstance(x, dict):
+            continue
+        n = x.get("n")
+        if (x.get("type") == "prev" and isinstance(n, int) and not isinstance(n, bool) and n > MAX_BACK) or far(x.get("expr")) or far(x.get("cond")) \
+                or far(x.get("left")) or far(x.get("right")):
+            out.append(str(x.get("name") or x.get("id") or "an item"))
+    for c in s.get("cases") or []:
+        if not isinstance(c, dict):
+            continue
+        for k in ("entry", "exit"):
+            if far(c.get(k)):
+                out.append(f"{c.get('name') or 'Case'} · {'Entry' if k == 'entry' else 'Exit'} when")
+        for a in c.get("adjustments") or []:
+            if isinstance(a, dict) and far(a.get("when")):
+                out.append(f"{a.get('name') or 'Adjustment'}")
+    return out
+
+
 def normalize(s):
     """the quant checked and completed (_normalize) on its own market's hours (round 58: a commodity's day 09:00 – 23:55)"""
     tok = _SES.set(session_of((s or {}).get("index") if isinstance(s, dict) else None))
@@ -383,7 +420,7 @@ def _normalize(s):
             if of not in ids or of in derived:
                 raise Invalid(f"{name}: choose an indicator added above it")
             n = x.get("n", 1)
-            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_BACK:
+            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= RUN_BACK:
                 raise Invalid(f"{name}: candles back is a whole number 1 – {MAX_BACK} (Quantman's Previous value goes back at most {MAX_BACK})")
             derived[x["id"]] = _operand({"ind": of, "out": x.get("out") or ids[of][0], "ago": n}, ids, name)
             ids[x["id"]] = ("value",)
@@ -516,6 +553,11 @@ def _normalize(s):
     mt = o.get("max_trades_per_day", 10)
     if not isinstance(mt, int) or not 1 <= mt <= 100:
         raise Invalid("max_trades_per_day: 1 – 100")
+    # owner 2026-12-20: how a quant's cases trade — "sequence" (the default: one trade at a time, the first case whose entry is true first) or
+    # "parallel" (each case on its own, as if it were its own quant: trades may overlap; its own trades a day, daily targets and positional days)
+    cmode = o.get("cases", "sequence") or "sequence"
+    if cmode not in ("sequence", "parallel"):
+        raise Invalid("Cases: in sequence (one trade at a time) or in parallel (each case on its own)")
     slip = o.get("slippage_pct", 0) or 0
     if not isinstance(slip, (int, float)) or not 0 <= slip <= 5:
         raise Invalid("Slippage: 0 – 5 %")
@@ -563,7 +605,7 @@ def _normalize(s):
     warm = max([(warmup_days(x, ses["n"]), x["id"], x["tf"]) for x in inds] or [(1, "", 1)])
     return {"name": str(s.get("name") or "Backtest")[:80], "index": idx, "from": d_from.isoformat(), "to": d_to.isoformat(),
             "indicators": inds, "cases": out_cases, "options": {"start": start, "end": end, "max_trades_per_day": mt, "slippage_pct": float(slip), "daily": daily, "positional": pos or None, "fill": fill,
-                                                                 "signal_0915": at_0915,
+                                                                 "signal_0915": at_0915, "cases": cmode,
                                                                  "start_hhmm": o.get("start", "09:15"), "end_hhmm": o.get("end", "15:15")},
             "warmup": {"days": warm[0], "by": warm[1], "tf": warm[2]}}
 

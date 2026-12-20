@@ -109,6 +109,8 @@ class GmPlan:
         self.tm, t0 = {}, _t.monotonic()
         self.gm, self.mk, self.lot = gm, gm.mk, gm.lot
         base = copy.deepcopy(gm.job["base"])
+        if (base.get("options") or {}).get("cases") == "parallel" and len(base.get("cases") or []) > 1:
+            raise Unsupported("its cases run in parallel (the Rust search runs them in sequence)")
         self.base = base
         for c in base["cases"]:
             if c.get("exit") and reads_legs(c["exit"]):

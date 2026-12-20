@@ -361,7 +361,7 @@ export function VsChart({ days, now, opt, mark, optName = "Researched", nowName 
 // in the chart itself"): the account over the real history for each way (no compounding = the grey dashed line), the starting money dashed,
 // one crosshair reading every line; below it the size (× the starting lots) of the chosen way. A click on a line chooses it. Points are
 // [i, account, size] — every way's curve is thinned the same way, so the i line up.
-export function CompChart({ days, series, sel, onSel, base }) {
+export function CompChart({ days, series, sel, onSel, base, marks = [] }) {
   const [ref, W] = useWidth(), [hov, setHov] = useState(null);
   const H = 320, HS = 96, T = 14, B = 26, D = days.length;
   if (!D || !series.length) return <div ref={ref} className="empty">Nothing to draw.</div>;
@@ -394,6 +394,9 @@ export function CompChart({ days, series, sel, onSel, base }) {
           {[0, fmax / 2, fmax].map(v => <g key={v}><line x1={L} x2={W - R} y1={fy(v)} y2={fy(v)} stroke="var(--b1)" strokeDasharray={v ? "3 4" : ""}/>
             <text x={L - 8} y={fy(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">{Math.round(v * 100) / 100}×</text></g>)}
           <path d={fstep} fill="none" stroke={S.color} strokeWidth="2" data-line="size"/>
+          {marks.map((m, k) => { const cx = x(m.i), cy = fy(m.to); return <g key={k} className="cmp-mark" data-act={m.up ? "up" : "down"}>
+            <path d={m.up ? `M${cx - 5},${cy + 4}L${cx + 5},${cy + 4}L${cx},${cy - 5}Z` : `M${cx - 5},${cy - 4}L${cx + 5},${cy - 4}L${cx},${cy + 5}Z`}
+              fill={m.up ? "var(--long)" : "var(--short)"} stroke="var(--s1)" strokeWidth="1"><title>{m.text}</title></path></g>; })}
           {hov != null && <line x1={x(hov)} x2={x(hov)} y1={4} y2={HS - 20} stroke="var(--t3)" strokeDasharray="2 3"/>}
         </svg></div>
       {hov != null && <Tip x={x(hov)} W={W}><b>{fmtDay(days[hov])}</b>

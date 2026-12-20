@@ -48,17 +48,27 @@ def quant_days(trades):
         o = out[d]
         o[0] = r[0]
         o[1] = min(r[1], r[0])
-        money, turn = 0.0, 0.0
+        # owner 2026-12-20: the money of a trade = the most its legs hold AT THE SAME MOMENT — a leg an adjustment opens after the earlier leg
+        # closed (a reverse trade, PE 3N's legs one after another) reuses that money; legs open together add up (each leg's entry / exit
+        # day and minute; a leg closing in a minute frees its money before one opening in that minute takes it)
+        turn, ev = 0.0, []
         for L in t.get("legs") or []:
             q, e, x = float(L.get("qty") or 0), float(L.get("entry") or 0), float(L.get("exit") or 0)
             turn += (e + x) * q
             ref = L.get("ref") or []
             if L.get("action") == "sell":
-                money += (float(ref[2]) if len(ref) > 2 and ref[0] == "opt" else e) * q * (OPT_MARGIN if ref and ref[0] == "opt" else FUT_MARGIN)
+                m = (float(ref[2]) if len(ref) > 2 and ref[0] == "opt" else e) * q * (OPT_MARGIN if ref and ref[0] == "opt" else FUT_MARGIN)
             elif ref and ref[0] == "fut":
-                money += e * q * FUT_MARGIN
+                m = e * q * FUT_MARGIN
             else:
-                money += e * q
+                m = e * q
+            d0 = L.get("ed") or t["day"]
+            ev.append(((d0, int(L.get("em") if L.get("em") is not None else -1), 1), m))
+            ev.append(((L.get("xd") or d0, int(L.get("xm") if L.get("xm") is not None else 10 ** 6), 0), -m))
+        money = held = 0.0
+        for _, m in sorted(ev, key=lambda z: z[0]):
+            held += m
+            money = max(money, held)
         o2 = out[t["day"]]
         o2[2] = max(o2[2], money)                            # one trade at a time per quant: its biggest
         o[3] += turn

@@ -104,6 +104,15 @@ function PmPage({ id }) {
     try { await api(`/api/portfolios/${id}`, { method: "POST", json: body(np) }); setPicks(np); await api(`/api/portfolios/${id}/analyse`, { method: "POST", json: {} }); await load(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
+  // owner 2026-12-20: take a quant out of the portfolio (asked first) — saved, then a new analysis; the quant itself stays
+  const removeQuant = async q => {
+    if (picks.length <= 1) { setErr("A portfolio keeps at least one quant."); return; }
+    if (!window.confirm(`Remove Q${q.id} "${q.name}" from this portfolio?\n\nThe portfolio is analysed again without it. The quant itself, its backtests and any live deployment stay as they are.`)) return;
+    const np = picks.filter(x => x.id !== q.id);
+    setErr(""); setBusy(true);
+    try { await api(`/api/portfolios/${id}`, { method: "POST", json: body(np) }); setPicks(np); await api(`/api/portfolios/${id}/analyse`, { method: "POST", json: {} }); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
   // the report's own switches (slippage, long and short on one capital): saved, then a new analysis — the engine sizes with them
   const reSettings = async over => {
     setErr(""); setBusy(true);
@@ -130,7 +139,7 @@ function PmPage({ id }) {
       <div className="pm-prog"><i style={{ width: `${Math.round(100 * (p.run_progress || 0))}%` }}/></div></div>}
     {p && p.run_status === "failed" && <div className="err" id="pm-failed">The analysis stopped: {p.run_message}</div>}
     {res && !running && (res.version === 2
-      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} onAdd={addQuants} onSettings={reSettings} busy={busy} quants={quants} running={!!onLive.length}
+      ? <Report res={res} p={p} stale={!fresh} onSave={saveLots} onAdd={addQuants} onRemove={removeQuant} onSettings={reSettings} busy={busy} quants={quants} running={!!onLive.length}
           onLive={load} key={p.last_run_id}/>
       : <div className="card c-pad" id="pm-old">This analysis was made by the older engine — press <b>Analyse again</b> for the new one.</div>)}
   </div>);
@@ -153,7 +162,7 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
         <label className="fld"><span>Name</span><input id="pm-f-name" value={name} maxLength={80} onChange={e => setName(e.target.value)}/></label>
         <div className="pm-sub">Quants <small className="muted">· {picks.length} chosen · only quants with a finished backtest</small></div>
         <div className="pm-pickbar"><input id="pm-q" placeholder="Search quants — name, Q12, NIFTY, folder…" value={q} onChange={e => setQ(e.target.value)}/>
-          <div className="seg">{[["all", "All"], ["nse", "NSE"], ["mcx", "Commodity"]].map(([k, l]) => <button key={k} type="button" className={mkt === k ? "on" : ""} onClick={() => setMkt(k)}>{l}</button>)}</div>
+          <div className="pm-seg">{[["all", "All"], ["nse", "NSE"], ["mcx", "Commodity"]].map(([k, l]) => <button key={k} type="button" className={mkt === k ? "on" : ""} onClick={() => setMkt(k)}>{l}</button>)}</div>
           <button type="button" className="sm" id="pm-all" onClick={() => setPicks([...picks, ...list.filter(x => !has.has(x.id)).map(x => ({ id: x.id, size: 1 }))].slice(0, 60))}>Add all shown</button></div>
         <div className="pm-picklist" id="pm-picklist">{quants == null ? <p className="muted">Loading…</p> : !list.length ? <p className="muted">No finished quants match.</p> :
           list.map(x => <label key={x.id} className={`pm-pi ${has.has(x.id) ? "on" : ""}`} data-q={x.id}><input type="checkbox" checked={has.has(x.id)} onChange={() => toggle(x)}/>
@@ -174,7 +183,7 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
         <div className="pm-sub">Maximum drawdown you accept <Info>The biggest fall from your highest point you can take without changing your plan. Example: ₹15 L on ₹1 Cr
           means you accept seeing the account at ₹85 L after its best. No portfolio Lens suggests falls more than this in the history — counting the lowest point inside a day —
           and the money in trades plus this amount always fits your capital.</Info></div>
-        <div className="pm-row"><div className="seg">{[5, 10, 15, 20, 25].map(v => <button key={v} type="button" className={set_.limitRs == null && set_.limitPct === v ? "on" : ""}
+        <div className="pm-row"><div className="pm-seg">{[5, 10, 15, 20, 25].map(v => <button key={v} type="button" className={set_.limitRs == null && set_.limitPct === v ? "on" : ""}
           onClick={() => setSet({ ...set_, limitPct: v, limitRs: null })}>{v} %</button>)}</div>
           <span className="muted">=</span><input id="pm-limit" inputMode="numeric" className="pm-lim" value={Math.round(limit).toLocaleString("en-IN")}
             onChange={e => setSet({ ...set_, limitRs: +e.target.value.replace(/\D/g, "") || 0 })}/></div>
@@ -188,8 +197,8 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
           <p className="muted">Lens never lets a quant trade more lots than the market really traded at its entries and exits, so the backtest's fills stay believable. This sets
             how much of that traded quantity one order may take: <b>10 % over 3 minutes</b> (the usual) is right for most; 5 % / 1 min = smaller, safer lots; 20 % / 5 min =
             bigger lots, worse fills. It only matters once your lots are large.</p>
-          <div className="pm-row"><div className="seg" id="pm-fill">{[5, 10, 20].map(v => <button key={v} type="button" className={set_.fill_pct === v ? "on" : ""} onClick={() => setSet({ ...set_, fill_pct: v })}>{v} %</button>)}</div>
-            <span className="muted">over</span><div className="seg" id="pm-win">{[1, 3, 5].map(v => <button key={v} type="button" className={set_.window === v ? "on" : ""} onClick={() => setSet({ ...set_, window: v })}>{v} min</button>)}</div></div>
+          <div className="pm-row"><div className="pm-seg" id="pm-fill">{[5, 10, 20].map(v => <button key={v} type="button" className={set_.fill_pct === v ? "on" : ""} onClick={() => setSet({ ...set_, fill_pct: v })}>{v} %</button>)}</div>
+            <span className="muted">over</span><div className="pm-seg" id="pm-win">{[1, 3, 5].map(v => <button key={v} type="button" className={set_.window === v ? "on" : ""} onClick={() => setSet({ ...set_, window: v })}>{v} min</button>)}</div></div>
         </details>
       </div></div>
     </div>
@@ -233,7 +242,7 @@ function numbersOf(res, lots, risk, Pm = null, shareOn = null) {
 }
 
 // ── the report ──
-function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quants, running, onLive }) {
+function Report({ res, p, stale, onSave, onAdd, onRemove, onSettings, busy: pageBusy, quants, running, onLive }) {
   const S = res.settings, cap = S.capital, lim = S.limit, Q = res.quants.length;
   const hasFree = !!res.goals_free;
   const [free, setFree] = useState(false);
@@ -241,7 +250,9 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
   const [gk, setGk] = useState((p.settings && p.settings.goal) || "balanced");
   const [custom, setCustom] = useState(null), [saved, setSaved] = useState(""), [busy, setBusy] = useState(false);
   const g = gk === "now" ? null : goals.find(x => x.key === gk) || goals[0];
-  const lots = custom || (g ? g.lots : res.now.lots);
+  // "Your lots" = the sizes saved on the portfolio (Save as my lots), even before the next analysis (owner 2026-12-20: they vanished on reload)
+  const mine = res.quants.map((q, i) => { const s = ((p && p.quants) || []).find(x => x.id === q.id); return s && s.size != null ? +s.size : res.now.lots[i]; });
+  const lots = custom || (g ? g.lots : mine);
   const lotsKey = lots.join(",");
   const risk = useRisk(res);
   const loaded = useQuantTrades(res);
@@ -346,10 +357,10 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
     {S2 && <div className="card c-pad" id="pm-stats"><div className="pm-sh"><h4>Statistics</h4><Info>The quant page's numbers for all the trades together at {label}.</Info></div>
       <Metrics m={S2.metrics}/></div>}
 
-    <LotsTable res={resP} g={g} cfg={cfg} setCfg={setCfg} lots={lots} setLots={v => { setCustom(v); setSaved(""); }} custom={!!custom} x={x} onReset={() => setCustom(null)}
+    <LotsTable onRemove={onRemove} res={resP} g={g} cfg={cfg} setCfg={setCfg} lots={lots} setLots={v => { setCustom(v); setSaved(""); }} custom={!!custom} x={x} onReset={() => setCustom(null)}
       onLive={() => setLive(true)} running={running} saved={saved} busy={busy} onSave={async () => {
         setBusy(true);
-        try { if (await onSave(Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])), custom || !g ? null : g.key)) setSaved(`Saved: these are now your lots${g && !custom ? ` · ${g.name} opens first` : ""}.`); }
+        try { if (await onSave(Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])), custom || !g ? "now" : g.key)) setSaved(`Saved: these are now your lots${g && !custom ? ` · ${g.name} opens first` : ""}.`); }
         finally { setBusy(false); } }}/>
 
     {live && <LiveDialog pid={p.id} lots={lots} label={label} res={res} hasMine={!!(p.settings && p.settings.compound_rules)} onClose={() => setLive(false)} onDone={async () => {
@@ -357,7 +368,7 @@ function Report({ res, p, stale, onSave, onAdd, onSettings, busy: pageBusy, quan
 
     <LoseMap res={resP} lots={lots} label={label}/>
 
-    {(res.compound || res.scale) && <CardGuard id="pm-grow"><Grow res={res} pid={p.id} onSaved={onLive}/></CardGuard>}
+    {(res.compound || res.scale) && <CardGuard id="pm-grow"><Grow res={res} pid={p.id} lots={lots} onSaved={onLive}/></CardGuard>}
 
 
 
@@ -390,7 +401,7 @@ function bad3m(s) {
   return falls[Math.floor(0.99 * (falls.length - 1))];
 }
 
-function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy, onLive, running, cfg, setCfg }) {
+function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy, onLive, running, cfg, setCfg, onRemove }) {
   const P = res.matrix.pnl, Mn = res.matrix.money, nb = res.engine.histories ? (res.engine.histories - 2) / 2 : 0, capital = res.settings.capital;
   const [buf, setBuf] = useState("10");
   const rows = res.quants.map((q, i) => {
@@ -423,7 +434,8 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
         <b>Fading</b>: its last 20 / 100 trades against its earlier ones. <b>Earns most · loses most</b>: the market days (its index rising / falling / sideways, calm or wild).</Info></th></tr></thead>
       <tbody>{rows.map(({ q, i, alone, dd, money }) => { const [lc, lt] = luck(q.dsr), d = DECAY[q.decay.state] || DECAY.short, over = q.capacity_med != null && lots[i] > q.capacity_med;
         return <tr key={q.id} data-q={q.id} className={lots[i] ? "" : "pm-out"}>
-          <td><a href={`/quants/${q.id}`} onClick={e => { e.preventDefault(); go(`/quants/${q.id}`); }}><b>Q{q.id}</b> {q.name}</a><span className="pm-what">{q.what}</span></td>
+          <td><a href={`/quants/${q.id}`} onClick={e => { e.preventDefault(); go(`/quants/${q.id}`); }}><b>Q{q.id}</b> {q.name}</a><span className="pm-what">{q.what}</span>
+            {onRemove && res.quants.length > 1 && <button type="button" className="sm pm-rm" style={{ marginTop: 6 }} data-rm={q.id} disabled={busy} title="Take this quant out of the portfolio (asked first)" onClick={() => onRemove(q)}>Remove from portfolio</button>}</td>
           <td className="num"><input type="number" min="0" className="pm-try" value={lots[i]} aria-label={`Lots of Q${q.id}`}
             onChange={e => setLots(lots.map((v, k) => (k === i ? Math.max(0, Math.round(+e.target.value || 0)) : v)))}/>
             <small className={`pm-what ${over ? "down" : ""}`}>{Array.isArray(q.lots) && q.lots.length && lots[i] > 0 ? `${q.lots.map(l => n0(l * lots[i])).join(" + ")} lots` : ""}
@@ -503,6 +515,7 @@ const DEEP_SAY = { balanced: "Profit for each rupee of fall, a steady curve, few
   kelly: "The most edge for each rupee risked, with the risk spread.", months: "The fewest losing months, with the risk spread." };
 function DeepResearch({ pid }) {
   const [list, setList] = useState(null), [cur, setCur] = useState(null), [aim, setAim] = useState("balanced"), [depth, setDepth] = useState(1000000), [hold, setHold] = useState(15);
+  const DEPTHS = [[500000, "5 lakh"], [1000000, "10 lakh"], [2000000, "20 lakh"], [3000000, "30 lakh"], [5000000, "50 lakh"], [10000000, "1 crore"]];
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const load = () => api(`/api/portfolios/${pid}/deep`).then(r => { setList(r); return r; });
   const open_ = async rid => { try { setCur(await api(`/api/portfolios/${pid}/deep/${rid}`)); } catch (e) { setErr(e.message); } };
@@ -517,27 +530,31 @@ function DeepResearch({ pid }) {
     try { const r = await api(`/api/portfolios/${pid}/deep/${cur.id}/adopt`, { method: "POST", json: {} }); go(`/pm/${r.id}`); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   if (!list) return err ? <div className="card c-pad" id="pm-deep"><div className="err">{err}</div></div> : null;
   const R = cur && cur.result, cur_item = cur && list.items.find(x => x.id === cur.id);
-  const est = b => (list.rate ? ` · ~${mins(b / list.rate * 1.2)}` : "");
   const row = (k, lab, f = v => n0(v)) => R && <tr key={k}><td>{lab}</td><td className="num"><b>{f(R.m[k])}</b></td><td className="num">{f(R.now[k])}</td></tr>;
   return (<div className="card c-pad" id="pm-deep">
     <div className="pm-sh"><h4>Find the best portfolio — deep research</h4><Info>Which of ALL your finished quants, and their lots, make the best portfolio for the aim — searched on the Rust engine
       (up to 1 crore portfolios) with your drawdown limit, capital, the market's fill, no quant above a quarter of the risk and look-alike groups capped. Candidates: your other quants
       that cover most of these days, earned in each third of the first 70 % of them and are not a variant of a better one (they move together ≥ 0.85). It chooses on made-up
       histories and the first 70 %; the proof tests it against your portfolio, and on the last 30 % against your own quants chosen the same way.</Info></div>
-    <div className="pm-row">
-      <label className="pm-opt">Aim <span className="seg" id="pm-deep-aim">{[["balanced", "Steady and spread"], ["steady", "Steadiest"], ["diverse", "Most diversified"], ["kelly", "Best Kelly"], ["months", "Fewest losing months"]].map(([k, l]) =>
-        <button key={k} type="button" className={aim === k ? "on" : ""} data-aim={k} onClick={() => setAim(k)}>{l}</button>)}</span><Info>{DEEP_SAY[aim]}</Info></label></div>
-    <div className="pm-row">
-      <label className="pm-opt">Depth <span className="seg" id="pm-deep-depth">{[[1000000, "10 lakh"], [5000000, "50 lakh"], [10000000, "1 crore"]].map(([v, l]) =>
-        <button key={v} type="button" className={depth === v ? "on" : ""} data-depth={v} onClick={() => setDepth(v)}>{l}{est(v)}</button>)}</span></label>
-      <label className="pm-opt">At most <select id="pm-deep-hold" value={hold} onChange={e => setHold(+e.target.value)}>{[8, 12, 15, 20, 30].map(v => <option key={v} value={v}>{v} quants</option>)}</select></label>
-      {running ? <button type="button" className="sm" id="pm-deep-stop" onClick={stop}>Stop</button>
-        : <button type="button" className="primary sm" id="pm-deep-go" disabled={busy} onClick={start}>Find the best portfolio</button>}</div>
+    <div className="pm-ctl">
+      <div className="pm-field"><span className="pm-lab">Aim <Info>{DEEP_SAY[aim]}</Info></span>
+        <div className="pm-choices wide" id="pm-deep-aim" role="radiogroup">{[["balanced", "Steady and spread", "profit per fall, few losing months"], ["steady", "Steadiest", "the straightest curve up"],
+          ["diverse", "Most diversified", "the risk spread the widest"], ["kelly", "Best Kelly", "the most edge per rupee risked"], ["months", "Fewest losing months", "with the risk spread"]].map(([k, l, sub]) =>
+          <button key={k} type="button" role="radio" aria-checked={aim === k} className={`pm-choice ${aim === k ? "on" : ""}`} data-aim={k} onClick={() => setAim(k)}>{l}<small>{sub}</small></button>)}</div></div>
+      <div className="pm-field"><span className="pm-lab">Depth <Info>How many portfolios it tests in all — the time is this machine's own pace.</Info></span>
+        <div className="pm-choices" id="pm-deep-depth" role="radiogroup">{DEPTHS.map(([v, l]) => <button key={v} type="button" role="radio" aria-checked={depth === v}
+          className={`pm-choice ${depth === v ? "on" : ""}`} data-depth={v} onClick={() => setDepth(v)}>{l}<small>{list.rate ? `about ${mins(v / list.rate * 1.2)}` : `${n0(v)} portfolios`}</small></button>)}</div></div>
+      <div className="pm-ctl-go"><label className="pm-opt">At most <select id="pm-deep-hold" value={hold} onChange={e => setHold(+e.target.value)}>{[8, 12, 15, 20, 30].map(v => <option key={v} value={v}>{v} quants</option>)}</select></label>
+        {running ? <button type="button" className="sm" id="pm-deep-stop" onClick={stop}>Stop</button>
+          : <button type="button" className="primary sm" id="pm-deep-go" disabled={busy} onClick={start}>Find the best portfolio</button>}</div>
+    </div>
     {running && <div className="pm-rprog" id="pm-deep-prog"><div className="pm-prog"><i style={{ width: `${Math.round(100 * (running.progress || 0))}%` }}/></div><small className="muted">{running.message || "Waiting for the engine…"}</small></div>}
     {err && <div className="err" id="pm-deep-err">{err}</div>}
-    {list.items.length > 1 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-deep-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
+    {list.items.length > 0 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-deep-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
       {list.items.map(x => <option key={x.id} value={x.id} disabled={x.status !== "done"}>{new Date(x.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} · {x.aim} ·
-        {" "}{x.status === "done" ? `${x.seconds} s` : x.status}{x.stale ? " · the portfolio changed since" : ""}</option>)}</select></label></div>}
+        {" "}{x.status === "done" ? `${x.seconds} s` : x.status}{x.stale ? " · the portfolio changed since" : ""}</option>)}</select></label>
+      {cur && !running && <button type="button" className="lnk danger" id="pm-deep-del" onClick={async () => { if (!window.confirm("Delete this deep research?")) return;
+        try { await api(`/api/bt/runs/${cur.id}`, { method: "POST", json: { action: "delete" } }); setCur(null); await load(); } catch (e) { setErr(e.message); } }}>Delete this research</button>}</div>}
     {R && <div id="pm-deep-out">
       {cur_item && cur_item.stale && <p className="pm-say warn">Your portfolio (its quants, sizes or money) changed since this research — run it again.</p>}
       <p className="pm-say" id="pm-deep-verdict"><b>{R.verdict}</b></p>
@@ -639,7 +656,7 @@ function LiveDialog({ pid, lots, label, res, onClose, onDone, hasMine }) {
     <div className="modal-h"><h3>Deploy this portfolio</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
     <div className="modal-b">
       <p className="muted">One deployment per quant at <b>{label}</b> — the lots below. All start together, or none.</p>
-      <div className="seg" id="pm-live-mode">{[["paper", "Paper"], ["live", "Live"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</div>
+      <div className="pm-seg" id="pm-live-mode">{[["paper", "Paper"], ["live", "Live"]].map(([k, l]) => <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</div>
       {mode === "live" && <div className="pm-live-acc">
         {acc && !acc.length ? <p className="dp-warn">No broker account yet — add one on the Brokers page.</p> :
           <label className="fld inl">Broker account <select id="pm-live-acc" value={aid} onChange={e => setAid(e.target.value)}>
@@ -652,7 +669,7 @@ function LiveDialog({ pid, lots, label, res, onClose, onDone, hasMine }) {
       <div className="pm-sub" style={{ marginTop: 10 }}>Auto-compound <Info>After each close Lens grows or cuts these lots by the tested rule — out of profit only, a brake after a
         fall, a protected floor for your money (see “Compounding” on the page for how each did). Lots change only on a deployment that holds nothing overnight, from the next
         session; every change and the floor come to your Inbox. Off = these lots stay.</Info></div>
-      <div className="seg" id="pm-live-comp">{[["", "Off"], ["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ...((res.compound && res.compound.custom) || hasMine ? [["custom", "My strategy"]] : [])].map(([k, l]) => {
+      <div className="pm-seg" id="pm-live-comp">{[["", "Off"], ["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ...(res.compound && res.compound.modes.some(x => x.key === "funded") ? [["funded", "Profit-funded"]] : []), ...((res.compound && res.compound.custom) || hasMine ? [["custom", "My strategy"]] : [])].map(([k, l]) => {
         const mm = k && res.compound ? (k === "custom" ? res.compound.custom : res.compound.modes.find(x => x.key === k)) : null, no = !!(mm && !(mm.start_f > 0));
         return <button key={k || "off"} type="button" data-comp={k || "off"} disabled={no} title={no ? "Can't start at these lots — see Grow the size" : ""}
           className={comp === k ? "on" : ""} onClick={() => setComp(k)}>{l}</button>; })}</div>
@@ -687,7 +704,7 @@ function Advice({ res, onGoal, onAdd, busy }) {
 // compound, multiple compound comparisons in the chart itself … compound must follow the proper lot size of the quants"): ONE card with tabs —
 // Compare (every way on one chart + the chosen way's result like a quant's), Research (engine/pfresearch.py on the Rust core), Build your own
 // (engine/pfcomp.py Custom, any close-price indicator), Better moment? (engine/pfscale.py). The same rules run live. ──
-const MODE_KEYS = { safe: 1, balanced: 1, aggressive: 1 };
+const MODE_KEYS = { safe: 1, balanced: 1, aggressive: 1, funded: 1 };
 class CardGuard extends React.Component {
   constructor(p) { super(p); this.state = { err: null }; }
   static getDerivedStateFromError(err) { return { err }; }
@@ -697,30 +714,48 @@ class CardGuard extends React.Component {
       The rest of the page is fine — press “Analyse again”, or tell us if it stays.</p></div> : this.props.children;
   }
 }
-const WAY_COL = { fixed: "var(--t2)", safe: "var(--c1)", balanced: "var(--c7)", aggressive: "var(--c2)", naive: "var(--c8)", custom: "var(--c4)", r1: "var(--c5)", r2: "var(--c3)", r3: "var(--c6)" };
-function Grow({ res, pid, onSaved }) {
+const WAY_COL = { fixed: "var(--t2)", safe: "var(--c1)", balanced: "var(--c7)", aggressive: "var(--c2)", naive: "var(--c8)", funded: "var(--c3)", custom: "var(--c4)", r1: "var(--c5)", r2: "var(--c6)", r3: "var(--t3)" };
+function Grow({ res: res0, pid, lots, onSaved }) {
+  // the compounding is worked out on the Lots table's lots (owner 2026-12-18): changed lots → re-analyse it for them (the stored day profits, seconds)
+  const [C2, setC2] = useState(null), [re, setRe] = useState({ busy: false, err: "" }), [win, setWin] = useState(false);
+  useEffect(() => setC2(null), [res0]);
+  const res = C2 ? { ...res0, compound: C2 } : res0;
   const C = res.compound, S = res.scale;
   const [tab, setTab] = useState("compare"), [mine, setMine] = useState(C && C.custom ? C.custom : null), [found, setFound] = useState(null), [load, setLoad] = useState(null);
+  const differ = C && lots && C.lots1 && res.quants.some((q, i) => (lots[i] || 0) !== (C.lots1[i] || 0));
+  const reanalyse = async () => {
+    setRe({ busy: true, err: "" });
+    try { const r = await api(`/api/portfolios/${pid}/compound/lots`, { method: "POST", json: { lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i] || 0])) } });
+      setC2(r.compound); setMine(r.compound.custom || null); setFound(null); setRe({ busy: false, err: "" }); }
+    catch (e) { setRe({ busy: false, err: e.message }); }
+  };
   const tabs = [["compare", "Compare"], ["research", "Research"], ["build", "Build your own"], ...(S && S.states ? [["when", "Better moment?"]] : [])];
   return (<div className="card c-pad" id="pm-grow">
     <div className="pm-sh"><h4>Grow the size — compounding</h4><Info>Scaling and compounding are one question — when and how much to add. Every way here grows the lots out of profit only,
       keeps a protected floor under your money (the size is capped so that a bad 3 months{C ? `, ${rs(C.U)} at 1×,` : ""} can not take the account below it, and at the floor it stops),
-      never uses more money than the account and never more lots than the market fills. The size is always whole lots of each quant's own lot size — rounded down, at least 1 lot of
+      never uses more money than the account and never more than 1,000 lots of a quant. The size is always whole lots of each quant's own lot size — rounded down, at least 1 lot of
       each quant while it trades, at most 1,000. The same rules run live (“Auto-compound” when you deploy).</Info>
-      <span className="seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
+      <span className="pm-seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
         onClick={() => setTab(k)}>{l}</button>)}</span></div>
     {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
     {C && !(C.v >= 3) && <p className="pm-say warn" id="pm-grow-v">Made before compounding grew every quant the same way — in these numbers some quants grew past their
       market's fill while others were held back. Press “Analyse again” for today's numbers.</p>}
-    {C && C.market_bound && <p className="pm-say down" id="pm-comp-bound">This book can not grow without bending its risk: {C.bound_by ? `Q${C.bound_by.id} is already at what its
-      market fills (${C.bound_by.cap} lots) at 1×, and` : ""} one step more on the other quants would put more than a quarter of the risk on one quant, more than 40 % on one group of
-      look-alikes, or lower the diversification. More room: a bigger market share per order, fewer lots of that quant, or the deep research below (quants with room).</p>}
-    {C && !C.market_bound && C.fmax < 20 && <p className="muted pm-say" id="pm-comp-room">Every quant grows with the size{C.bound_by ? ` (Q${C.bound_by.id} stays at its market's fill, ${C.bound_by.cap} lots)` : ""};
-      the size stops at {C.fmax}× — past it the risk would bend (no quant above a quarter of it, no group of look-alikes above 40 %, the diversification kept), so the book stays diversified.</p>}
+    {C && C.bound_by && <p className="pm-say warn" id="pm-comp-bound">Made when a quant's market fill held the size back (Q{C.bound_by.id} at {C.bound_by.cap} lots). The market fill
+      no longer limits compounding — press “Re-analyse for these lots” below, or “Analyse again”, and every quant grows exactly with the size.</p>}
+    {C && !C.bound_by && C.fmax < 20 && <p className="muted pm-say" id="pm-comp-room">Every quant grows exactly with the size, up to {C.fmax}× — there the largest quant reaches 1,000
+      lots, the most one deployment can hold.</p>}
+    {C && <div className={`pm-base ${differ ? "warn" : ""}`} id="pm-comp-base">
+      <span>{differ ? <><b>The lots in the table changed.</b> The compounding below is for 1× = {res.quants.map((q, i) => C.lots1[i] > 0 ? `Q${q.id} ${C.lots1[i]}` : null).filter(Boolean).join(" · ")}.</>
+        : <>Compounding from the table's lots: 1× = {res.quants.map((q, i) => C.lots1[i] > 0 ? `Q${q.id} ${C.lots1[i]}` : null).filter(Boolean).join(" · ")}.</>}</span>
+      {(differ || C.bound_by) && <button type="button" className="primary sm" id="pm-comp-reanalyse" disabled={re.busy} onClick={reanalyse}>{re.busy ? "Re-analysing…" : "Re-analyse for these lots"}</button>}
+      <button type="button" className="sm" id="pm-saved-open" onClick={() => setWin(true)}>My compound strategies</button>
+      {re.err && <span className="err">{re.err}</span>}</div>}
+    {win && <SavedWindow pid={pid} onClose={() => setWin(false)} onOpen={x => { setLoad({ s: x.strategy, sid: x.id, n: Date.now() }); setTab("build"); setWin(false); }}
+      onActive={r => { setMine(r); onSaved && onSaved(); }}/>}
     {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
-    {C && C.market_bound && tab === "research" && <p className="pm-say warn" id="pm-cres-bound">This mix can not grow past 1× (see above), so every compound strategy ends the same as no
+    {C && C.market_bound && C.bound_by && tab === "research" && <p className="pm-say warn" id="pm-cres-bound">This mix can not grow past 1× (see above), so every compound strategy ends the same as no
       compounding here — give it room first, then research.</p>}
-    {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
+    {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} active={tab === "research"} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
       onShow={() => setTab("compare")}/></div>}
     {C && <div hidden={tab !== "build"}><StrategyBuilder res={res} pid={pid} load={load} onRow={r => setMine(r)} onSaved={onSaved} onShow={() => setTab("compare")}/></div>}
     {S && S.states && <div hidden={tab !== "when"}><BetterMoment S={S}/></div>}
@@ -730,16 +765,90 @@ function Grow({ res, pid, onSaved }) {
 }
 
 // every way side by side: the table (click = choose), the chart with all of them, then the chosen way like a quant's result
+// owner 2026-12-18 ("the UX is too complex … bring good UI / UX"): pick a way from cards; the chosen one = its key numbers, one chart (it against no
+// compounding, ▲ / ▼ where it compounded / de-compounded) and tabs. The full table of every way stays one click away.
+const WAY_NOTE = { fixed: "nothing reinvested", naive: "no protection", safe: "½ of the profit", balanced: "¾ of the profit", aggressive: "all the profit",
+  funded: "conditions + the account pays", custom: "your strategy" };
+const nTx = (x, a) => (x.tx ? x.tx.filter(t => (a === "up" ? t.act === "compound" : t.act !== "compound")).length : a === "up" ? (x.hist.ups || 0) : (x.hist.downs || 0));
 function Compare({ res, mine, found, onTab }) {
   const C = res.compound, S = res.scale;
-  const hot = S && S.rules.find(r => r.key === "hot"), full = S && S.rules.find(r => r.key === "full");
   const ways = [...C.modes, ...(mine ? [{ ...mine, key: "custom", name: mine.name || "My strategy" }] : []), ...((found && found.v >= 3 && found.rows) || []).slice(0, 3)];
-  const [vis, setVis] = useState(() => new Set(["fixed", "safe", "balanced", "aggressive", "custom", "r1"]));
-  const [sel, setSel] = useState(C.recommended);
-  useEffect(() => { if (mine) { setVis(v => new Set([...v, "custom"])); setSel("custom"); } }, [mine]);
-  useEffect(() => { if (found && found.rows && found.rows.length) { setVis(v => new Set([...v, "r1"])); setSel("r1"); } }, [found]);
+  const [sel, setSel] = useState(C.recommended), [view, setView] = useState("cards"), [det, setDet] = useState(null);
+  useEffect(() => { if (mine) setSel("custom"); }, [mine]);
+  useEffect(() => { if (found && found.rows && found.rows.length) setSel("r1"); }, [found]);
   const cant = x => MODE_KEYS[x.key] && !(x.start_f > 0);
   const w = ways.find(x => x.key === sel) || ways.find(x => x.key === C.recommended) || ways[0], fixed = C.modes.find(x => x.key === "fixed");
+  const cards = ways.filter(x => x.key !== "naive");
+  return (<>
+    <div className="pm-ways-bar"><span className="pm-lab">Choose a way to grow</span>
+      <div className="pm-seg sm" id="pm-cmp-view">{[["cards", "Result"], ["table", "Compare all in a table"]].map(([k, l]) => <button key={k} type="button" className={view === k ? "on" : ""} onClick={() => setView(k)}>{l}</button>)}</div></div>
+    <div className="pm-ways" id="pm-ways" role="radiogroup">{cards.map(x => <button key={x.key} type="button" role="radio" aria-checked={w.key === x.key} data-way={x.key}
+      className={`pm-wcard ${w.key === x.key ? "on" : ""} ${cant(x) ? "dim" : ""}`} onClick={() => setSel(x.key)}>
+      <span className="pm-wc-t"><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended && <span className="pm-best">★ best</span>}</span>
+      {cant(x) ? <small className="down">can't start at these lots</small> : <>
+        <span className="pm-wc-end">{rs(x.hist.end)}</span>
+        <small className="muted">{(x.hist.end / C.C0).toFixed(1)}× your money · fall {x.hist.dd_pct} %</small>
+        <span className="pm-wc-cd">{x.key === "fixed" ? <small className="muted">{WAY_NOTE.fixed}</small> : <><span className="up">▲ {nTx(x, "up")}</span><span className="down">▼ {nTx(x, "down")}</span></>}
+          <span className={`pm-safe ${x.safe ? "ok" : "no"}`}>{x.safe ? "safe" : "not safe"}</span></span></>}
+    </button>)}</div>
+    {view === "table" ? <CompareTable res={res} ways={ways} w={w} setSel={k => { setSel(k); setView("cards"); }} onDet={setDet}/>
+      : (!cant(w) && <WayResult w={w} res={res} fixed={fixed}/>)}
+    {det && <WayDetails w={det} res={res} onClose={() => setDet(null)}/>}
+    {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
+      {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join these cards.</p>}
+  </>);
+}
+
+// the chosen way: its key numbers, one chart against no compounding (▲ / ▼ = every compound / de-compound), then tabs
+function WayResult({ w, res, fixed }) {
+  const C = res.compound, h = w.hist, b = w.boot, f0 = fixed.hist;
+  const [tab, setTab] = useState("tx");
+  useEffect(() => setTab(w.key === "fixed" ? "how" : "tx"), [w.key]);
+  const days = fixed.curve.map(c => c[0]);
+  const series = (w.key === "fixed" ? [fixed] : [fixed, w]).map(x => ({ key: x.key, name: x.name, color: WAY_COL[x.key] || "var(--t3)", dash: x.key === "fixed" ? "6 4" : "",
+    pts: x.curve.map((c, i) => [i, c[1], c[2]]) }));
+  const marks = (w.tx || []).map(t => { let i = days.findIndex(d => d >= t.d); if (i < 0) i = days.length - 1; return { i, to: t.to, up: t.act === "compound",
+    text: `${fmtD(t.d)} · ${t.act === "compound" ? "compound" : "de-compound"} ${t.from}× → ${t.to}× · ${t.why}` }; });
+  const dd = useMemo(() => { let hi = -Infinity; return w.curve.map(c => { hi = Math.max(hi, c[1]); return [c[0], c[1] - hi]; }); }, [w]);
+  const months = (w.months || []).map(([k, v]) => ({ key: k, pnl: v }));
+  const lotsAt = f => (C.lots1 || []).map(l => (l > 0 && f > 0 ? Math.min(1000, Math.max(1, Math.floor(f * l + 1e-9))) : 0));
+  const L_ = w.lots || { start: { f: w.start_f, lots: lotsAt(w.start_f) }, max: { f: h.f_max, lots: lotsAt(h.f_max) }, end: { f: h.f_end, lots: lotsAt(h.f_end) } };
+  const years = ((new Date(days[days.length - 1]) - new Date(days[0])) / (365.25 * 864e5)).toFixed(1);   // (the curve is thinned — not days ÷ 252)
+  const tabs = [["tx", `Transactions · ${(w.tx || []).length}`], ["how", "How it works"], ["lots", "Lots of each quant"], ["months", "By month"], ["falls", "Falls"], ...(w.proof ? [["proof", `Proof ${w.proof.passed}/${w.proof.of}`]] : [])];
+  return (<div className="pm-way" id="pm-way" data-way={w.key}>
+    <div className="pm-hero" id="pm-way-kpis">
+      <div className="pm-hero-main"><small>{w.name} · {fmtD(days[0])} → {fmtD(days[days.length - 1])} ({years} years)</small>
+        <b>{rs(C.C0)} <span className="muted">→</span> <span className={h.profit >= 0 ? "up" : "down"}>{rs(h.end)}</span></b>
+        <small>profit {rs(h.profit)} · {(h.end / C.C0).toFixed(1)}× your money{w.key !== "fixed" ? ` · ${h.end - f0.end >= 0 ? "+" : "−"}${rs(Math.abs(h.end - f0.end))} vs no compounding` : ""}</small></div>
+      <div className="pm-hero-k"><small>No compounding</small><b>{rs(f0.end)}</b><small>{rs(C.C0)} + the quants' own profit {rs(f0.profit)} at the starting lots, nothing reinvested</small></div>
+      <div className="pm-hero-k"><small>Compounded · de-compounded</small><b><span className="up">▲ {nTx(w, "up")}</span> · <span className="down">▼ {nTx(w, "down")}</span></b>
+        <small>size {w.start_f}× → up to {h.f_max}× · ends {h.f_end}×{w.fund && w.fund.ceiling_at ? ` · at the largest size (1,000 lots) from ${fmtD(w.fund.ceiling_at)}` : ""}</small></div>
+      <div className="pm-hero-k"><small>Worst fall</small><b className="down">{h.dd_pct} %</b><small>{rs(h.dd)} · no compounding {f0.dd_pct} %</small></div>
+      <div className="pm-hero-k"><small>Safe?</small><b className={w.safe ? "up" : "down"}>{w.safe ? "✓ yes" : "✗ no"}</b><small>{b.p_loss} % of 1,000 made-up years end below the start · bad year −{b.dd95} %</small></div>
+      {h.kelly != null && <div className="pm-hero-k"><small>Kelly (out of 5)</small><b>{h.kelly}</b><small>no compounding {f0.kelly != null ? f0.kelly : "—"}</small></div>}
+    </div>
+    <CompChart days={days} series={series} sel={w.key} onSel={() => {}} base={C.C0} marks={marks}/>
+    <div className="pm-seg pm-way-tabs" id="pm-way-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k} onClick={() => setTab(k)}>{l}</button>)}</div>
+    <div className="pm-way-body">
+      {tab === "tx" && (w.tx ? <TxTable w={w} res={res}/> : <p className="muted">Its size changes appear after “Re-analyse for these lots” or “Analyse again”.</p>)}
+      {tab === "how" && <WayRules w={w} res={res}/>}
+      {tab === "lots" && <div className="pm-lots" id="pm-way-lots"><div className="tw"><table className="t"><thead><tr><th>Quant</th>{[["start", "At the start"], ["max", "At the largest size"], ["end", "At the end"]].map(([k, l]) => <th key={k} className="num">{l} · {L_[k].f}×</th>)}</tr></thead>
+        <tbody>{res.quants.map((q, i) => (C.lots1[i] > 0 ? <tr key={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td>
+          {["start", "max", "end"].map(k => <td key={k} className="num">{L_[k].lots[i]} lot{L_[k].lots[i] === 1 ? "" : "s"}</td>)}</tr> : null))}</tbody></table></div></div>}
+      {tab === "months" && (months.length ? <MonthlyPnl months={months} lite/> : <p className="muted">No months.</p>)}
+      {tab === "falls" && <DrawdownChart drawdown={dd} daily={[]} noDaily/>}
+      {tab === "proof" && w.proof && <Proof row={w}/>}
+    </div>
+  </div>);
+}
+
+function CompareTable({ res, ways, w, setSel, onDet }) {
+  const C = res.compound, S = res.scale;
+  const hot = S && S.rules.find(r => r.key === "hot"), full = S && S.rules.find(r => r.key === "full");
+  const [vis, setVis] = useState(() => new Set(ways.map(x => x.key).filter(k => k !== "naive")));
+  const setDet = onDet;
+  const cant = x => MODE_KEYS[x.key] && !(x.start_f > 0);
+  const fixed = C.modes.find(x => x.key === "fixed");
   const days = fixed.curve.map(c => c[0]);
   const series = ways.filter(x => vis.has(x.key) && x.curve && !cant(x)).map(x => ({ key: x.key, name: x.name, color: WAY_COL[x.key] || "var(--t3)",
     dash: x.key === "fixed" ? "6 4" : x.key === "naive" ? "2 3" : "", pts: x.curve.map((c, i) => [i, c[1], c[2]]) }));
@@ -752,10 +861,11 @@ function Compare({ res, mine, found, onTab }) {
       <th className="num">Floor hit <Info>Of 1,000 made-up years, the share that reached the protected floor — normal · a rougher market (every loss 1.5 × bigger).</Info></th>
       <th className="num">Kelly <Info>As on the quant pages, out of 5: the Kelly fraction × 5 — winning probability − losing probability ÷ (average winning day ÷ average losing day), the days as the account's returns. Near 5 good, about 1 average, below 1 weak. A larger size alone does not change it; it rises when the bigger size lands on the better days.</Info></th><th>Safe?</th></tr></thead>
       <tbody>{ways.map(x => <tr key={x.key} data-mode={x.key} className={`click ${w.key === x.key ? "on" : ""} ${x.key === "naive" ? "pm-trap" : ""} ${cant(x) ? "pm-cant" : ""}`} onClick={() => setSel(x.key)}>
-        <td><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null} <Info>{x.words || x.say}</Info>
+        <td><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended ? <span className="chip tag">★</span> : null}
+          {" "}<button type="button" className="lnk pm-det-btn" data-det={x.key} onClick={e => { e.stopPropagation(); setDet(x); }}>View details</button>
           {MODE_KEYS[x.key] && (cant(x)
             ? <span className="pm-what down">can't start: even one lot of each quant risks more than its cushion ({rs(C.C0 - (x.floor || 0))} above the floor) — lower the lots, raise the limit or use a bolder mode</span>
-            : <span className="pm-what">starts at {x.start_f}× · floor {rs(x.floor)} · up to {x.hist.f_max}×</span>)}
+            : <span className="pm-what">{x.key === "funded" ? "conditions + the account pays · cuts after a fall · " : ""}starts at {x.start_f}× · floor {rs(x.floor)} · up to {x.hist.f_max}×</span>)}
           {(x.key === "custom" || /^r\d/.test(x.key)) && <span className="pm-what">{x.key === "custom" ? "your strategy" : "found by the research"} · up to {x.hist.f_max}× · floor {rs(x.floor)}</span>}</td>
         {cant(x) ? <td className="num muted" colSpan={7}>—</td> : <>
           <td className={`num ${x.hist.profit >= 0 ? "up" : "down"}`}>{rs(x.hist.end)}<small className="pm-what">{x.hist.ret_pct >= 0 ? "+" : ""}{x.hist.ret_pct} %</small></td>
@@ -771,49 +881,92 @@ function Compare({ res, mine, found, onTab }) {
           <td className={`num ${hot.whole.profit >= 0 ? "up" : "down"}`}>{rs(C.C0 + hot.whole.profit)}<small className="pm-what">steady size {rs(C.C0 + full.whole.profit)}</small></td><td/>
           <td className="num down">{rs(hot.whole.dd)}<small className="pm-what">steady {rs(full.whole.dd)}</small></td><td className="num muted" colSpan={4}>(the target lots)</td>
           <td><span className="down">✗ avoid</span></td></tr>}</tbody></table></div>
-    {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
-      {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join this table and the chart.</p>}
     <div className="pm-legend" id="pm-cmp-legend">{ways.filter(x => x.curve && !cant(x)).map(x => <button key={x.key} type="button" data-leg={x.key}
       className={`pm-leg ${vis.has(x.key) ? "on" : ""} ${w.key === x.key ? "sel" : ""}`} onClick={() => toggle(x.key)} onDoubleClick={() => setSel(x.key)}>
       <svg width="22" height="10" aria-hidden="true"><line x1="1" x2="21" y1="5" y2="5" stroke={WAY_COL[x.key] || "var(--t3)"} strokeWidth="2.6" strokeDasharray={x.key === "fixed" ? "6 4" : x.key === "naive" ? "2 3" : ""}/></svg>
-      {x.name}</button>)}<small className="muted">click a name to show or hide it · click a line or a table row to see its result below</small></div>
+      {x.name}</button>)}<small className="muted">click a name to show or hide it · click a line or a row to open its result</small></div>
     <CompChart days={days} series={series} sel={w.key} onSel={setSel} base={C.C0}/>
-    {!cant(w) && <WayResult w={w} res={res} fixed={fixed}/>}
   </>);
 }
 
-// the chosen way's result, like a quant's: the numbers, the lots of each quant (whole lots of its own lot size), the fall from the best, the months
-function WayResult({ w, res, fixed }) {
-  const C = res.compound, h = w.hist, b = w.boot;
-  const dd = useMemo(() => { let hi = -Infinity; return w.curve.map(c => { hi = Math.max(hi, c[1]); return [c[0], c[1] - hi]; }); }, [w]);
-  const months = (w.months || []).map(([k, v]) => ({ key: k, pnl: v }));
-  const lotsAt = f => (C.lots1 || []).map((l, i) => (l > 0 && f > 0 ? Math.min(1000, Math.max(1, Math.floor(f * l + 1e-9)), res.quants[i].capacity_med != null ? Math.max(1, res.quants[i].capacity_med) : 1e15) : 0));
-  const L_ = w.lots || { start: { f: w.start_f, lots: lotsAt(w.start_f) }, max: { f: h.f_max, lots: lotsAt(h.f_max) }, end: { f: h.f_end, lots: lotsAt(h.f_end) } };
-  return (<div className="pm-way" id="pm-way" data-way={w.key}>
-    <div className="pm-sh"><h4><i className="pm-dot" style={{ background: WAY_COL[w.key] || "var(--t3)" }}/>{w.name}</h4>
-      {w.words && <span className="muted pm-words" id="pm-way-words">{w.words}</span>}</div>
-    <div className="pm-kpis" id="pm-way-kpis">
-      <span><small>End</small><b className={h.profit >= 0 ? "up" : "down"}>{rs(h.end)}</b><small>{h.ret_pct >= 0 ? "+" : ""}{h.ret_pct} % on {rs(C.C0)}</small></span>
-      <span><small>vs no compounding</small><b className={h.end - fixed.hist.end >= 0 ? "up" : "down"}>{w.key === "fixed" ? "—" : `${h.end - fixed.hist.end >= 0 ? "+" : "−"}${rs(Math.abs(h.end - fixed.hist.end))}`}</b>
-        <small>no compounding ends at {rs(fixed.hist.end)}</small></span>
-      <span><small>Worst fall</small><b className="down">{rs(h.dd)}</b><small>{h.dd_pct} % of the high</small></span>
-      <span><small>Lowest vs the start</small><b className={h.low_pct < 0 ? "down" : "up"}>{h.low_pct} %</b><small>{h.under_days} trading days under water at most</small></span>
-      <span><small>Size</small><b>{w.start_f}× → {h.f_max}×</b><small>{h.ups} steps up · {h.downs} down · ends at {h.f_end}×</small></span>
-      <span><small>A bad year (1 in 20)</small><b className={b.end_p5 >= C.C0 ? "up" : "down"}>{rs(b.end_p5)}</b><small>typical year {rs(b.end_med)}</small></span>
-      <span><small>Years ending below the start</small><b className={b.p_loss > 2 ? "down" : ""}>{b.p_loss} %</b><small>floor touched {b.p_floor} % · rougher {b.rough_p_floor} %</small></span>
-      {h.kelly != null && <span><small>Kelly (out of 5) · pace</small><b>{h.kelly}</b><small>no compounding {fixed.hist.kelly != null ? fixed.hist.kelly : "—"} · {h.chg_month} size changes a month</small></span>}
-      {w.unseen && w.unseen.days > 0 && <span><small>Days the research never saw</small><b className={w.unseen.holds ? "up" : "down"}>{w.unseen.holds ? "✓ held up" : "✗ did not beat a fixed size"}</b>
-        <small>{rs(w.unseen.profit)} vs {rs(w.unseen.fixed_profit)} fixed · from {w.unseen.from}</small></span>}
-    </div>
-    <div className="pm-lots" id="pm-way-lots"><h5 className="pm-h5">Lots of each quant <Info>Always whole lots of each quant's own lot size: the starting lots × the size, rounded down, at least 1 lot of
-      each quant while it trades, never above what its market fills or 1,000.</Info></h5>
-      <div className="tw"><table className="t"><thead><tr><th>Quant</th>{[["start", "At the start"], ["max", "At the largest size"], ["end", "At the end"]].map(([k, l]) => <th key={k} className="num">{l} · {L_[k].f}×</th>)}</tr></thead>
-        <tbody>{res.quants.map((q, i) => (C.lots1[i] > 0 ? <tr key={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td>
-          {["start", "max", "end"].map(k => { const want = L_[k].f > 0 ? Math.min(1000, Math.max(1, Math.floor(L_[k].f * C.lots1[i] + 1e-9))) : 0, capd = L_[k].lots[i] < want;
-            return <td key={k} className="num">{L_[k].lots[i]} lot{L_[k].lots[i] === 1 ? "" : "s"}{capd && <small className="pm-what" title={`${want} lots wanted — the market fills ${L_[k].lots[i]}`}>market limit</small>}</td>; })}</tr> : null))}</tbody></table></div></div>
-    {w.proof && <><h5 className="pm-h5">The historical proof — {w.proof.passed} of {w.proof.of} against no compounding</h5><Proof row={w}/></>}
-    <DrawdownChart drawdown={dd} daily={[]} noDaily/>
-    {months.length > 0 && <><h5 className="pm-h5">Profit and loss by month · {w.name}</h5><MonthlyPnl months={months} lite/></>}
+// a way to grow, in full (owner 2026-12-18: "a View details against every compound method — which indicators and Math are used"):
+// how it compounds, how it de-compounds, every condition, the safety rails, and every size change it made
+const MODE_RULE = { safe: ["½ of the profit", "30 %", "½ of your limit"], balanced: ["¾ of the profit", "40 %", "¾ of your limit"], aggressive: ["all the profit", "50 %", "your whole limit"] };
+function WayDetails({ w, res, onClose }) {
+  useEffect(() => { const k = e => e.key === "Escape" && onClose(); document.addEventListener("keydown", k); return () => document.removeEventListener("keydown", k); }, []);
+  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal pm-det-modal" role="dialog" aria-modal="true" aria-label={w.name} id="pm-det">
+    <div className="modal-h"><h3><i className="pm-dot" style={{ background: WAY_COL[w.key] || "var(--t3)" }}/>{w.name}</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+    <div className="modal-b"><WayRules w={w} res={res} kpis/>{w.tx && <TxTable w={w} res={res}/>}</div></div></div>);
+}
+function WayRules({ w, res, kpis = false }) {
+  const S = w.strategy, m = MODE_RULE[w.key];
+  const Lines = ({ xs, join }) => (xs && xs.length ? <ol className="pm-det-lines">{xs.map((t, i) => <li key={i}>{i > 0 && <b className="pm-join">{join} </b>}{t}</li>)}</ol> : <p className="muted">None.</p>);
+  return (<div className="pm-rules" id="pm-way-rules">
+      {kpis && <div className="pm-det-kpis"><span><small>End</small><b>{rs(w.hist.end)}</b></span><span><small>Worst fall</small><b>{w.hist.dd_pct} %</b></span>
+        <span><small>Size</small><b>{w.start_f}× → up to {w.hist.f_max}×</b></span><span><small>Compounded · de-compounded</small><b>{(w.tx || []).filter(t => t.act === "compound").length} · {(w.tx || []).filter(t => t.act !== "compound").length}</b></span>
+        <span><small>Safe?</small><b className={w.safe ? "up" : "down"}>{w.safe ? "✓ yes" : "✗ no"}</b></span></div>}
+      {w.key === "fixed" && <p>The starting lots all the way — the profit is never reinvested, nothing compounds or de-compounds.</p>}
+      {w.key === "naive" && <p>The lots follow the account every day (account ÷ starting money, in ¼ steps) — no brake, no floor. Shown to see what compounding without protection does.</p>}
+      {m && <><h5 className="pm-h5">How it compounds</h5><p>At a new high of the account it reinvests {m[0]}: the size goes up one ¼ step, at most every 5 trading days, never more than the cushion above the floor allows
+        (a bad 3 months at the new size must not cross the floor) and never more money than the account.</p>
+        <h5 className="pm-h5">How it de-compounds</h5><p>The brake: a fall from the high of {m[1]} of your limit halves the lots until a new high. The size also shrinks when the cushion above the floor gets
+        smaller. The floor: it never lets the account go below the starting money less {m[2]} ({rs(w.floor)}) — there it stops. No indicators are used.</p></>}
+      {S && <>
+        <p className="muted">{S.kind === "funded" ? "Profit-funded" : "By conditions"} · {S.src === "account" ? "the indicators read the compounded account" : "the indicators read your P&L at the starting lots"} · size {S.min}× – {S.max}× · floor {rs(w.floor)}</p>
+        {S.kind === "funded" ? <FundedHow w={w} res={res}/> : <p>Each compound adds ×{S.up_by} to the size, each de-compound takes ×{S.down_by} away.</p>}
+        <h5 className="pm-h5">Compound when — all of these</h5><Lines join="and" xs={[
+          ...((w.lines || {}).up || []),
+          ...(S.kind === "funded" && w.fund ? [`the account pays for a bigger size: account ÷ ${rs(w.fund.N1)} reaches the next step`] : []),
+          ...(S.every > 1 ? [`at least ${S.every} trading days since the last size change`] : []),
+          `the size is below the largest it can be (${w.fund && w.fund.top != null ? w.fund.top : S.max}× — 1,000 lots of the largest quant)`, "the account is above its floor"]}/>
+        <h5 className="pm-h5">De-compound when — any of these</h5><Lines join="or" xs={[
+          ...(S.kind === "funded" && S.down_on !== false && w.fund ? [`the fall from the high reaches ${S.dd_at} % of your limit (${rs(S.dd_at / 100 * w.fund.L)}), then again every ${S.dd_more} % more (${rs(S.dd_more / 100 * w.fund.L)})`] : []),
+          ...((w.lines || {}).down || []),
+          `the safety rail: a bad 3 months at this size would cross the floor (${rs(w.floor)}), or the account can not hold the money in trades`]}/>
+        <p className="muted">{S.kind === "funded" ? `Each de-compound cuts at least ${S.cut} % of the size, down to what the account pays for; a new high re-arms the fall rule.` : `Each step is ×${S.down_by}.`}
+          {" "}At the floor it stops.</p>
+        {!w.lines && w.words && <p className="muted">{w.words}</p>}</>}
+    </div>);
+}
+
+// how a profit-funded way sizes (owner 2026-12-18: "how is this profit-funded calculated"): the money each 1× more needs, with this book's numbers
+function FundedHow({ w, res }) {
+  const F = w.fund, S = w.strategy || {};
+  return (<div className="pm-how" id="pm-fund-how"><h5 className="pm-h5">How the size is worked out</h5>
+    <ol>
+      <li><b>One 1× of this book needs {rs(F.N1)}</b> — the page's “Money you need”: in trades {rs(F.money1)} + drawdown money {rs(F.DM != null ? F.DM : F.U)} + buffer {rs(F.buffer)}{S.buffer != null ? ` (${S.buffer} % of in trades)` : ""}.</li>
+      <li><b>The size the account pays for = the account ÷ {rs(F.N1)}</b>. E.g. an account of {rs(F.N1 * 1.08)} pays for 1.08× — the extra {rs(F.N1 * 0.08)} adds 8 points, not a doubling.</li>
+      <li>On a day the compound conditions below hold, it moves to that size (whole lots of every quant, in steps of 0.05×), up to {F.top != null ? F.top : S.max}× — where the largest quant reaches 1,000 lots, the most one deployment can hold{F.ceiling_at ? ` (reached on ${fmtD(F.ceiling_at)})` : ""}.</li>
+    </ol></div>);
+}
+
+// every size change of a way on the real days (owner 2026-12-18: "the transaction table for the compounding")
+function TxTable({ w, res }) {
+  const [f, setF] = useState("all");
+  const tx = (w.tx || []).filter(t => f === "all" || t.act === f);
+  const nUp = (w.tx || []).filter(t => t.act === "compound").length, nDn = (w.tx || []).length - nUp;
+  const names = res.quants.map(q => `Q${q.id}`);
+  const lotsTxt = t => t.lots_to.map((l, i) => (l !== t.lots_from[i] ? `${names[i]} ${t.lots_from[i]}→${l}` : null)).filter(Boolean).join(" · ");
+  const csv = () => {
+    const head = ["Date", "Action", "Size from", "Size to", "Account", "Day's P&L", w.fund ? "Extra money" : "Profit so far", "The new size needs", "Why", ...names.map(n => `${n} lots`)];
+    const rows = (w.tx || []).map(t => [t.d, t.act, t.from, t.to, t.eq, t.pnl, t.spare, t.need ?? "", t.why, ...t.lots_to]);
+    const q = v => `"${String(v).replace(/"/g, '""')}"`;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([[head, ...rows].map(r => r.map(q).join(",")).join("\n")], { type: "text/csv" }));
+    a.download = `${w.name} — compounding.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return (<div id="pm-tx"><div className="pm-sh"><h5 className="pm-h5">Compounding transactions · {w.name}</h5>
+    <div className="pm-seg sm" id="pm-tx-f">{[["all", `All ${(w.tx || []).length}`], ["compound", `Compound ${nUp}`], ["de-compound", `De-compound ${nDn}`]].map(([k, l]) =>
+      <button key={k} type="button" className={f === k ? "on" : ""} onClick={() => setF(k)}>{l}</button>)}</div>
+    <button type="button" className="sm" id="pm-tx-csv" onClick={csv} disabled={!(w.tx || []).length}>Download CSV</button></div>
+    {!(w.tx || []).length ? <p className="muted">The size never changed on these days.</p> :
+    <div className="tw pm-tx-tw"><table className="t" id="pm-tx-t"><thead><tr><th>Date</th><th>Action</th><th className="num">Size</th><th className="num">Account</th><th className="num">Day's P&L</th>
+      <th className="num">{w.fund ? "Extra money" : "Profit so far"} <Info>{w.fund ? "The account minus what the size before needed (size × the money one 1× needs)." : "The account minus the money you started with."}</Info></th>{w.fund && <th className="num">The new size needs <Info>The new size × the money one 1× needs (in trades + drawdown money + buffer).</Info></th>}<th>Why · lots that changed</th></tr></thead>
+      <tbody>{tx.map((t, i) => <tr key={i} data-act={t.act}><td>{fmtD(t.d)}</td>
+        <td><span className={t.act === "compound" ? "up" : "down"}>{t.act === "compound" ? "▲ Compound" : t.act === "stopped" ? "■ Stopped" : "▼ De-compound"}</span></td>
+        <td className="num">{t.from}× → <b>{t.to}×</b></td><td className="num">{rs(t.eq)}</td><td className={`num ${t.pnl >= 0 ? "up" : "down"}`}>{rs(t.pnl)}</td>
+        <td className={`num ${t.spare >= 0 ? "" : "down"}`}>{rs(t.spare)}</td>{w.fund && <td className="num">{t.need != null ? rs(t.need) : "—"}</td>}
+        <td className="pm-tx-why">{t.why}<small className="muted">{lotsTxt(t)}</small></td></tr>)}</tbody></table></div>}
   </div>);
 }
 
@@ -837,9 +990,12 @@ function Proof({ row }) {
       : `Not fading: on the last ${row.fade.days} days compounding still did as well or better than no compounding (Kelly ${row.fade.kelly} vs ${row.fade.fixed_kelly}).`}</p>}
   </div>);
 }
-function CompResearch({ res, pid, onFound, onUse, onShow }) {
-  const [meta, setMeta] = useState(null), [list, setList] = useState(null), [aim, setAim] = useState("safest"), [depth, setDepth] = useState("quick"), [cur, setCur] = useState(null);
+function CompResearch({ res, pid, active, onFound, onUse, onShow }) {
+  const [meta, setMeta] = useState(null), [list, setList] = useState(null), [aim, setAim] = useState("safest"), [depth, setDepth] = useState("1 lakh"), [cur, setCur] = useState(null);
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [open, setOpen] = useState(null);
+  const [kind, setKind] = useState("funded"), [saved, setSaved] = useState(null), [sid, setSid] = useState("");
+  useEffect(() => { if (active) api(`/api/portfolios/${pid}/compound/saved`).then(r => { setSaved(r); setSid(r.active ? String(r.active) : ""); }).catch(() => {}); },
+    [active, list && list.items.length]);                         // fresh each time the tab opens (a strategy saved in Build your own shows at once)
   const loadList = () => api(`/api/portfolios/${pid}/compound/research`).then(r => { setList(r); return r; });
   useEffect(() => { api("/api/portfolios/compound/meta").then(setMeta).catch(e => setErr(e.message)); loadList().then(r => { const d = r.items.find(x => x.status === "done" && !x.stale); if (d) open_(d.id, r); }).catch(e => setErr(e.message)); }, []);
   const running = list && list.items.find(x => ["queued", "running"].includes(x.status));
@@ -849,7 +1005,7 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
     if (r.result) { const old = L_ && L_.fp && r.job.fp !== L_.fp; onFound({ ...r.result, id: r.id, stale: old, rows: r.result.rows.map(x => ({ ...x, name: old ? `${x.name} (older P&L)` : x.name })) }); } } catch (e) { setErr(e.message); } };
   const start = async improve => {
     setErr(""); setBusy(true);
-    try { await api(`/api/portfolios/${pid}/compound/research`, { method: "POST", json: { aim, budget: meta.budgets[depth], improve: !!improve } }); await loadList(); }
+    try { await api(`/api/portfolios/${pid}/compound/research`, { method: "POST", json: { aim, kind, budget: meta.budgets[depth], improve: !!improve, ...(improve && sid ? { sid: +sid } : {}) } }); await loadList(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const stop = async () => { try { await api(`/api/bt/runs/${running.id}`, { method: "POST", json: { action: "cancel" } }); await loadList(); } catch (e) { setErr(e.message); } };
@@ -861,7 +1017,6 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
   if (!meta || !list) return err ? <div className="err">{err}</div> : <p className="muted">Loading…</p>;
   const last = list.items.find(x => x.status === "done");
   const R = cur && cur.result, stale = cur && list.fp && cur.job.fp !== list.fp;
-  const est = b => (list.rate ? ` · ~${mins(b / list.rate)}` : "");
   const rowOf = (r, i, saved) => <React.Fragment key={r.key}><tr data-row={r.key} className={`click ${open === r.key ? "on" : ""} ${saved ? "pm-saved" : ""}`} onClick={() => r.proof && setOpen(open === r.key ? null : r.key)}>
     <td>{saved ? "yours" : i + 1}</td><td className="pm-words">{r.words}</td>
     <td className={`num ${r.hist.profit >= 0 ? "up" : "down"}`}>{rs(r.hist.end)}<small className="pm-what">{r.hist.ret_pct >= 0 ? "+" : ""}{r.hist.ret_pct} %</small></td>
@@ -884,28 +1039,39 @@ function CompResearch({ res, pid, onFound, onUse, onShow }) {
       history, the last 30 % it never saw, 4 separate periods and 1,000 made-up years. The floor, the cushion and whole lots of each quant stay on for every strategy.</Info></p>
     {last && last.stale && <p className="pm-say warn" id="pm-cres-stale">Your portfolio's P&L has changed since the last research ({new Date(last.created_at).toLocaleDateString("en-IN")}) — run it again
       for the new P&L. The earlier research stays below.</p>}
-    <div className="pm-row">
-      <label className="pm-opt">Aim <span className="seg" id="pm-cres-aim">{Object.entries(meta.aims).map(([k, l]) => <button key={k} type="button" className={aim === k ? "on" : ""} data-aim={k} onClick={() => setAim(k)}>{l}</button>)}</span>
-        <Info>{AIM_SAY[aim]} Only strategies safe by the rule count.</Info></label></div>
-    <div className="pm-row">
-      <label className="pm-opt">Depth <span className="seg" id="pm-cres-depth">{Object.entries(meta.budgets).map(([k, v]) => <button key={k} type="button" className={depth === k ? "on" : ""} data-depth={k}
-        onClick={() => setDepth(k)}>{k[0].toUpperCase() + k.slice(1)} · {v >= 1e7 ? "1 crore" : v >= 1e5 ? `${v / 1e5} lakh` : n0(v)}{est(v)}</button>)}</span>
-        <Info>How many compound strategies it tests in all — the time is this machine's own pace.</Info></label>
-      {running ? <button type="button" className="sm" id="pm-cres-stop" onClick={stop}>Stop</button>
+    <div className="pm-ctl">
+      <div className="pm-field"><span className="pm-lab">What to research <Info>Profit-funded: it compounds only when its conditions hold AND the account pays for the bigger size (account ÷ the money
+        one 1× needs: in trades + drawdown money + a buffer) — a little extra money, a few points; it de-compounds after a fall. By conditions: it steps the size up or down by a fixed amount
+        whenever its conditions hold (the profit is not checked, only the safety rails).</Info></span>
+        <div className="pm-choices wide" id="pm-cres-kind" role="radiogroup">{[["funded", "Profit-funded compound", "conditions met + the account pays for it"],
+          ["steps", "Compound by conditions", "a fixed step up / down when the conditions hold"]].map(([k, t, sub]) =>
+          <button key={k} type="button" role="radio" aria-checked={kind === k} className={`pm-choice ${kind === k ? "on" : ""}`} data-kind={k} onClick={() => setKind(k)}>{t}<small>{sub}</small></button>)}</div></div>
+      <div className="pm-field"><span className="pm-lab">Aim <Info>{AIM_SAY[aim]} Only strategies safe by the rule count.</Info></span>
+        <div className="pm-choices wide" id="pm-cres-aim" role="radiogroup">{Object.entries(meta.aims).map(([k, l]) => { const [t, sub] = l.split(" — ");
+          return <button key={k} type="button" role="radio" aria-checked={aim === k} className={`pm-choice ${aim === k ? "on" : ""}`} data-aim={k} onClick={() => setAim(k)}>{t}{sub && <small>{sub}</small>}</button>; })}</div></div>
+      <div className="pm-field"><span className="pm-lab">Depth <Info>How many compound strategies it tests in all — the time is this machine's own pace.</Info></span>
+        <div className="pm-choices" id="pm-cres-depth" role="radiogroup">{Object.entries(meta.budgets).map(([k, v]) => <button key={k} type="button" role="radio" aria-checked={depth === k}
+          className={`pm-choice ${depth === k ? "on" : ""}`} data-depth={k} onClick={() => setDepth(k)}>{k[0].toUpperCase() + k.slice(1)}<small>{list.rate ? `about ${mins(v / list.rate)}` : `${n0(v)} strategies`}</small></button>)}</div></div>
+      <div className="pm-ctl-go">{running ? <button type="button" className="sm" id="pm-cres-stop" onClick={stop}>Stop</button>
         : <><button type="button" className="primary sm" id="pm-cres-go" disabled={busy} onClick={() => start(false)}>{busy ? "Starting…" : "Run the research"}</button>
-          {list.saved && <button type="button" className="sm" id="pm-cres-improve" disabled={busy} onClick={() => start(true)} title="Starts from your saved compound strategy: its own conditions join the library and it is compared with the picks">Improve my strategy</button>}</>}
+          {saved && saved.items.length > 0 && <span className="pm-improve"><span className="muted">or improve</span>
+            <select id="pm-cres-sid" value={sid} onChange={e => setSid(e.target.value)}>{saved.items.map(x => <option key={x.id} value={x.id}>{x.name}{x.id === saved.active ? " (in use)" : ""}</option>)}</select>
+            <button type="button" className="sm" id="pm-cres-improve" disabled={busy} onClick={() => start(true)}
+              title="Starts from this saved strategy: its own conditions join the library, the search grows from it, and it is shown next to the picks">Improve this one</button></span>}</>}</div>
     </div>
     {running && <div className="pm-rprog" id="pm-cres-prog"><div className="pm-prog"><i style={{ width: `${Math.round(100 * (running.progress || 0))}%` }}/></div><small className="muted">{running.message || "Waiting for the engine…"}</small></div>}
     {err && <div className="err" id="pm-cres-err">{err}</div>}{msg && <p className="up" id="pm-cres-msg">{msg}</p>}
     {list.items.length > 0 && <div className="pm-row"><label className="pm-opt">Research <select id="pm-cres-list" value={cur ? cur.id : ""} onChange={e => e.target.value && open_(+e.target.value)}>
       <option value="">…</option>{list.items.map(x => <option key={x.id} value={x.id} disabled={x.status !== "done"}>{new Date(x.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} ·
-        {" "}{meta.aims[x.aim] || x.aim}{x.improve ? " · improving yours" : ""} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label></div>}
+        {" "}{x.kind === "steps" ? "By conditions" : "Profit-funded"} · {meta.aims[x.aim] || x.aim}{x.improve ? ` · improving “${x.seed_name || "yours"}”` : ""} · {x.status === "done" ? `${n0(x.tested)} tested` : x.status}{x.stale ? " · older P&L" : ""}</option>)}</select></label>
+      {cur && !running && <button type="button" className="lnk danger" id="pm-cres-del" onClick={async () => { if (!window.confirm("Delete this research? Its picks go with it; saved strategies stay.")) return;
+        try { await api(`/api/bt/runs/${cur.id}`, { method: "POST", json: { action: "delete" } }); setCur(null); onFound(null); await loadList(); } catch (e) { setErr(e.message); } }}>Delete this research</button>}</div>}
     {R && <div id="pm-cres-out">
       {stale && <p className="pm-say warn" id="pm-cres-old">Made on an older P&L of this portfolio — kept for reference; run it again for today's.</p>}
       {!(R.v >= 3) && <p className="pm-say warn" id="pm-cres-v1">Made with an earlier version of the research — it let some quants grow past their market's fill while
         others were held back, and used an older Kelly. Not shown on the chart; run the research again for today's.</p>}
       <p className={`pm-say ${R.rows[0] && R.rows[0].safe ? "" : "down"}`} id="pm-cres-verdict"><b>{R.verdict}</b></p>
-      <div className="pm-journey" id="pm-cres-journey">{R.journey.map(j => <span key={j.step}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}</b>
+      <div className="pm-journey" id="pm-cres-journey">{R.journey.map((j, i) => <span key={i}><b>{{ research: "Research", mutation: "Mutation", optimize: "Optimize" }[j.step]}{j.round ? ` ${j.round === "final" ? "· final" : j.round}` : ""}</b>
         {n0(j.tested)} tested{j.generations ? ` · ${j.generations} generations` : ""}</span>)}<span><b>Proof</b>{R.rows.length} finalists against no compounding</span>
         <small className="muted">{n0(R.tested)} strategies in {mins(R.seconds)} on the {R.engine === "rust" ? "Rust" : "Python"} engine{R.library ? ` · a library of ${n0(R.library.up + R.library.down)} conditions` : ""}
           {R.fixed ? ` · no compounding: worst fall ${R.fixed.hist.dd_pct} %, Kelly ${R.fixed.hist.kelly}, bad year ${R.fixed.boot.dd95} %` : ""}</small></div>
@@ -965,7 +1131,8 @@ function Operand({ meta, v, onChange, allowNum, depth = 0 }) {
 function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
   const [meta, setMeta] = useState(null), [S, setS] = useState(null), [row, setRow] = useState(res.compound.custom || null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState("");
   useEffect(() => { api("/api/portfolios/compound/meta").then(m => { setMeta(m); setS((res.compound.custom && res.compound.custom.strategy) || m.presets.trend); }).catch(e => setErr(e.message)); }, []);
-  useEffect(() => { if (load) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setRow(null); setSaved(""); } }, [load && load.n]);
+  const [sid, setSid] = useState(null);
+  useEffect(() => { if (load) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setSid(load.sid || null); setRow(null); setSaved(""); } }, [load && load.n]);
   if (!meta || !S) return err ? <div className="err">{err}</div> : null;
   const setRule = (side, i, r) => setS({ ...S, [side]: S[side].map((x, k) => (k === i ? r : x)) });
   const rules = side => (<div className="pm-rules">{S[side].map((r, i) => <div key={i} className="pm-rule" data-rule={`${side}-${i}`}>
@@ -975,12 +1142,14 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
     <Operand meta={meta} v={r.right} allowNum onChange={v => setRule(side, i, { ...r, right: v })}/>
     <button type="button" className="lnk" aria-label="Remove" onClick={() => setS({ ...S, [side]: S[side].filter((_, k) => k !== i) })}>Remove</button></div>)}
     {S[side].length < 6 && <button type="button" className="lnk" onClick={() => setS({ ...S, [side]: [...S[side], { left: "equity", op: ">", right: "ema:20" }] })}>+ Add a condition</button>}</div>);
+  const kind = S.kind === "funded" ? "funded" : "steps";
+  const fnum = k => e => setS({ ...S, [k]: e.target.value.replace(/[^\d.]/g, "") });
   const num = (k, lab) => <label className="pm-opt">{lab}<input className="pm-n2" inputMode="decimal" value={S[k]} onChange={e => setS({ ...S, [k]: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/></label>;
   const go_ = async save => {
     setErr(""); setBusy(true); setSaved("");
     try {
-      const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: S, save } }); setRow(r); onRow(r);
-      if (save) { setSaved("Saved — choose “My strategy” when you deploy or in the Live portfolio card."); onSaved && onSaved(); }
+      const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: S, save: !!save, ...(save === "over" && sid ? { sid } : {}) } }); setRow(r); onRow(r);
+      if (save) { setSid(r.sid || sid); setSaved(`Saved${save === "over" ? " over “" + S.name + "”" : " as a new strategy"} — it is now “My strategy” for the deploy dialog and the Live portfolio card. All of them: “My compound strategies”.`); onSaved && onSaved(); }
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="pm-strat" id="pm-strat">
@@ -994,23 +1163,90 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
         <Info>Your P&L at the starting lots: the quants' own form, the same whatever the compounding does — a rule never reacts to its own sizing (and the
           research can test it by the crore). The compounded account: the first version's way, kept for strategies saved before. “The curve” in a condition is
           the line the indicators read.</Info></label></div>
-    <div className="pm-strat-g">
-      <div><h5 className="pm-h5">Step UP when — all of these <Info>Checked after each day's close. A step up is also never more than the safety allows, and at most every “every” days.</Info></h5>{rules("up")}
+    <div className="pm-kind" id="pm-strat-kind" role="radiogroup">{[["steps", "Compound by conditions", "Compound or de-compound by a fixed step when your conditions hold."],
+      ["funded", "Profit-funded", "Every quant grows equally to the size the account pays for — a little extra money, a few points. Cuts the size after a fall."]].map(([k, t, sub]) =>
+      <button key={k} type="button" role="radio" aria-checked={kind === k} className={`pm-choice ${kind === k ? "on" : ""}`} data-kind={k}
+        onClick={() => setS({ ...S, kind: k, ...(k === "funded" ? { buffer: S.buffer ?? 10, dd_at: S.dd_at ?? 20, dd_more: S.dd_more ?? 10, cut: S.cut ?? 50, down_on: S.down_on ?? true } : {}) })}>{t}<small>{sub}</small></button>)}</div>
+    {kind === "funded" ? <>
+      <div className="pm-fund" id="pm-strat-fund">
+        <label className="pm-field"><span className="pm-lab">Buffer</span><span><input className="pm-n2" inputMode="decimal" data-f="buffer" value={S.buffer} onChange={fnum("buffer")}/> %</span>
+          <small>Kept aside on top of the money in trades and a bad 3 months before any profit counts as spare (0 – 50 %).</small></label>
+        <label className="pm-field"><span className="pm-lab">Grow at most every</span><span><input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> trading days</span>
+          <small>More extra money → a bigger step; never faster than this.</small></label>
+        <div className="pm-field"><span className="pm-lab">De-compounding</span><div className="pm-seg" id="pm-strat-down">{[[true, "On"], [false, "Off"]].map(([v, l]) =>
+          <button key={l} type="button" className={!!S.down_on === v ? "on" : ""} onClick={() => setS({ ...S, down_on: v })}>{l}</button>)}</div>
+          <small>{S.down_on ? "Cuts the size when a fall from the high passes the level below, and again after each further step." : "Never cuts the size by a fall — only the floor and the safety cap act."}</small></div>
+        {S.down_on && <>
+          <label className="pm-field"><span className="pm-lab">Starts at a fall of</span><span><input className="pm-n2" inputMode="decimal" data-f="dd_at" value={S.dd_at} onChange={fnum("dd_at")}/> % of your limit</span>
+            <small>The first cut (10 – 100 %).</small></label>
+          <label className="pm-field"><span className="pm-lab">Again after every</span><span><input className="pm-n2" inputMode="decimal" data-f="dd_more" value={S.dd_more} onChange={fnum("dd_more")}/> % more</span>
+            <small>While the fall goes on (5 – 100 %). A new high re-arms it.</small></label>
+          <label className="pm-field"><span className="pm-lab">Each cut at least</span><span><input className="pm-n2" inputMode="decimal" data-f="cut" value={S.cut} onChange={fnum("cut")}/> % of the size</span>
+            <small>Or down to what the money pays for, whichever is lower (5 – 75 %).</small></label></>}
+      </div>
+      <div className="pm-strat-g">
+        <div><h5 className="pm-h5">Compound only when — all of these (optional) <Info>Leave empty to compound whenever the account pays for a bigger size. With conditions it compounds only on days they all hold.</Info></h5>{rules("up")}</div>
+        <div><h5 className="pm-h5">Also de-compound when — any of these (optional)</h5>{rules("down")}</div>
+      </div></>
+    : <div className="pm-strat-g">
+      <div><h5 className="pm-h5">Compound when — all of these <Info>Checked after each day's close. Compounding is also never more than the safety allows, and at most every “every” days.</Info></h5>{rules("up")}
         <div className="pm-row">{num("up_by", "by ×")}<label className="pm-opt">at most every<input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> days</label></div></div>
-      <div><h5 className="pm-h5">Step DOWN when — any of these</h5>{rules("down")}<div className="pm-row">{num("down_by", "by ×")}</div></div>
-    </div>
+      <div><h5 className="pm-h5">De-compound when — any of these</h5>{rules("down")}<div className="pm-row">{num("down_by", "by ×")}</div></div>
+    </div>}
     <div className="pm-row">{num("min", "Size from ×")}{num("max", "to ×")}
       <label className="pm-opt">Protected floor <select value={S.protect} onChange={e => setS({ ...S, protect: e.target.value })}>{Object.entries(meta.modes).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         <Info>Always on, whatever your rules say: at the floor it stops; the size is capped so a bad 3 months can not cross it; never more money than the account.</Info></label>
       <button type="button" className="sm" id="pm-strat-test" disabled={busy} onClick={() => go_(false)}>{busy ? "Testing…" : "Test on the history"}</button>
-      <button type="button" className="primary sm" id="pm-strat-save" disabled={busy} onClick={() => go_(true)}>Save as my strategy</button></div>
+      {sid ? <><button type="button" className="primary sm" id="pm-strat-save" disabled={busy} onClick={() => go_("over")}>Save changes</button>
+        <button type="button" className="sm" id="pm-strat-savenew" disabled={busy} onClick={() => go_("new")}>Save as new</button></>
+        : <button type="button" className="primary sm" id="pm-strat-save" disabled={busy} onClick={() => go_("new")}>Save as my strategy</button>}</div>
     {err && <div className="err" id="pm-strat-err">{err}</div>}{saved && <p className="up" id="pm-strat-saved">{saved}</p>}
     {row && <div className="pm-strat-res" id="pm-strat-res"><b>{row.name}</b>: {rs(row.hist.end)} at the end ({row.hist.ret_pct >= 0 ? "+" : ""}{row.hist.ret_pct} %), worst fall {row.hist.dd_pct} %,
-      lowest {row.hist.low_pct} % vs the start, {row.hist.ups} steps up · {row.hist.downs} down, up to {row.hist.f_max}× · 1,000 years: {row.boot.p_loss} % ended under the start,
+      lowest {row.hist.low_pct} % vs the start, compounded {row.hist.ups}× · de-compounded {row.hist.downs}×, up to {row.hist.f_max}× · 1,000 years: {row.boot.p_loss} % ended under the start,
       {" "}{row.boot.p_floor} % touched the floor · {row.safe ? <span className="up">✓ safe</span> : <span className="down">✗ not safe by the rule</span>}
       {" "}<button type="button" className="lnk" id="pm-strat-show" onClick={onShow}>See it next to the other ways</button>
       {row.proof && <Proof row={row}/>}</div>}
   </div>);
+}
+
+// every saved compound strategy of the portfolio (owner 2026-12-18: "the complete CRUD … a proper window to access the saved compound quant"):
+// open in the builder, use it for “My strategy”, rename, duplicate, delete
+function SavedWindow({ pid, onClose, onOpen, onActive }) {
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [ren, setRen] = useState(null), [busy, setBusy] = useState(false);
+  const load = () => api(`/api/portfolios/${pid}/compound/saved`).then(setD).catch(e => setErr(e.message));
+  useEffect(() => { load(); const k = e => e.key === "Escape" && onClose(); document.addEventListener("keydown", k); return () => document.removeEventListener("keydown", k); }, []);
+  const act = async (x, action, extra = {}) => {
+    if (action === "delete" && !window.confirm(`Delete “${x.name}”?${d.live.on && d.live.mode === "custom" && d.live.name === x.name ? " Live keeps the copy it started with until you change it." : ""}`)) return;
+    setBusy(true); setErr("");
+    try { const r = await api(`/api/portfolios/${pid}/compound/saved/${x.id}`, { method: "POST", json: { action, ...extra } }); setD({ ...d, items: r.items, active: r.active }); setRen(null);
+      if (action === "use" || (action === "delete" && x.id === d.active)) {
+        const a = r.items.find(y => y.id === r.active);
+        if (a) { const t = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: a.strategy } }); onActive(t); } else onActive(null);
+      } }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal pm-saved-modal" role="dialog" aria-modal="true" aria-label="My compound strategies" id="pm-saved">
+    <div className="modal-h"><h3>My compound strategies</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
+    <div className="modal-b">
+      {!d ? (err ? <div className="err">{err}</div> : <p className="muted">Loading…</p>) : !d.items.length ? <p className="muted" id="pm-saved-none">None saved yet — build one in “Build your own”, or save a pick of the Research.</p> : <>
+        <p className="muted">“In use” is the one “My strategy” runs in the deploy dialog and the Live portfolio card.{d.live.on && d.live.mode === "custom" ? ` Live now runs “${d.live.name}”.` : ""} {d.items.length} of {d.max}.</p>
+        <div className="pm-saved-list">{d.items.map(x => <div key={x.id} className={`pm-saved-row ${x.id === d.active ? "on" : ""}`} data-sid={x.id}>
+          <div className="pm-saved-main">
+            {ren && ren.id === x.id ? <span className="pm-saved-ren"><input autoFocus value={ren.name} maxLength={60} onChange={e => setRen({ ...ren, name: e.target.value })}
+              onKeyDown={e => { if (e.key === "Enter") act(x, "rename", { name: ren.name }); if (e.key === "Escape") setRen(null); }}/>
+              <button type="button" className="primary sm" disabled={busy} onClick={() => act(x, "rename", { name: ren.name })}>Save</button><button type="button" className="sm" onClick={() => setRen(null)}>Cancel</button></span>
+              : <b>{x.name}</b>}
+            <span className="pm-saved-tags">{x.id === d.active && <span className="chip tag">In use</span>}<span className="chip">{x.strategy.kind === "funded" ? "Profit-funded" : "By conditions"}</span>
+              {x.sum && <span className={x.sum.safe ? "up" : "down"}>{x.sum.safe ? "✓ safe" : "✗ not safe"}</span>}</span>
+            <small className="muted">{x.sum ? `ends ${rs(x.sum.end)} · worst fall ${x.sum.dd_pct} % · Kelly ${x.sum.kelly ?? "—"}${x.sum.proof ? ` · proof ${x.sum.proof[0]}/${x.sum.proof[1]}` : ""} · ` : ""}{x.saved_at ? `saved ${new Date(x.saved_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : "saved earlier"}</small></div>
+          <div className="pm-saved-acts">
+            <button type="button" className="sm" data-act="open" onClick={() => onOpen(x)}>Open</button>
+            {x.id !== d.active && <button type="button" className="sm" data-act="use" disabled={busy} onClick={() => act(x, "use")}>Use</button>}
+            <button type="button" className="lnk" data-act="rename" onClick={() => setRen({ id: x.id, name: x.name })}>Rename</button>
+            <button type="button" className="lnk" data-act="duplicate" disabled={busy} onClick={() => act(x, "duplicate")}>Duplicate</button>
+            <button type="button" className="lnk danger" data-act="delete" disabled={busy} onClick={() => act(x, "delete")}>Delete</button></div></div>)}</div></>}
+      {err && d && <div className="err" id="pm-saved-err">{err}</div>}
+    </div></div></div>);
 }
 
 function BetterMoment({ S }) {
@@ -1049,7 +1285,7 @@ function LivePortfolio({ p, deps, res, onChange }) {
       <div className={`ins ${total >= 0 ? "t-ok" : "t-bad"}`}><span>Live profit</span><b className={total >= 0 ? "up" : "down"}>{rs(total)}</b><small>closed trades, all quants</small></div>
       <div className="ins t-wait"><span>Live drawdown</span><b className="down">{rs(-dd)}</b><small>{rs(p.settings.limit)} you accept</small></div>
       <div className={`ins ${C && C.on ? (st && st.stopped[0] ? "t-bad" : "t-ok") : ""}`} id="pm-comp-state"><span>Auto-compound</span>
-        <b>{C && C.on ? (st && st.stopped[0] ? "Stopped at the floor" : `${st ? st.f[0] : 1}× · ${C.mode === "custom" ? (C.strategy || {}).name || "my strategy" : C.mode}`) : "Off"}</b>
+        <b>{C && C.on ? (st && st.stopped[0] ? "Stopped at the floor" : `${st ? st.f[0] : 1}× · ${C.mode === "custom" ? (C.strategy || {}).name || "my strategy" : C.mode === "funded" ? "profit-funded" : C.mode}`) : "Off"}</b>
         <small>{C && C.on && eq != null ? `account ${rs(eq)} · high ${rs(st.high[0])} · floor ${rs(floor)}` : "lots stay as deployed"}</small></div>
       {C && C.on && C.health && <div className={`ins ${!C.health.judged ? "t-wait" : C.health.faded ? "t-bad" : "t-ok"}`} id="pm-comp-health"><span>Is compounding helping?</span>
         <b>{!C.health.judged ? `Judged after 40 live days (${C.health.days} so far)` : C.health.faded ? "Not lately — improve it" : "Yes"}</b>
@@ -1062,7 +1298,7 @@ function LivePortfolio({ p, deps, res, onChange }) {
         <td className={`num ${(x.pnl || 0) >= 0 ? "up" : "down"}`}>{x.pnl != null ? rs(x.pnl) : "—"}</td><td className="num">{x.days || 0}</td><td>{d.status}</td></tr>; })}</tbody></table></div>
     <div className="pm-row pm-comp-ctl" id="pm-comp-ctl">
       <span className="pm-sub">Auto-compound</span>
-      <div className="seg" id="pm-comp-mode">{[["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ...(p.settings && p.settings.compound_rules ? [["custom", "My strategy"]] : [])].map(([k, l]) =>
+      <div className="pm-seg" id="pm-comp-mode">{[["safe", "Safe"], ["balanced", "Balanced"], ["aggressive", "Aggressive"], ["funded", "Profit-funded"], ...(p.settings && p.settings.compound_rules ? [["custom", "My strategy"]] : [])].map(([k, l]) =>
         <button key={k} type="button" className={mode === k ? "on" : ""} onClick={() => setMode(k)}>{l}</button>)}</div>
       <label className="pm-opt">Money for this portfolio <input id="pm-comp-cap" inputMode="numeric" value={Number(cap || 0).toLocaleString("en-IN")} onChange={e => setCap(e.target.value.replace(/\D/g, ""))}/></label>
       <button type="button" className="primary sm" id="pm-comp-on" disabled={busy} onClick={() => act(true)}>{C && C.on ? "Restart with these" : "Turn on"}</button>
@@ -1166,7 +1402,7 @@ function Matrix({ res }) {
       <Info>{view === "corr" ? <>How alike two quants' daily profits are, from −1 to 1, shrunk towards 0 where the history is too short to be sure (Ledoit-Wolf). <b>Near 1</b> (red): they
         win and lose together — almost one bigger bet. <b>Near 0</b>: unrelated. <b>Below 0</b> (blue): one tends to win when the other loses. Ordered by group of look-alike quants.</>
         : <>Of the days either quant lost money, the share on which <b>both</b> lost. The worst months come from quants that lose together.</>}</Info>
-      <div className="seg sm" id="pm-mx-view">{[["corr", "Correlation"], ["co", "Losing on the same day"]].map(([k, l]) =>
+      <div className="pm-seg sm" id="pm-mx-view">{[["corr", "Correlation"], ["co", "Losing on the same day"]].map(([k, l]) =>
         <button key={k} type="button" className={view === k ? "on" : ""} onClick={() => setView(k)}>{l}</button>)}</div></div>
     <div className="tw pm-mx-tw"><table className="t pm-mx"><thead><tr><th/>{ord.map(j => <th key={j} className="num" title={q(j).name}>Q{q(j).id}</th>)}</tr></thead>
       <tbody>{ord.map((ja, a) => <tr key={ja}><th title={q(ja).name}><b>Q{q(ja).id}</b> <small>{q(ja).name}</small></th>

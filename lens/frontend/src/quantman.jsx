@@ -15,6 +15,10 @@ const TYPE = t => KINDS[t] ? KINDS[t][0].replace(/ \(.*\)$/, "") : t;
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
 const pct = t => !t ? "" : t.unit === "pct" ? `${t.value}%` : t.unit === "rs" ? `₹${t.value}` : `${t.value} pts`;
 const PREC = { "+": 1, "-": 1, "*": 2, "/": 2 };
+// Qubit's PV (Previous Value) Period list is 1 – 5 (GUIDE UPDATE 2026-12-20, both fills): a Lens value further back is planned at 5, named
+// "… Prev 5" everywhere it is read, and said in NOTES (Lens itself now keeps 1 – 5; older quants may still read up to 10)
+export const PV_MAX = 5;
+const pvName = (name, n) => n > PV_MAX && /Prev\s*\d+/i.test(name || "") ? String(name).replace(/Prev\s*\d+/i, `Prev ${PV_MAX}`) : name;
 const QSIGN = { "+": "+", "-": "-", "*": "*", "/": "/" };          // (Quantman's operator list: the plain signs)
 
 // a name as Quantman keeps it: letters, digits and spaces, each word capitalised
@@ -52,7 +56,7 @@ export function quantmanSteps(s) {
   const raw = s.indicators || [], o = s.options || {};
   const taken = new Set(), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
   const nm = {};
-  for (const x of raw) nm[x.id] = uniq(qmName(x.name || x.id));
+  for (const x of raw) nm[x.id] = uniq(qmName(x.type === "prev" ? pvName(x.name || x.id, x.n) : (x.name || x.id)));
   const inds = raw.map(x => ({ ...x, name: nm[x.id] }));            // (opText reads the Quantman names)
   const items = [s.index, ...new Set(inds.map(x => x.script).concat((s.cases || []).flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
   const item = k => Math.max(1, items.indexOf(k || s.index) + 1);
@@ -62,11 +66,11 @@ export function quantmanSteps(s) {
   const prevMade = {};
   const val = (t, ctx) => {                                        // an operand as Quantman reads it (a value n candles back: its Previous value item)
     if (t && t.ago) {
-      const key = `${t.ind}|${t.out}|${t.ago}`;
+      const n = Math.min(t.ago, PV_MAX), key = `${t.ind}|${t.out}|${n}`;
       if (!prevMade[key]) {
-        prevMade[key] = uniq(qmName(`${nm[t.ind] || t.ind} Prev ${t.ago}`));
+        prevMade[key] = uniq(qmName(`${nm[t.ind] || t.ind} Prev ${n}`));
         ctx.push({ title: `Previous value · ${prevMade[key]}`, lines: [["Type", "Previous Value"], ["Name", prevMade[key]],
-          ["Indicator Name", opText({ ind: t.ind, out: t.out }, inds)], ["Period", String(t.ago)]] });
+          ["Indicator Name", opText({ ind: t.ind, out: t.out }, inds)], ["Period", t.ago > PV_MAX ? `${PV_MAX} (Lens reads ${t.ago} back — Quantman goes to ${PV_MAX})` : String(n)]] });
       }
       return prevMade[key];
     }
@@ -85,7 +89,8 @@ export function quantmanSteps(s) {
       continue;
     }
     if (x.type === "prev") {
-      blocks.push({ title: `Previous value · ${x.name}`, lines: [["Type", "Previous Value"], ["Name", x.name], ["Indicator Name", opText({ ind: x.of, out: x.out }, inds)], ["Period", String(x.n)]] });
+      blocks.push({ title: `Previous value · ${x.name}`, lines: [["Type", "Previous Value"], ["Name", x.name], ["Indicator Name", opText({ ind: x.of, out: x.out }, inds)],
+        ["Period", x.n > PV_MAX ? `${PV_MAX} (Lens reads ${x.n} back — Quantman goes to ${PV_MAX})` : String(x.n)]] });
       continue;
     }
     if (x.type === "signal") {
@@ -147,11 +152,13 @@ const Q_IND = {       // Lens type → [option text, search word, fields(params)
   sma: ["SMA (Simple Moving Average)", "SMA", p => ({ Period: p.period }), () => [], {}, true],
   wma: ["WMA (Weighted Moving Average)", "WMA", p => ({ Period: p.period }), () => [], {}, true],
   hma: ["HMA (Hull Moving Average)", "HMA", p => ({ Period: p.period }), () => [], {}, true],
+  // 2026-12-20 (GUIDE UPDATE, two fills): fields Start, Increment, Max, Candle Interval, Field; in conditions just its name (no suffix)
+  psar: ["Parabolic SAR", "Parabolic", p => ({ Start: p.start, Increment: p.increment, Max: p.maximum }), () => [], { value: "" }, true],
   // 2026-12-15 (the extension filled Q648): Name, Candle Interval, "Length", Field, "Lag" select true / false (default false); outputs Upper / Lower
   donchian: ["Don Chian Channel", "Don Chian", p => ({ Length: p.period }), p => [p.lag === "yes" ? "true" : "false"], { upper: "Upper", lower: "Lower" }, true],
 };
 // in Qubit's list, but their fields were not seen yet → a MANUAL step with the option text
-const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)", stochastic: "Stochastic Oscillator", stoch_rsi: "Stochastic RSI", psar: "Parabolic SAR",
+const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)", stochastic: "Stochastic Oscillator", stoch_rsi: "Stochastic RSI",
   halftrend: "Half Trend", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
 const Q_OP = { above: "isAbove", below: "isBelow", crosses_above: "crossesAbove", crosses_below: "crossesBelow", at_or_above: "equalOrAbove",
   at_or_below: "equalOrBelow", equal: "equalTo" };
@@ -170,7 +177,7 @@ export function qubitPlan(s, name) {
   const raw = s.indicators || [], o = s.options || {}, cases = s.cases || [];
   const taken = new Set(["current"]), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
   const byId = {};
-  for (const x of raw) byId[x.id] = { ...x, name: uniq(qmName(x.name || x.id)) };
+  for (const x of raw) byId[x.id] = { ...x, name: uniq(qmName(x.type === "prev" ? pvName(x.name || x.id, x.n) : (x.name || x.id))) };
   const inst = [s.index, ...new Set(raw.map(x => x.script).concat(cases.flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
   const pair = inst.length > 1, notes = [], manual = [];
   if (inst.length > 2) notes.push(`This quant reads ${inst.length} instruments (${inst.join(", ")}); the plan sets only the first two — set the rest by hand.`);
@@ -184,7 +191,7 @@ export function qubitPlan(s, name) {
     if (x.source === "fut") return `Future Item ${it}`;
     return it > 1 ? `Equity Item ${it}` : null;              // (Equity Item 1 is the default)
   };
-  const pvMade = {};
+  const pvMade = {}, pvCut = new Set(), misnamed = [];
   const pvSrc = (id, src) => (byId[id] ? byId[id].name : src);   // the PV's Indicator Name list: indicator names only ("Macd", not "Macd Histogram")
   const operand = (t, ci) => {                              // → the option text (+ whether it is a true / false item)
     if (!t) return ["?"];
@@ -192,12 +199,15 @@ export function qubitPlan(s, name) {
     if ("clock" in t) return ["Time Of Day"];
     if ("leg" in t) return [`Case ${(ci || 0) + 1} Leg ${legNo(t.leg)} ${Q_LEG[t.field] || t.field}`, Q_BOOL_LEG.includes(t.field)];
     if (t.ago) {                                            // a value n candles back → a PV (Previous Value) item first
-      const key = `${t.ind}|${t.out}|${t.ago}`;
+      const n = Math.min(t.ago, PV_MAX), key = `${t.ind}|${t.out}|${n}`;
       if (!pvMade[key]) {
-        const src = operand({ ind: t.ind, out: t.out })[0], nm = uniq(qmName(`${(byId[t.ind] || {}).name || t.ind} Prev ${t.ago}`));
+        const src = operand({ ind: t.ind, out: t.out })[0], nm = uniq(qmName(`${(byId[t.ind] || {}).name || t.ind} Prev ${n}`));
         pvMade[key] = `${nm} ${src}`;
-        inds.push(t.ago <= 5 ? { opt: "PV (Previous Value)", search: "PV", name: nm, pv: [pvSrc(t.ind, src), t.ago] }
-          : { name: nm, manual: `Add Indicator "PV (Previous Value)" named ${nm}: Indicator Name ${src}, ${t.ago} candles back (the Period list goes to 5 — if ${t.ago} is not offered, STOP and ask)` });
+        inds.push({ opt: "PV (Previous Value)", search: "PV", name: nm, pv: [pvSrc(t.ind, src), n] });
+      }
+      if (t.ago > PV_MAX && !pvCut.has(`${t.ind}|${t.out}|${t.ago}`)) {
+        pvCut.add(`${t.ind}|${t.out}|${t.ago}`);
+        notes.push(`Lens reads ${operand({ ind: t.ind, out: t.out })[0]} ${t.ago} candles back; Qubit's PV goes to ${PV_MAX}, so the plan uses "${pvMade[key]}" (${PV_MAX} back) — results can differ.`);
       }
       return [pvMade[key]];
     }
@@ -216,6 +226,12 @@ export function qubitPlan(s, name) {
     }
     r.op = Q_OP[t.op];
     if (!r.op) return { manual: `Row "${l} ${t.op} …": operator not known in Qubit — STOP and ask`, j };
+    if (t.left && "leg" in t.left && (t.left.field === "since_entry" || t.left.field === "since_exit")) {
+      // GUIDE UPDATE 2026-12-20: the right side is a number box + a unit select (hours / minutes / seconds); only isAbove / isBelow
+      if (!["isAbove", "isBelow"].includes(r.op) || !t.right || !("num" in t.right))
+        return { manual: `Row "${l} ${cmp(t.op)} ${opnd(t.right, raw, ci)}": Qubit's duration rows take only Is above / Is below a number of minutes — STOP and ask`, j };
+      r.dur = [String(t.right.num), "minutes"]; return r;
+    }
     if (t.right && "time" in t.right) r.t = `${t.right.time}:00`;
     else r.r = operand(t.right, ci)[0];
     return r;
@@ -236,8 +252,8 @@ export function qubitPlan(s, name) {
     }
     if (x.type === "prev") {
       const src = operand({ ind: x.of, out: x.out })[0];
-      inds.push(x.n <= 5 ? { opt: "PV (Previous Value)", search: "PV", name: x.name, pv: [pvSrc(x.of, src), x.n] }
-        : { name: x.name, manual: `Add Indicator "PV (Previous Value)" named ${x.name}: Indicator Name ${src}, ${x.n} back (the Period list goes to 5 — STOP and ask)` });
+      inds.push({ opt: "PV (Previous Value)", search: "PV", name: x.name, pv: [pvSrc(x.of, src), Math.min(x.n, PV_MAX)] });
+      if (x.n > PV_MAX) notes.push(`"${x.name}" reads ${x.n} candles back in Lens; Qubit's PV goes to ${PV_MAX}, so the plan uses ${PV_MAX} — results can differ.`);
       label[`${x.id}|*`] = `${x.name} ${src}`; continue;
     }
     if (x.type === "signal") {
@@ -261,6 +277,8 @@ export function qubitPlan(s, name) {
       label[`${x.id}|value`] = x.name;
       continue;
     }
+    const why = nameCheck(r0, DAILY.includes(x.type) ? null : (x.tf || 5));
+    if (why) misnamed.push(why);
     const it = { opt, search, name: x.name, fields: q[2](p), sels: q[3](p).filter(Boolean) };
     if (q[5]) it.iv = iv;
     if (field) it.field = field;
@@ -271,6 +289,7 @@ export function qubitPlan(s, name) {
     if (!q[4] || !Object.keys(q[4]).length) label[`${x.id}|*`] = x.name;
     if (x.type === "cpr") { bool.add(`${x.id}|wide`); bool.add(`${x.id}|narrow`); }
   }
+  if (misnamed.length) notes.push(`Names that differ from their settings (the plan keeps Lens's settings and the names as they are — the name only labels it): ${misnamed.join("; ")}.`);
   // legs (Qubit numbers EVERY adjustment action row — a close too — after the case's legs; Lens numbers only the opened legs)
   const legOf = (l, ci) => {
     const L = { seg: l.segment === "future" ? "future" : "option", exp: Q_EXP[l.expiry], lots: l.lots, side: l.action === "sell" ? "Sell" : "Buy" };
@@ -291,6 +310,7 @@ export function qubitPlan(s, name) {
   };
   const multi = cases.length > 1;
   if (multi) notes.push(`This quant has ${cases.length} cases; the plan fills Case 1 only — add the others by hand ("+ Add Case").`);
+  if (multi && o.cases === "parallel") notes.push("In Lens these cases run in parallel (each on its own, trades can overlap) — set Qubit the same way if it offers it, else results differ.");
   const c = cases[0] || { legs: [], entry: null, exit: null, adjustments: [] };
   // an opened leg is written {Ln} (n = Lens's number): QF reads the number Qubit gives its row and puts it in (the owner's fill: a number can be skipped)
   legMap = {}; let qn = c.legs.length, ln = c.legs.length;
@@ -319,6 +339,24 @@ export function qubitPlan(s, name) {
   return { plan, notes, pair, cut: to !== s.to ? s.to : null };
 }
 const pad2 = v => String(+v).padStart(2, "0");
+// GUIDE UPDATE 2026-12-20: "check that each indicator's name (period / timeframe) matches its fields and Candle Interval, or say in NOTES that
+// the mismatch is on purpose" — the name's interval ("5 min", "1 h") against the item's, its other numbers against the settings
+// (a ready-made formula's inner items are named "<formula> · <letter>" after the formula, not after their own settings: not checked)
+export function nameCheck(x, tf) {
+  let name = String(x.name || "");
+  if (/\s·\s[a-z]{1,3}$/.test(name)) return null;
+  const said = [];
+  const m = name.match(/(\d+)\s*(minutes?|mins?|m|hours?|hrs?|h)\b/i);
+  if (m && tf != null) {
+    const v = +m[1] * (/^h/i.test(m[2]) ? 60 : 1);
+    if (v !== +tf) said.push(qTf(tf).replace(" minutes", " min").replace(" hours", " h"));
+    name = name.replace(m[0], " ");
+  }
+  const vals = Object.values(x.params || {}).filter(v => typeof v === "number").map(Number);
+  const nums = (name.match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !vals.includes(n));
+  if (nums.length && vals.length) said.unshift(vals.join(" · "));
+  return said.length ? `"${x.name}" is ${said.join(", ")}` : null;
+}
 // Qubit's data ends about a month before today (owner 2026-12-14: "always 1 month back … add 1 more for the buffer"). Seen on 14 Dec 2026:
 // Qubit's latest allowed day = 12 Nov (today − 1 month − 2 days); + 1 day of buffer → the end is cut to today − 1 month − 3 days, off a weekend.
 // The fill step still picks the latest day Qubit allows when that day is greyed out.

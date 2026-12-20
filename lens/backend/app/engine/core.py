@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 29                                    # 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 31                                    # 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
@@ -76,9 +76,9 @@ def _load():
     lib.lc_pf_eval.argtypes, lib.lc_pf_eval.restype = pf + [z, p, p], i
     lib.lc_pf_search.argtypes, lib.lc_pf_search.restype = pf + [z, z, z, C.c_uint64, z, p, p], i
     lib.lc_pf_batch.argtypes, lib.lc_pf_batch.restype = pf + [z, p, z, z, p], i
-    lib.lc_comp.argtypes, lib.lc_comp.restype = [p, p, z, p, p, p, z, z, p, p, p, z, z, d, z, p, p, p, p], i
+    lib.lc_comp.argtypes, lib.lc_comp.restype = [p, p, z, p, p, p, z, z, p, p, p, z, z, d, z, p, p, p, p, z, p, p, p], i
     lib.lc_comp_lib.argtypes, lib.lc_comp_lib.restype = [p, z, p, z, z, p, p, z, z, d, d, z, p], i
-    lib.lc_comp_gen.argtypes, lib.lc_comp_gen.restype = [p, z, z, z, p, z, p, p, p, z, z, p, p, p, p, z, p], i
+    lib.lc_comp_gen.argtypes, lib.lc_comp_gen.restype = [p, z, z, z, p, z, p, p, p, z, z, p, p, p, p, z, p, z, p, p, p], i
     lib.lc_on_tick.argtypes, lib.lc_on_tick.restype = [d, i], d
     lib.lc_floordiv.argtypes, lib.lc_floordiv.restype = [d, d], d
     lib.lc_manage.argtypes = [p, z, p, z, p, p, z, z, p, z, p, p, z, i64, i64, i64, d, i, i, i, d, i64, CB, p, i64]
@@ -498,19 +498,29 @@ class Kernel:
         body += x
         maxt = max(maxt, n)
         body.append(len(adjs))
+        gate_at, opn = [], []                            # (round 70: where each adjustment's gate and its terms' ops sit — adjplan.py patches them)
         for k, a in enumerate(adjs):
+            at0 = len(body)
             x, n = cond(a["when"], r.adj[ci][k], r.adj_nc[ci][k], 2 + 2 * k)
             maxt = max(maxt, n)
             body += x + [len(a["actions"])]
             for act in a["actions"]:
                 body += [0, act["leg"]] if act["do"] == "close" else [1, 0]
             body.append(int(any(act["do"] == "open" for act in a["actions"])))
-        out += [maxt] + body
+            gate_at.append(len(body))
+            body.append(-1)                              # its gate: none
+            opn.append(at0)
+        out += [maxt]
+        b0 = len(out)
+        out += body
+        gate_at = [b0 + g for g in gate_at]
+        cond_at = [b0 + o for o in opn]
         nc = r.entry_nc[ci]
         out += [ci, len(c["legs"]), ptr(nc, cdt) if nc is not None else -1]     # its own entry (entries[ci]), its legs, entry_nc
         cd = np.array(out, np.float64)
         pt = np.array(ptrs, np.uint64) if ptrs else np.zeros(1, np.uint64)
-        return {"cd": cd, "ptrs": pt, "n": len(ptrs), "keep": keep, "need": (2 + 2 * len(adjs)) * maxt * 3, "adjs": adjs}
+        return {"cd": cd, "ptrs": pt, "n": len(ptrs), "keep": keep, "need": (2 + 2 * len(adjs)) * maxt * 3, "adjs": adjs, "gate_at": gate_at,
+                "cond_at": cond_at}
 
     # a leg into the table (kern.rs: the leg row)
     def pack(self, row, L):
@@ -825,20 +835,32 @@ class LiveBars:
 COMP_OUT = ("end", "low", "hit", "dd", "sw", "nw", "sl", "nl", "chg")
 
 
-def comp_eval(encs, prms, f0, P, lots1, cap, ix, rough, curve, threads):
+COMP_FUNDED = True                                # the profit-funded kind runs on the core too (VERSION 30)
+
+
+def _ladder_args(lad):
+    if lad is None:
+        return [0, None, None, None], None
+    fs, L, e = _f(lad[0]), _f(np.asarray(lad[1]).reshape(-1)), _f(lad[2])
+    return [len(fs), _addr(fs), _addr(L), _addr(e)], (fs, L, e)
+
+
+def comp_eval(encs, prms, f0, P, lots1, cap, ix, rough, curve, threads, lad=None):
     """engine/pfcomp.evaluate on the Rust core (comp.rs lc_comp): per strategy {end, low, hit, dd, sw, nw, sl, nl, chg, curve} — None when a strategy
     does not decode"""
     off = np.zeros(len(encs) + 1, np.int64)
     off[1:] = np.cumsum([len(e) for e in encs])
     enc = _f(np.concatenate(encs)) if encs else np.zeros(1)
-    pr = _f(np.array([[p_["C0"], p_["L"], p_["U"], p_["floor"], p_.get("fmax", 20.0), p_.get("money1") or 0.0] for p_ in prms], float).reshape(-1))
+    pr = _f(np.array([[p_["C0"], p_["L"], p_["U"], p_["floor"], p_.get("fmax", 20.0), p_.get("money1") or 0.0, p_.get("N1") or 0.0] for p_ in prms],
+                     float).reshape(-1))
+    la, keep_lad = _ladder_args(lad)
     f0 = _f(f0)
     ns, (npath, nd) = len(encs), ix.shape
     D, Q = P.shape
     out = np.empty(ns * npath * 9)
     cv = [np.empty(ns * nd) for _ in range(3)] if curve else None
     st = LIB.lc_comp(_addr(enc), _addr(off), ns, _addr(pr), _addr(f0), _addr(P), D, Q, _addr(lots1), _addr(cap), _addr(ix), npath, nd, float(rough),
-                     max(1, int(threads)), _addr(out), *([_addr(x) for x in cv] if cv else [None, None, None]))
+                     max(1, int(threads)), _addr(out), *([_addr(x) for x in cv] if cv else [None, None, None]), *la)
     if st == -2:
         return None
     _ok(st, "compound strategy")
@@ -864,12 +886,13 @@ def comp_lib(enc, P, lots1, ix, rough, C0, threads):
     return bits, k
 
 
-def comp_gen(bits, k, npath, nd, gen, prm, f0, P, lots1, cap, ix, rough, threads):
+def comp_gen(bits, k, npath, nd, gen, prm, f0, P, lots1, cap, ix, rough, threads, lad=None):
     """many genomes on the library's bitsets (comp.rs lc_comp_gen) → G × npath × 9 (as comp_eval)"""
     gen, prm, f0, rough = _f(gen), _f(prm), _f(f0), _f(rough)
     G = len(f0)
     D, Q = P.shape
     out = np.empty(G * npath * 9)
+    la, keep_lad = _ladder_args(lad)
     _ok(LIB.lc_comp_gen(_addr(bits), k, npath, nd, _addr(gen), G, _addr(prm), _addr(f0), _addr(P), D, Q, _addr(lots1), _addr(cap), _addr(ix), _addr(rough),
-                        max(1, int(threads)), _addr(out)), "compound genomes")
+                        max(1, int(threads)), _addr(out), *la), "compound genomes")
     return out.reshape(G, npath, 9)

@@ -89,7 +89,7 @@ def _trend():
                       {"m": ("hma", {"period": n}), "c": p}, "( c.close - m.value ) / m.value * 100"))
         out.append(_f(f"px_wma{n}", f"Price vs WMA {n} %", T, f"The price against the weighted average {n}, in %.", "%",
                       {"m": ("wma", {"period": n}), "c": p}, "( c.close - m.value ) / m.value * 100"))
-    for n, k in ((9, 5), (20, 5), (20, 10), (50, 10)):            # (at most 10 back: Quantman's Previous value — the 20-candle slope is gone)
+    for n, k in ((9, 5), (20, 5), (50, 5)):                       # (at most 5 back: Quantman's Previous value, owner 2026-12-20 — the 10-candle slopes are gone)
         out.append(_f(f"ema{n}_slope{k}", f"EMA {n} slope ({k} candles) %", T, f"How much the EMA {n} rose or fell over the last {k} candles, in %.", "%",
                       {"m": ("ema", {"period": n})}, f"( m.value - m.value@{k} ) / m.value@{k} * 100"))
     out.append(_f("px_vwap", "Price vs VWAP %", T, "The price against the day's VWAP, in %. (Needs volume: a stock, futures or a commodity.)", "%",
@@ -235,7 +235,7 @@ def _momentum():
         _f("rsi_15_60", "RSI 14: 15 min − 1 hour", M, "The 15-minute RSI against the hourly RSI.", "pts", {"a": ("rsi", {"period": 14}, 15),
            "b": ("rsi", {"period": 14}, 60)}, "a.value - b.value"),
     ]
-    for n, k in ((14, 5), (14, 10), (7, 5)):
+    for n, k in ((14, 5), (7, 5)):                                 # (≤ 5 back, as Quantman — 2026-12-20)
         out.append(_f(f"rsi{n}_chg{k}", f"RSI {n} change over {k} candles", M, f"How much RSI {n} rose or fell over the last {k} candles.", "pts",
                       {"r": rsi(n)}, f"r.value - r.value@{k}"))
     for kp, ks, dp in ((14, 1, 3), (14, 3, 3), (5, 3, 3)):
@@ -281,7 +281,7 @@ def _strength():
             _f(f"di{n}_osc", f"DI oscillator ({n})", S, "(+DI − −DI) ÷ (+DI + −DI): from −1 (all down) to 1 (all up).", "×", {"a": a},
                "( a.plus_di - a.minus_di ) / ( a.plus_di + a.minus_di )"),
         ]
-    for k in (5, 10):
+    for k in (5,):                                                 # (≤ 5 back, as Quantman — 2026-12-20)
         out.append(_f(f"adx_chg{k}", f"ADX change over {k} candles", S, "Is the trend strength rising (above 0) or fading?", "pts",
                       {"a": ("adx", {"di_length": 14, "adx_smoothing": 14})}, f"a.adx - a.adx@{k}"))
     out.append(_f("adx_x_di", "ADX × DI side", S, "Trend strength with its side: ADX × (+DI − −DI) ÷ (+DI + −DI).", "pts",

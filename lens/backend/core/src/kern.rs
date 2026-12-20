@@ -160,6 +160,7 @@ struct Adj {
     cond: Cond,
     actions: Vec<(i32, i64)>, // (0 close, leg no) · (1 open, −)
     opens_any: bool,
+    gate: i64, // round 70 (the adjustment mutation on Rust): a condition array ANDed after its own condition (−1 none) — the genes added
 }
 
 pub(crate) struct Case {
@@ -277,7 +278,8 @@ impl<'a> Rd<'a> {
                 actions.push((self.n()? as i32, self.n()?));
             }
             let opens_any = self.n()? != 0;
-            adjs.push(Adj { cond, actions, opens_any });
+            let gate = self.n()?;
+            adjs.push(Adj { cond, actions, opens_any, gate });
         }
         let own = self.n()?;
         let nlegs = self.n()? as usize;
@@ -309,6 +311,8 @@ struct K<'a> {
     bits: bool,                  // the condition arrays are bitsets (the sweep)
     pc: std::cell::RefCell<Vec<(u64, i64, f64)>>, // price(): per row (its minutes' address, minutes scanned, the last close among them)
     last_u: i64,
+    tc: std::cell::RefCell<Vec<f64>>, // (2026-12-20, lazy path) per row: the best move its trailing stop was last worked out from
+    lazy: bool, // (2026-12-20) the backtest / sweep path: a term whose answer cannot change the condition is not worked out (lc_manage: off)
     nm: i64, // minutes in this market's day                 // manage(): the last minute it looked at (the sweep's "same output" check reads the minutes m0 … last_u)
 }
 
@@ -439,6 +443,19 @@ impl<'a> K<'a> {
         }
         let b = py_max(self.g(i, BEST), d * (ext as f64 - e) / e * 100.0);
         self.s(i, BEST, b);
+        if self.lazy {
+            // (2026-12-20 profile: the trail's floor-division + two Python roundings every minute were ~16 % of the kernel) — the new stop
+            // depends only on the best move and the leg's fixed numbers, and in a backtest a leg's stop is written only when it opens and
+            // here: worked out once from this best, it moved the stop then (or the stop was already past it) — the same best changes nothing
+            let mut tc = self.tc.borrow_mut();
+            if tc.len() <= i {
+                tc.resize(i + 1, f64::NAN);
+            }
+            if tc[i] == b {
+                return;
+            }
+            tc[i] = b;
+        }
         let (x, y) = (self.g(i, TX), self.g(i, TY));
         let new;
         if self.g(i, BOOK) != 0.0 {
@@ -613,19 +630,30 @@ impl<'a> K<'a> {
         }
     }
 
-    /// sim.Run.sval over a postfix program
+    #[inline(always)]
+    fn leaf(&self, nd: &Node, i: usize, u: i64, noclk: bool) -> f64 {
+        match *nd {
+            Node::Const(v) => v,
+            Node::Arr(p) => unsafe { *(self.ptrs[p] as *const f64).add(i) },
+            Node::Clock => ((i as i64 % self.nm) + 1) as f64 - if noclk { 1.0 } else { 0.0 },
+            Node::Leg(no, f) => self.leg_value(no, f, u),
+            Node::Math(_) => f64::NAN,
+        }
+    }
+
+    /// sim.Run.sval over a postfix program. (2026-12-20, profile of the adjustment research: this function + a 512-byte memset of its
+    /// stack on every side of every term every minute were ~47 % of the kernel) — a one-node side is read directly; the stack is not
+    /// cleared (every slot read was written first: a valid postfix program); the same numbers in the same order
     fn eval(&self, nodes: &[Node], i: usize, u: i64, noclk: bool) -> f64 {
-        let mut st = [0.0f64; 64];
+        if nodes.len() == 1 {
+            return self.leaf(&nodes[0], i, u, noclk);
+        }
+        let mut st = [std::mem::MaybeUninit::<f64>::uninit(); 64];
         let mut sp = 0usize;
         for nd in nodes {
             let v = match *nd {
-                Node::Const(v) => v,
-                Node::Arr(p) => unsafe { *(self.ptrs[p] as *const f64).add(i) },
-                Node::Clock => ((i as i64 % self.nm) + 1) as f64 - if noclk { 1.0 } else { 0.0 },
-                Node::Leg(no, f) => self.leg_value(no, f, u),
                 Node::Math(op) => {
-                    let y = st[sp - 1];
-                    let x = st[sp - 2];
+                    let (x, y) = unsafe { (st[sp - 2].assume_init(), st[sp - 1].assume_init()) };
                     sp -= 2;
                     match op {
                         0 => x + y,
@@ -634,11 +662,12 @@ impl<'a> K<'a> {
                         _ => if y != 0.0 || y.is_nan() { x / y } else { f64::NAN },
                     }
                 }
+                _ => self.leaf(nd, i, u, noclk),
             };
-            st[sp] = v;
+            st[sp] = std::mem::MaybeUninit::new(v);
             sp += 1;
         }
-        st[0]
+        unsafe { st[0].assume_init() }
     }
 
     /// sim.Run.cond_at worked out from the terms (every term read, its pair remembered for the crossings)
@@ -646,6 +675,16 @@ impl<'a> K<'a> {
         let slot = if noclk { c.slot + 1 } else { c.slot };
         let mut cur = false;
         for (k, t) in c.terms.iter().enumerate() {
+            // (2026-12-20) the conditions join left to right: after a false, an AND term cannot change the answer, after a true an OR
+            // term cannot — such a term is not worked out, unless it is a crossing (it must remember this minute's pair for the next) or
+            // the first. A switched-off term (ops 9 / 10) needs no numbers. Reading a leg's number has no other effect, so the same answer
+            if self.lazy && k > 0 && t.op != 7 && t.op != 8 && (if t.join == 0 { !cur } else { cur }) {
+                continue;
+            }
+            if self.lazy && (t.op == 9 || t.op == 10) {
+                cur = if k == 0 { t.op == 9 } else if t.join == 0 { cur && t.op == 9 } else { cur || t.op == 9 };
+                continue;
+            }
             let a = self.eval(&t.left, i, u, noclk);
             let b = self.eval(&t.right, i, u, noclk);
             let m = (slot * self.case.maxt + k) * 3;
@@ -655,7 +694,13 @@ impl<'a> K<'a> {
                 *self.mem.add(m + 1) = a;
                 *self.mem.add(m + 2) = b;
             }
-            let v = if a.is_nan() || b.is_nan() {
+            // ops 9 / 10 (round 70): a term switched off by the adjustment mutation — always true / false, the neutral of the join it sits in
+            // (deleting term i and its join, as adjres.AdjMut.build does, reads the same left to right)
+            let v = if t.op == 9 {
+                true
+            } else if t.op == 10 {
+                false
+            } else if a.is_nan() || b.is_nan() {
                 false
             } else {
                 match t.op {
@@ -857,7 +902,7 @@ impl<'a> K<'a> {
             self.reenter(u, v)?;
             for (k, a) in case.adjs.iter().enumerate() {
                 let done = unsafe { *self.done.add(k) != 0 };
-                if done || !self.cond_at(&a.cond, gi, u) {
+                if done || !self.cond_at(&a.cond, gi, u) || (a.gate >= 0 && !unsafe { on(self.ptrs[a.gate as usize], gi, self.bits) }) {
                     continue;
                 }
                 unsafe { *self.done.add(k) = 1 };
@@ -927,6 +972,8 @@ pub unsafe extern "C" fn lc_manage(cd: *const f64, ncd: usize, ptrs: *const u64,
             bits: false,
             pc: std::cell::RefCell::new(Vec::new()),
             last_u: -1,
+            tc: std::cell::RefCell::new(Vec::new()),
+            lazy: false,
             nm: if nm > 0 { nm } else { NM0 },
         };
         let (u, why, stop) = k.manage(m0, end, day_pnl, carry != 0, more != 0)?;
@@ -1030,6 +1077,8 @@ unsafe fn kk<'a>(tr: &mut Trade, lf: *mut f64, lp: *mut u64, cap: usize, ptrs: &
         bits,
         pc: std::cell::RefCell::new(std::mem::take(&mut tr.pc)),
         last_u: -1,
+        tc: std::cell::RefCell::new(Vec::new()),
+        lazy: true,
         nm,
         live: std::mem::take(&mut tr.live),
     }

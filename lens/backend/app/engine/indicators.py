@@ -24,7 +24,7 @@ def _n():
     return _NDAY.get()
 TIMEFRAMES = (1, 3, 5, 10, 15, 30, 45, 60)
 FIELDS = ("open", "high", "low", "close", "volume", "oi")
-DAILY = ("cpr", "yesterday", "candle_at")        # worked out from the day's minutes: the candle interval does not apply
+DAILY = ("cpr", "yesterday", "candle_at", "dte")        # worked out from the day's minutes: the candle interval does not apply
 
 
 # ── bars ──
@@ -699,6 +699,9 @@ CATALOGUE = {
                                                                              b["open"], b["high"], b["low"], b["close"])))),
     "yesterday": ({"days": 1}, ("open", "high", "low", "close"), _yesterday),
     "candle_at": ({"start": "09:15", "end": "09:16"}, ("open", "high", "low", "close"), _candle_at),
+    # owner 2026-12-20 (Quantman's "Days To Expire"): trading days from today to the option expiry of this kind (0 on the expiry day) — worked
+    # out from the market's own expiry dates by sim.Run.indicator (no prices: compute() is never called for it)
+    "dte": ({"expiry": "current_month"}, ("value",), None),
     "sma": ({"period": 20}, ("value",), lambda b, p, *_: {"value": _valid(lambda c: _sma(c, int(p["period"])), b["close"])}),
     "ema": ({"period": 20}, ("value",), lambda b, p, *_: {"value": _valid(lambda c: _ema(c, int(p["period"])), b["close"])}),
     "wma": ({"period": 20}, ("value",), lambda b, p, *_: {"value": _valid(lambda c: _wma(c, int(p["period"])), b["close"])}),
@@ -761,6 +764,7 @@ CATALOGUE = {
 # the choices a setting can take (the rest are numbers; candle_at's start / end are times like 09:15)
 CHOICES = {
     "cpr": {"basis": ("day", "week", "month"), "category": ("classic", "fibonacci", "camarilla", "woodie")},
+    "dte": {"expiry": ("current_week", "next_week", "current_month", "next_month")},
     "vwap": {"price": ("typical", "close", "hl2", "ohlc4")},
     "atr": {"smoothing": ("wilder", "sma", "ema")},
     "donchian": {"lag": ("no", "yes")},

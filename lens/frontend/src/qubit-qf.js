@@ -80,7 +80,8 @@
     const want = short(parse(from)) + " To " + short(parse(to));
     if (shown() === want) return "ok dates " + want;
     return "Backtest Duration (use the extension's own clicks, not JavaScript): click the duration box → Custom → Start Date " + short(parse(from)) +
-      " → End Date " + short(parse(to)) + " (greyed out = pick the latest day it allows) → Apply. The box shows now: " + shown();
+      " → End Date " + short(parse(to)) + " (greyed out = pick the latest day it allows; after the start day the page can scroll — find the End Date box by" +
+      " its DD-MM-YYYY text, not by where it was) → Apply. The box shows now: " + shown();
   };
   QF.name = async n => { await typ([...D.querySelectorAll("input")].find(i => i.placeholder === "Enter Run Name"), n, "Run Name"); return "ok name"; };
   QF.instrument = async list => {
@@ -113,8 +114,16 @@
     }
     let a = boxes(g);
     const left = L(r.l); await choose(a[a.length - 2], left, left.split(" ")[0]);
-    if (r.op) { const s = [...dlg().querySelectorAll("select")].pop(); await pickSel(s, r.op, "operator for " + r.l); }
-    if (r.t) {
+    // the operator select = the last one OFFERING the operator (GUIDE UPDATE 2026-12-20: a duration row has a unit select after it)
+    if (r.op) { const s = [...dlg().querySelectorAll("select")].filter(x => [...x.options].some(o => o.value === r.op)).pop(); await pickSel(s, r.op, "operator for " + r.l); }
+    if (r.dur) {                                                   // "Case 1 Leg N Duration After Entry": a number box + a unit select
+      const g = dlg(), box = [...g.querySelectorAll("input")].filter(i => vis(i) && i.type !== "checkbox" && i.placeholder !== "Select an option...").pop();
+      await typ(box, r.dur[0], "duration");
+      const us = [...g.querySelectorAll("select")].filter(x => [...x.options].some(o => /^minutes?$/i.test(txt(o)) || /^minutes?$/i.test(o.value))).pop();
+      const o = us && [...us.options].find(o => new RegExp("^" + r.dur[1] + "$", "i").test(txt(o)) || new RegExp("^" + r.dur[1] + "$", "i").test(o.value));
+      if (!o) throw Error("the duration's unit select (hours / minutes / seconds) was not found — set " + r.dur[1] + " by hand");
+      await pickSel(us, o.value, "duration unit");
+    } else if (r.t) {
       const [h, m, s] = r.t.split(":"), last = re => [...dlg().querySelectorAll("input")].filter(i => lab(i).some(x => re.test(x))).pop();
       await typ(last(/^(hour|hh)$/i), h, "time hour"); await typ(last(/^(minute|mm)$/i), m, "time minute"); await typ(last(/^(second|ss)$/i), s, "time second");
     } else if (r.r != null) {
@@ -130,6 +139,8 @@
     if (!g) throw Error("the Add Indicator dialog did not open");
     const cb = g.querySelector('button[aria-label="Clear indicator type"]'); if (cb) { cb.click(); await sleep(200); }
     await choose(inp(g, "Indicator Type"), x.opt, x.search); await until(() => inp(g, "Name"), 1500); await sleep(120);
+    // GUIDE UPDATE 2026-12-20: choosing PV fills Name with "previousValue" a moment later — wait for it, then the name replaces it
+    if (x.pv) { await until(() => (inp(g, "Name") || {}).value, 1000); await sleep(80); }
     if (x.chart) clk(btnIn(g, x.chart), "chart " + x.chart);
     await typ(inp(g, "Name"), x.name, "Name");
     for (const [l, v] of Object.entries(x.fields || {})) { const e = inp(g, l); if (!e) throw Error(x.name + ': no field "' + l + '". Fields here: ' + labels(g)); await typ(e, v, l); }
@@ -150,7 +161,9 @@
       await blank(); const c = g.querySelector('button[aria-label="Clear Field"]'); if (c) { c.click(); await sleep(200); }
       await choose(inp(g, "Field"), x.field, x.field.split(" ")[0]);
     }
-    await blank(); clk(btnIn(g, "Save"), "Save"); await closed(g, x.name);
+    await blank();
+    if (inp(g, "Name") && inp(g, "Name").value !== x.name) await typ(inp(g, "Name"), x.name, "Name (again — the dialog changed it)");
+    clk(btnIn(g, "Save"), "Save"); await closed(g, x.name);
     return "ok " + x.name;
   };
   const legRow = n => {

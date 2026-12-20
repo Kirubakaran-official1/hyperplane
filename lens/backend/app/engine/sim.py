@@ -253,7 +253,40 @@ def trade_path(idx, t, root=None):
                      for i, (L, v) in enumerate(zip(t["legs"], legs))]}
 
 
+class _Share(dict):
+    """cases in parallel: the indicators (and conditions) one case's run worked out, for the others — Run(cache=)'s interface"""
+    def put(self, k, v):
+        self[k] = v
+
+
+def dte_values(mk, which):
+    """Days To Expire (as Quantman): each run day's trading days from that day to the option expiry `which` means on it (0 on the expiry day;
+    NaN where no such expiry is stored), the same for every minute of the day → {"value": (D * N)}"""
+    from ..blocks import trading_days
+    N = getattr(mk, "N", 375)
+    allday = sorted({d.isoformat() if hasattr(d, "isoformat") else str(d) for d in trading_days(mk.idx)} | {d.isoformat() for d in mk.days})
+    pos = {d: i for i, d in enumerate(allday)}
+    out = np.full(len(mk.days) * N, np.nan)
+    for di, d in enumerate(mk.days):
+        e = mk.expiry(di, which) if mk.meta[di] else None
+        if e is None:
+            continue
+        e = e.isoformat() if hasattr(e, "isoformat") else str(e)
+        i, j = pos.get(d.isoformat()), pos.get(e)
+        if j is None:                                             # an expiry past the stored days (a holiday-moved or future date)
+            j = next((k for k, x in enumerate(allday) if x >= e), len(allday))
+        if i is not None and j >= i:
+            out[di * N:(di + 1) * N] = j - i
+    return {"value": out}
+
+
+def _parallel(s):
+    """the quant's cases run in parallel (owner 2026-12-20) — with more than one case"""
+    return (s.get("options") or {}).get("cases") == "parallel" and len(s.get("cases") or []) > 1
+
+
 class Run:
+    _sub = False                                                  # (a case's own run inside cases in parallel)
     def __init__(self, strat, market, lot, cache=None, lean=False, live=None, pins=None):
         self.s, self.mk, self.lot, self.lean = strat, market, lot, lean       # lean: the optimizer's trades (record_lean)
         # Lens Live (owner 2026-12-11: "entry, exit and adjustment on the 1-minute candle; TP, TSL and SL live, tick based"): live = the stop
@@ -266,7 +299,9 @@ class Run:
         self.pins = pins or {}
         self.D = len(market.days)
         self._ikey, self._tc, self._lk = {}, cache, {}
-        self.vals = {ind["id"]: self.indicator(ind, cache) for ind in strat["indicators"]}
+        # cases in parallel (owner 2026-12-20): each case runs on its own (run → _run_parallel) — they share the indicators worked out here
+        self._share = cache if cache is not None else (_Share() if _parallel(strat) else None)
+        self.vals = {ind["id"]: self.indicator(ind, self._share) for ind in strat["indicators"]}
         self._noclk = False
         # the time of day at a candle's close (owner 2026-11-25, "BN 3N - 1 live": Quantman's "time = 15:14" closes at 15:14, on the close of the
         # 15:13 candle) — a condition read at minute u's close sees u + 1 minutes after 09:15
@@ -358,6 +393,8 @@ class Run:
 
     def indicator(self, ind, cache):
         """an indicator's values — from the optimiser's shared cache when another setting already worked out the same one"""
+        if ind["type"] == "dte":                                   # days to expiry (owner 2026-12-20) — from the market's expiry dates
+            return dte_values(self.mk, ind["params"].get("expiry", "current_month"))
         work = (lambda: option_indicator(ind, self.mk)) if ind["source"] == "opt" else \
             (lambda: compute(ind, self.mk.series(ind["source"], ind.get("script")), self.mk.days))
         if cache is None:
@@ -1049,6 +1086,8 @@ class Run:
 
     # ── the run ──
     def run(self, progress=None, held0=None):
+        if _parallel(self.s) and not self._sub:
+            return self._run_parallel(progress, held0)
         N = self.N
         if self.lean and self._kern is not None and progress is None:     # the optimizer's run: the whole day loop on the Rust core
             return self._kern.run_lean()
@@ -1060,6 +1099,29 @@ class Run:
         trades = self._run_days(trades, held, start, end, maxt, progress)
         if self.live is not None and self._held is not None:      # Lens Live: a trade still held at "now" is shown and its entry logged
             trades.append(self.record_open(self._held))
+        return trades
+
+    def _run_parallel(self, progress, held0):
+        """cases in parallel: each case as its own quant (its trades a day, daily targets, positional days), every one from this run's market and
+        indicators; the trades together in time order (the same day: by entry minute, then the case's place), numbered again. Lens Live runs
+        cases in sequence only (paper.paper_ready refuses parallel), so no live / held trade comes here"""
+        if self.live is not None or held0:
+            raise RuntimeError("cases in parallel are not run live")
+        out, n = [], len(self.s["cases"])
+        self.skipped = {}
+        for ci, case in enumerate(self.s["cases"]):
+            r = Run({**self.s, "cases": [case]}, self.mk, self.lot, cache=self._share, lean=self.lean)
+            r._sub, r._tc = True, self._tc                        # (a backtest keeps its trades' curves: no trade cache unless the optimizer's)
+            pr = (lambda f, ci=ci: progress((ci + f) / n)) if progress is not None else None
+            for t in r.run(pr):
+                out.append((t["day"], t.get("em", 0), ci, t))
+            for why, k in (getattr(r, "skipped", None) or {}).items():
+                self.skipped[why] = self.skipped.get(why, 0) + k
+        out.sort(key=lambda x: x[:3])
+        trades = [x[3] for x in out]
+        if not self.lean:
+            for k, t in enumerate(trades):
+                t["no"] = k + 1
         return trades
 
     def _run_days(self, trades, held, start, end, maxt, progress):

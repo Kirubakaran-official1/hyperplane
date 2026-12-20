@@ -33,7 +33,8 @@ import numpy as np
 from . import pfcomp as C
 
 AIMS = {"safest": "Safest — less fall, more Kelly", "protect": "Protect my money first", "grow": "Grow the most", "steady": "Steadiest growth"}
-BUDGETS = {"quick": 100_000, "deep": 10_00_000, "deepest": 1_00_00_000}
+BUDGETS = {"1 lakh": 1_00_000, "5 lakh": 5_00_000, "10 lakh": 10_00_000, "20 lakh": 20_00_000, "30 lakh": 30_00_000, "50 lakh": 50_00_000,
+           "1 crore": 1_00_00_000}
 TRAIN = 0.7
 NA, NB = 16, 128                                                   # made-up years a screen (each normal and rough) · at the optimize step
 CHG_MAX = 4.0                                                      # size changes a month that still count as a decent pace (above = penalised)
@@ -105,7 +106,10 @@ STEPS = {"up_by": [0.25, 0.5], "down_by": [0.25, 0.5, 1.0], "every": [3, 5, 10, 
 SK = list(STEPS)
 # a genome = 13 whole numbers: 0 – 2 up conditions (library index, −1 = none), 3 – 4 down conditions, 5 the up state condition, 6 the down one,
 # 7 – 12 the step settings' indices (up_by, down_by, every, min, max, protect)
-NG = 13
+# 13 kind (0 steps · 1 profit-funded), 14 – 17 the profit-funded numbers' indices (buffer, dd_at, dd_more, cut), 18 de-compounding on (0 / 1)
+FUND = {"buffer": [0, 5, 10, 20, 30], "dd_at": [10, 20, 30, 50, 75], "dd_more": [5, 10, 20, 30], "cut": [25, 50, 75]}
+FK = list(FUND)
+NG = 19
 
 
 class Lib:
@@ -134,6 +138,8 @@ class Lib:
             self.nb[k, :len(ns)] = ns
         self.nbn = np.array([len(x) for x in nb])
         self.enc = C.encode({"src": "pnl", "up_by": 0.25, "down_by": 0.25, "every": 1, "min": 0.25, "max": 1.0}, (self.parsed, []))
+        names = sorted({f for f, _, _ in self.items})
+        self.fam = np.array([names.index(f) for f, _, _ in self.items], np.int64)    # each condition's family (the concept)
 
     def cond(self, k):
         L_, op, R_ = self.items[k][2]
@@ -157,6 +163,8 @@ def strategy_of(lib, g, name="Researched"):
         S["down"].append({"left": a, "op": op, "right": v})
     if S["min"] > S["max"]:
         S["min"] = STEPS["min"][0]
+    if len(g) > 13 and g[13] == 1:                                # profit-funded: the size from the spare profit, de-compounding on the fall
+        S.update(kind="funded", down_on=bool(g[18]), max=C.F_MAX, **{k: FUND[k][int(g[14 + i])] for i, k in enumerate(FK)})   # no top but its ladder's
     return C.check_strategy(S)
 
 
@@ -164,11 +172,13 @@ class Bench:
     """the book, the made-up years, the library's bitsets and the screening"""
     def __init__(self, P, lots1, cap, K, C0, L, seed, threads, lib):
         self.P, self.lots1, self.C0, self.L, self.threads, self.lib = np.ascontiguousarray(P, float), np.asarray(lots1, float), float(C0), float(L), threads, lib
-        self.cap = np.asarray(cap if cap is not None else np.full(len(lots1), 1e15), float)
+        self.cap = C.fill(cap, len(lots1))                          # no market fill unless pfcomp.MARKET_FILL
         self.D = len(P)
         self.n_tr = max(C.BLOCK + 1, int(self.D * TRAIN))
         self.U, self.fmax, self.money1 = C.setup(self.P, self.lots1, C0, L, K, self.cap)
         self.seed, self.core, self.tested, self.sets = seed, C._rust(), 0, {}
+        self.lad = C.ladder_of(self.lots1, self.cap, self.P)
+        self.DM = C.dd_money(self.P, self.lots1, self.U)          # the drawdown money of "Money you need" (profit-funded's 1×)
         self.f0 = np.zeros((3, len(STEPS["max"])))
         self.prm = np.zeros((3, len(STEPS["max"]), 6))
         for a, pk in enumerate(STEPS["protect"]):
@@ -179,6 +189,8 @@ class Bench:
                 self.prm[a, b] = [pr["C0"], pr["L"], pr["U"], pr["floor"], pr["fmax"], pr["money1"]]
 
     def prm_of(self, S):
+        if S.get("kind") == "funded":                              # profit-funded: along the ladder, up to its top (= genes())
+            return C.custom_params(S, self.C0, self.L, self.U, min(C.F_MAX, float(self.lad[0][-1])), self.money1, self.lots1, self.lad, self.DM)
         return C.custom_params(S, self.C0, self.L, self.U, self.fmax, self.money1, self.lots1)
 
     def paths(self, name, n=NA):
@@ -205,22 +217,34 @@ class Bench:
         return self.sets[name]
 
     def genes(self, G):
-        """the genomes as comp.rs reads them (rows of 15 numbers) + each one's params and starting size"""
-        gen = np.zeros((len(G), 15))
+        """the genomes as comp.rs reads them (rows of 21 numbers) + each one's params (7) and starting size"""
+        gen = np.zeros((len(G), 21))
         gen[:, 0:5] = G[:, 0:5]
         gen[:, 5:7] = ST_UP[G[:, 5]]
         gen[:, 7:9] = ST_DN[G[:, 6]]
         for i, k in enumerate(SK[:5]):
             gen[:, 9 + i] = np.asarray(STEPS[k], float)[G[:, 7 + i]]
+        fund = G[:, 13] == 1
+        gen[:, 13] = np.where(fund, C.F_MAX, gen[:, 13])                # profit-funded: no top but its ladder's (= strategy_of)
         gen[:, 12] = np.where(gen[:, 12] > gen[:, 13], STEPS["min"][0], gen[:, 12])
         gen[:, 14] = G[:, 12]
-        return np.ascontiguousarray(gen), np.ascontiguousarray(self.prm[G[:, 12], G[:, 11]]), np.ascontiguousarray(self.f0[G[:, 12], G[:, 11]])
+        gen[:, 15] = fund
+        for i, k in enumerate(FK[1:]):                            # dd_at, dd_more, cut
+            gen[:, 16 + i] = np.asarray(FUND[k], float)[G[:, 15 + i]]
+        gen[:, 19] = G[:, 18]
+        prm = np.zeros((len(G), 7))
+        prm[:, :6] = self.prm[G[:, 12], G[:, 11]]
+        buf = np.asarray(FUND["buffer"], float)[G[:, 14]]
+        prm[:, 6] = np.where(fund, self.money1 + self.DM + buf / 100.0 * self.money1, 0.0)
+        top = float(self.lad[0][-1])
+        prm[:, 4] = np.where(fund, min(C.F_MAX, top), prm[:, 4])
+        return np.ascontiguousarray(gen), np.ascontiguousarray(prm), np.ascontiguousarray(self.f0[G[:, 12], G[:, 11]])
 
     def run(self, G, name, n=NA):
         """the genomes G (rows) on a set of paths → G × npath × 9 (end, low, floor hit, worst fall %, wins Σ / n, losses Σ / n, size changes)"""
         ix, rough, bits = self.paths(name, n)
         gen, prm, f0 = self.genes(G)
-        return self.core.comp_gen(bits, self.lib.K, ix.shape[0], ix.shape[1], gen, prm, f0, self.P, self.lots1, self.cap, ix, rough, self.threads)
+        return self.core.comp_gen(bits, self.lib.K, ix.shape[0], ix.shape[1], gen, prm, f0, self.P, self.lots1, self.cap, ix, rough, self.threads, self.lad)
 
     def fixed(self, name, n=NA):
         """no compounding on the same paths: the starting lots all the way (the modes' "No compounding")"""
@@ -294,11 +318,25 @@ def _random(rg, lib, n):
     G[:, 6] = np.where(rg.random(n) < 0.5, rg.integers(1, len(STATE_DN), n), 0)
     for i, k in enumerate(SK):
         G[:, 7 + i] = rg.integers(0, len(STEPS[k]), n)
+    G[:, 13] = rg.integers(0, 2, n)                               # half of them profit-funded
+    for i, k in enumerate(FK):
+        G[:, 14 + i] = rg.integers(0, len(FUND[k]), n)
+    G[:, 18] = (rg.random(n) < 0.8).astype(np.int64)
     return _repair(G)
 
 
+# owner 2026-12-18: "the profit-based compound as the condition need to be met + profit … the research must happen based on this" — every
+# genome is profit-funded (it compounds only when its conditions hold AND the spare profit pays for it; de-compounds on the fall) with at
+# least one condition. False = both kinds, as before.
+# owner, later: "bring the option — normal compound and profit-based compound": the research's KIND = "funded" (the default) or "steps"
+# (compound / de-compound by fixed steps when the conditions hold); set per research (each engine job is its own process)
+KIND = "funded"
+
+
 def _repair(G):
-    none = (G[:, 0] < 0) & (G[:, 1] < 0) & (G[:, 2] < 0) & (G[:, 5] == 0)
+    if KIND in ("funded", "steps"):
+        G[:, 13] = 1 if KIND == "funded" else 0
+    none = (G[:, 0] < 0) & (G[:, 1] < 0) & (G[:, 2] < 0) & (G[:, 5] == 0)   # always a condition to compound on
     G[none, 5] = 1                                               # no condition to step up at all = "at a new high"
     mn = np.asarray(STEPS["min"])[G[:, 10]]
     mx = np.asarray(STEPS["max"])[G[:, 11]]
@@ -334,13 +372,48 @@ def _mutate(rg, lib, G):
                 G[idx, c] = rg.integers(0, len(STATE_UP), len(idx))
             elif c == 6:
                 G[idx, c] = rg.integers(0, len(STATE_DN), len(idx))
-            else:
+            elif c <= 12:
                 G[idx, c] = np.clip(G[idx, c] + rg.choice([-1, 1], len(idx)), 0, len(STEPS[SK[c - 7]]) - 1)
+            elif c == 13 or c == 18:                              # the kind / de-compounding on: flipped now and then
+                G[idx, c] = np.where(rg.random(len(idx)) < 0.3, 1 - G[idx, c], G[idx, c])
+            else:
+                G[idx, c] = np.clip(G[idx, c] + rg.choice([-1, 1], len(idx)), 0, len(FUND[FK[c - 14]]) - 1)
     return _repair(G)
 
 
 def _cross(rg, A, B_):
     return _repair(np.where(rg.random(A.shape) < 0.5, A, B_))
+
+
+def _concept(lib, G):
+    """a genome's concept = the family of its first compound condition × the family of its first de-compound condition"""
+    up = np.where(G[:, 0] >= 0, lib.fam[np.maximum(G[:, 0], 0)], -1)
+    dn = np.where(G[:, 3] >= 0, lib.fam[np.maximum(G[:, 3], 0)], -1)
+    return (up + 1) * 1000 + (dn + 1)
+
+
+def _niche(lib, G, J, n, share=0.12):
+    """the best n of G (by J, unique) with no concept above `share` of them while others wait — the search keeps many concepts alive
+    (owner 2026-12-18: "1,000s of concepts for compound and de-compound … you only explore a little")"""
+    o = np.argsort(-J, kind="stable")
+    G, J = G[o], J[o]
+    _, first = np.unique(G, axis=0, return_index=True)
+    first = np.sort(first)
+    G, J = G[first], J[first]
+    key = _concept(lib, G)
+    cap_ = max(3, int(share * n))
+    seen, take, rest = {}, [], []
+    for i, k in enumerate(key):
+        if seen.get(k, 0) < cap_:
+            seen[k] = seen.get(k, 0) + 1
+            take.append(i)
+        else:
+            rest.append(i)
+        if len(take) >= n:
+            break
+    idx = np.array((take + rest)[:n], np.int64)
+    idx = idx[np.argsort(-J[idx], kind="stable")]
+    return G[idx], J[idx]
 
 
 def _uniq(G):
@@ -360,7 +433,12 @@ def _neighbours(lib, g):
                     h[c] = x
                     out.append(h)
             continue
-        top = (len(STATE_UP) if c == 5 else len(STATE_DN) if c == 6 else len(STEPS[SK[c - 7]])) - 1
+        if c == 13 or c == 18:
+            h = g.copy()
+            h[c] = 1 - h[c]
+            out.append(h)
+            continue
+        top = (len(STATE_UP) if c == 5 else len(STATE_DN) if c == 6 else len(STEPS[SK[c - 7]]) if c <= 12 else len(FUND[FK[c - 14]])) - 1
         for d in (-1, 1):
             if 0 <= g[c] + d <= top:
                 h = g.copy()
@@ -380,14 +458,21 @@ def seed_genomes(lib, S):
     for i, k in enumerate(SK):
         vals = STEPS[k]
         g[7 + i] = vals.index(S[k]) if k == "protect" and S[k] in vals else 1 if k == "protect" else int(np.argmin([abs(x - S[k]) for x in vals]))
+    g[13] = 1 if S.get("kind") == "funded" else 0
+    for i, k in enumerate(FK):
+        g[14 + i] = int(np.argmin([abs(x - float(S.get(k, FUND[k][1]))) for x in FUND[k]]))
+    g[18] = 1 if S.get("down_on", True) else 0
     return _repair(g[None, :])
 
 
-def research(P, lots1, days, C0, L, cap, K, aim="safest", budget=BUDGETS["quick"], threads=1, progress=None, seed=7, modes=None, seed_strategy=None):
-    """the whole research → the report (see the module's docstring). progress(fraction, text) → False stops it"""
+def research(P, lots1, days, C0, L, cap, K, aim="safest", budget=BUDGETS["1 lakh"], threads=1, progress=None, seed=7, modes=None, seed_strategy=None,
+             kind="funded"):
+    """the whole research → the report (see the module's docstring). progress(fraction, text) → False stops it. kind = "funded" | "steps" """
+    global KIND
+    KIND = kind if kind in ("funded", "steps") else "funded"
     t0 = time.time()
     aim = aim if aim in AIMS else "safest"
-    budget = int(max(1000, min(budget, BUDGETS["deepest"])))
+    budget = int(max(1000, min(budget, BUDGETS["1 crore"])))
     if C._rust() is None:
         raise C.Bad("The compound research needs the Rust engine, which is not loaded here")
     own_up, own_dn, seeded = [], [], None
@@ -434,44 +519,74 @@ def research(P, lots1, days, C0, L, cap, K, aim="safest", budget=BUDGETS["quick"
     seed_j = float(J[0]) if seeded is not None else None
     journey.append({"step": "research", "tested": B.tested, "best": round(float(pj[0]), 4)})
 
-    # 2 · mutation — the genetic search until 90 % of the budget
+    # 2 · the deep search in ROUNDS (owner 2026-12-18: "try some, mutate, then again mutate, then optimize … then bring the best"): each round =
+    # a fresh wide look + the elites so far mutated again → the genetic mutation for its share of the budget → the round's best optimized one
+    # setting at a time → the elites. The population keeps many concepts (_niche), so it never narrows to one idea.
+    R = 2 if budget <= 1_00_000 else 3 if budget <= 5_00_000 else 4 if budget <= 20_00_000 else 6
+    elite, ej = pop[:0], pj[:0]
     stale, best, restarts = 0, float(pj[0]), 0
-    while B.tested < budget * 0.9:
-        if stale >= 25:                                           # stuck: keep the best 5 %, the rest new — the whole depth keeps searching
-            keep_n = max(8, pop_n // 20)
-            fresh = _uniq(np.vstack([_random(rg, lib, pop_n), _mutate(rg, lib, pop[:keep_n].repeat(4, axis=0))]))
+    for rnd in range(R):
+        end_at = budget * 0.85 * (rnd + 1) / R
+        if rnd > 0:                                               # a new round: fresh + the elites mutated again (and again)
+            m1 = _mutate(rg, lib, elite.repeat(max(2, pop_n // max(1, 2 * len(elite))), axis=0))
+            fresh = _uniq(np.vstack([_random(rg, lib, pop_n), m1, _mutate(rg, lib, m1)]))
             fj = score(fresh)
-            allg, allj = np.vstack([pop[:keep_n], fresh]), np.concatenate([pj[:keep_n], fj])
-            o = np.argsort(-allj, kind="stable")[:pop_n]
-            pop, pj, stale, restarts = allg[o], allj[o], 0, restarts + 1
-            say(f"Mutating — a fresh start ({restarts}), {B.tested:,} tested")
-            continue
-        k_ = min(pop_n, int(budget * 0.9) - B.tested)
-        if k_ < 50:
-            break
-        t = rg.integers(0, len(pop), (k_, 3))
-        pa = t[np.arange(k_), np.argmax(pj[t], axis=1)]
-        t = rg.integers(0, len(pop), (k_, 3))
-        pb = t[np.arange(k_), np.argmax(pj[t], axis=1)]
-        kids = np.where((rg.random(k_) < 0.7)[:, None], _cross(rg, pop[pa], pop[pb]), pop[pa])
-        kids = _mutate(rg, lib, kids)
-        imm = max(1, k_ // 10)                                   # newcomers keep the search wide
-        kids[-imm:] = _random(rg, lib, imm)
-        kids = _uniq(kids)
-        kj = score(kids)
-        allg, allj = np.vstack([pop, kids]), np.concatenate([pj, kj])
-        o = np.argsort(-allj, kind="stable")
-        allg, allj = allg[o], allj[o]
-        _, first = np.unique(allg, axis=0, return_index=True)
-        keep = np.sort(first)[:pop_n]
-        pop, pj = allg[keep], allj[keep]
-        stale = 0 if pj[0] > best + 1e-6 else stale + 1
-        best = max(best, float(pj[0]))
-        gens.append(round(float(pj[0]), 4))
-        say(f"Mutating — generation {len(gens)}, {B.tested:,} tested")
-    journey.append({"step": "mutation", "tested": B.tested, "best": round(best, 4), "generations": len(gens), "restarts": restarts})
+            pop, pj = _niche(lib, np.vstack([pop, fresh, elite]), np.concatenate([pj, fj, ej]), pop_n)
+            stale = 0
+            say(f"Round {rnd + 1} of {R} — a fresh look + the best so far mutated again, {B.tested:,} tested")
+        g0 = len(gens)
+        while B.tested < end_at:
+            if stale >= 25:                                       # stuck: keep the best 5 %, the rest new
+                keep_n = max(8, pop_n // 20)
+                fresh = _uniq(np.vstack([_random(rg, lib, pop_n), _mutate(rg, lib, pop[:keep_n].repeat(4, axis=0))]))
+                fj = score(fresh)
+                pop, pj = _niche(lib, np.vstack([pop[:keep_n], fresh]), np.concatenate([pj[:keep_n], fj]), pop_n)
+                stale, restarts = 0, restarts + 1
+                say(f"Round {rnd + 1} — a fresh start ({restarts}), {B.tested:,} tested")
+                continue
+            k_ = min(pop_n, int(end_at) - B.tested)
+            if k_ < 50:
+                break
+            t = rg.integers(0, len(pop), (k_, 3))
+            pa = t[np.arange(k_), np.argmax(pj[t], axis=1)]
+            t = rg.integers(0, len(pop), (k_, 3))
+            pb = t[np.arange(k_), np.argmax(pj[t], axis=1)]
+            kids = np.where((rg.random(k_) < 0.7)[:, None], _cross(rg, pop[pa], pop[pb]), pop[pa])
+            kids = _mutate(rg, lib, kids)
+            imm = max(1, k_ // 10)                               # newcomers keep the search wide
+            kids[-imm:] = _random(rg, lib, imm)
+            kids = _uniq(kids)
+            kj = score(kids)
+            pop, pj = _niche(lib, np.vstack([pop, kids]), np.concatenate([pj, kj]), pop_n)
+            stale = 0 if pj[0] > best + 1e-6 else stale + 1
+            best = max(best, float(pj[0]))
+            gens.append(round(float(pj[0]), 4))
+            say(f"Round {rnd + 1} of {R} — mutating, generation {len(gens)}, {B.tested:,} tested")
+        journey.append({"step": "mutation", "round": rnd + 1, "tested": B.tested, "best": round(best, 4), "generations": len(gens) - g0})
+        # the round's best of different concepts, optimized one setting at a time
+        cand, cj = _niche(lib, pop, pj, 6, share=0.2)
+        opt_g, opt_j = [], []
+        for g, gj in zip(cand, cj):
+            g, gj = g.copy(), float(gj)
+            for _ in range(4):
+                nb = _neighbours(lib, g)
+                if not len(nb):
+                    break
+                nj = score(nb)
+                j = int(np.argmax(nj))
+                if nj[j] <= gj + 1e-9:
+                    break
+                g, gj = nb[j].copy(), float(nj[j])
+            opt_g.append(g)
+            opt_j.append(gj)
+        say(f"Round {rnd + 1} of {R} — optimized its best, {B.tested:,} tested")
+        elite, ej = _niche(lib, np.vstack([elite, np.array(opt_g), pop[:40]]), np.concatenate([ej, opt_j, pj[:40]]), 120, share=0.1)
+        pop, pj = _niche(lib, np.vstack([pop, np.array(opt_g)]), np.concatenate([pj, opt_j]), pop_n)
+        best = max(best, float(np.max(opt_j)))
+        journey.append({"step": "optimize", "round": rnd + 1, "tested": B.tested, "best": round(best, 4)})
+    pop, pj = _niche(lib, np.vstack([elite, pop]), np.concatenate([ej, pj]), pop_n)
 
-    # 3 · optimize — the best 400 on 8 × more made-up years, then the best 5 one setting at a time while it helps
+    # 3 · the final optimize — the best 400 (of many concepts) on 8 × more made-up years, then the best 5 one setting at a time while it helps
     say("Optimizing the best on 8 × more made-up years")
     FSB = B.fixed("B", NB)
     top = pop[:400]
@@ -496,14 +611,20 @@ def research(P, lots1, days, C0, L, cap, K, aim="safest", budget=BUDGETS["quick"
     allj = np.concatenate([[j for j, _ in better], JB]) if better else JB
     o = np.argsort(-allj, kind="stable")
     top = _uniq(allg[o])
-    journey.append({"step": "optimize", "tested": B.tested, "best": round(float(allj[o][0]), 4)})
+    journey.append({"step": "optimize", "round": "final", "tested": B.tested, "best": round(float(allj[o][0]), 4)})
 
     # 4 · the proof — the finalists on the general engine
     say("The proof: the whole history, the days the search never saw, 4 periods and 1,000 made-up years")
     mon = _months(days)
     fixed = fixed_row(B, days, mon)
     rows, seen = [], set()
-    cands = list(top[:60])
+    key_, per, cands = _concept(lib, top), {}, []                 # the finalists: at most 3 of one concept (compound × de-compound family)
+    for g, k in zip(top, key_):
+        if per.get(k, 0) < 3:
+            per[k] = per.get(k, 0) + 1
+            cands.append(g)
+        if len(cands) >= 60:
+            break
     if seeded is not None:                                       # the saved strategy itself, for the comparison
         cands.append(None)
     for g in cands:

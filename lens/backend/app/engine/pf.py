@@ -805,6 +805,31 @@ def advise(cx, quants, g0, goal_sets, now, m_now, m_now_u, auto, play, prof, sid
 
 
 # ── the analysis ──
+def compound_for(P, base_lots, days, mon, capital, limit, cap, KM, settings, quants, threads=1, base=None):
+    """the report's `compound` for 1× = base_lots: every way to grow (pfcomp.run), your compound strategy with its proof, why the mix may stop
+    growing. The analysis calls it with the goal's lots; the page again with the lots of its table (owner 2026-12-18: "based on the base lot
+    size do the compound … if I change the lot size, re-analyse the compound for the new lots")"""
+    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM)
+    if comp:
+        comp["base"] = base
+        comp["lots1"] = [int(x) for x in base_lots]
+        if settings.get("compound_rules"):                                     # your compound strategy (owner 2026-12-18), tested the same way
+            try:
+                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"], threads=threads)
+                from . import pfresearch                                   # the same proof as the research, and whether it fades lately
+                pfresearch.assess(P, base_lots, cap, KM, capital, limit, settings["compound_rules"], days, comp["custom"], threads=threads)
+            except pfcomp.Bad as e:
+                comp["custom_error"] = str(e)
+        comp["market_bound"] = bool(comp["fmax"] <= 1.0)              # the book can not grow without its risk bending (see pfcomp.fmax_of)
+        on_ = base_lots > 0
+        if on_.any():                                                   # which quant stops the mix growing (its market fill ÷ its lots is the smallest)
+            ratio = np.where(on_, cap / np.where(on_, base_lots, 1), np.inf)
+            jb = int(np.argmin(ratio))
+            if pfcomp.MARKET_FILL and np.isfinite(ratio[jb]) and cap[jb] < INF:
+                comp["bound_by"] = {"id": quants[jb]["id"], "name": quants[jb]["name"], "lots": int(base_lots[jb]), "cap": int(cap[jb])}
+    return comp
+
+
 def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, others=(), caps_of=None, scanned=None):
     t0 = t0 or time.monotonic()
     tick = (lambda f, msg: progress(f, msg)) if progress else (lambda f, msg: True)
@@ -936,25 +961,7 @@ def analyse(c, quants, settings, n_trials, threads=1, progress=None, t0=None, ot
                       [f"Q{q['id']}" for q in quants], cap)
     tick(0.988, "Compounding — every mode on your history and 1,000 made-up years")
     base_lots = np.array(g0["lots"], float)                                   # 1× = the lots your capital supports (the saved goal's)
-    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM)
-    if comp:
-        comp["base"] = g0["key"]
-        comp["lots1"] = [int(x) for x in base_lots]
-        if settings.get("compound_rules"):                                     # your compound strategy (owner 2026-12-18), tested the same way
-            try:
-                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"], threads=threads)
-                from . import pfresearch                                   # the same proof as the research, and whether it fades lately
-                pfresearch.assess(P, base_lots, cap, KM, capital, limit, settings["compound_rules"], days, comp["custom"], threads=threads)
-            except pfcomp.Bad as e:
-                comp["custom_error"] = str(e)
-        nxt = pfcomp.lots_at(base_lots, np.array([2.0]), cap)[0]               # can the market fill twice these lots at all?
-        comp["market_bound"] = bool(comp["fmax"] <= 1.0)              # the book can not grow without its risk bending (see pfcomp.fmax_of)
-        on_ = base_lots > 0
-        if on_.any():                                                   # which quant stops the mix growing (its market fill ÷ its lots is the smallest)
-            ratio = np.where(on_, cap / np.where(on_, base_lots, 1), np.inf)
-            jb = int(np.argmin(ratio))
-            if np.isfinite(ratio[jb]) and cap[jb] < INF:
-                comp["bound_by"] = {"id": quants[jb]["id"], "name": quants[jb]["name"], "lots": int(base_lots[jb]), "cap": int(cap[jb])}
+    comp = compound_for(P, base_lots, days, mon, capital, limit, cap, KM, settings, quants, threads, g0["key"])
     tick(0.99, "When to scale up")
     scale = pfscale.run(P, np.array(g0["lots"], float), days, mon, first, limit, capital, cap, now)
     if scale is not None:

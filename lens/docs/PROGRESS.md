@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-18_
+_Last updated: 2026-12-20_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -11,6 +11,13 @@ _Last updated: 2026-12-18_
 - **Server** (production, live trading): Oracle Always Free, `ubuntu@130.210.46.117`, `~/hyperplane`, https://lens.quantfriday.in.
   Deploy: owner pushes from his PC → on the server `cd ~/hyperplane && git pull && bash lens/deploy/deploy.sh`.
   Before any restart / deploy: no optimization running (Lens → Quants), and not during a market session (lens-live).
+
+
+## NEXT (owner 2026-12-20: "mutation everywhere at full speed … convert everything to Rust")
+- **Genetic optimization (smartauto) quick tests onto Rust threads**: today forked Python processes sized by free memory (1 core in a 6 GB
+  test; the 1-crore O2017 killed for memory on the 15 GB engine). Plan: "feel each number" as one sweep over the knobs (`Plan.many`),
+  "remove a condition" via switched-off terms (rmtab, as the adjustment mutation) — rows gated = the Python engine; Python the backup.
+- Kernel next steps (each ~9 % now): leg opening (pick memo misses), the row stats, `price` / `leg_value`, the formula maths.
 
 ## NEXT (owner 2026-12-15 — plan approved: `C:\Users\Kirubakaran S\.claude\plans\jazzy-chasing-wave.md`, 8 phases; phases 1 + 3–5 (first version) done)
 - **Portfolio intelligence — next ideas** (not asked yet): a portfolio-wide fitness inside the genetic mutation (today the finder works pair by
@@ -23,6 +30,15 @@ _Last updated: 2026-12-18_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-19 **Adjustment Research mutation on Rust** (adjplan.py, core 31: adjustment gates + switched-off terms): 10 lakh 40 min → ~6 min;
+  40 random candidates must equal the Python engine before Rust is used. 1 crore ≈ 1 h — the kernel per backtest is the next step.
+- 2026-12-18 **Portfolio manager round 11**: profit-funded compounding with de-compounding (Python + Rust bit for bit, research genomes, live with
+  its ladder of lots), the analysis's Profit-funded row, compounding from the Lots table (Re-analyse for these lots), saved compound strategies
+  (open / use / rename / duplicate / delete), old research deletable, research depths 1 L – 1 Cr, compound / de-compound wording, modern controls.
+  Then: the market fill removed from compounding (every quant × the size), the research only profit-funded with conditions, and the deep
+  search in rounds (fresh + mutate again + optimize, many concepts kept) — portfolio 60: ₹3.91 Cr vs ₹2.52 Cr, a smaller worst fall, safe.
+  Then: the compounding transaction table, View details / How it works, research kind + Improve which one, Compare rebuilt as cards + one chart + tabs.
+  Then: profit-funded size = account ÷ the page's “Money you need”; no 20× top (1,000 lots a deployment is the limit); every rule listed with ₹.
 - 2026-12-18 **Portfolio manager round 10**: the deep portfolio research (which of all your quants + lots, to 1 crore on Rust, with a fair unseen-days
   proof); compounding grows every quant the same way (the mix never bends); the live compounder counts every trading day; the account Kelly that
   does not move with size; a 3-year forward stress test with fades (42 checks) and a live forward on the simulated broker.
@@ -270,3 +286,23 @@ _Last updated: 2026-12-18_
 - Lens = Quantman exactly; never invent trading rules. Rust first, Python the gated backup; output quality never traded for speed.
 - Tests never place real orders or call real Fyers beyond minimal diagnostics.
 - Every change: its section in CLAUDE.md + this file updated.
+
+- 2026-12-19: Quants page search finds a quant by its id (Q12 / 12 / "Q12, Q45"); lens-web rebuilt on the laptop. Not committed / deployed.
+- 2026-12-19: Q447 rebuilt as Q757 without the SAR direction output (same 89 trades / profit / DD). 10 more old quants read `direction` (436, 438–444, 446, 454) — offered to rebuild.
+- 2026-12-20: Optimizer refused long number names ("knobs › 2 › label … at most 80 characters") — KnobIn.label limit 80 → 300, page cuts at 300; lens-api + lens-web rebuilt (laptop, not deployed).
+- 2026-12-20: Adjustment Research mutation starved Rust (O2014 ~3 new versions a generation, 2.7 of 16 cores) — generations bred until full of new versions, pipelined with Rust on a thread, Python random for breeding, hall kept at 400; 10 lakh job 2014 request: mutation ~1,960/s, whole run 8.4 min. Live engine restarted (laptop, not deployed).
+- 2026-12-20: Rust kernel 1.5 – 2× faster, results identical (perf-profiled): adjustment research 2 lakh 112.6 → 56.4 s, genetic mutation 3 lakh 138.9 → 100.9 s; every gate passes; laptop engine rebuilt (not deployed). Genetic optimization's Python quick tests = next.
+- 2026-12-20: Previous value at most 5 candles back in Lens (as Quantman): saving a quant reading further is refused (older ones still run — Q447 / Q757 read 10); builder 1 – 5; 10-candle ready-made formulas removed; Qubit plan caps PV at 5 ("… Prev 5" + NOTES), fills Parabolic SAR and duration rows, name check; guide v5. Laptop rebuilt, not deployed. Server quants not checked for > 5 back.
+- 2026-12-20: Q739 vs Qubit analysed (no engine change): same dates Lens 134 / ₹1.62 L vs Qubit 150 / ₹1.54 L, 98 of 112 shared days identical; the gap = Qubit's indicators starting at its own start date (no value = 0: its first ~3 months) + index-data differences at thresholds. Owner: don't overfit — only general rules.
+- 2026-12-20: look-back confirmed (warm-up moves the start date; no change). Q781 built = Q757 NIFTY till 11:00 + Q779 BANKNIFTY from 11:00 (254 trades, ₹2.73 L, DD ₹2,460); open: a case rule "only if the cases above did not trade today" (22 BN trades affected) — asked.
+- 2026-12-20: Cases in sequence (default) / in parallel — backtests, optimizer, searches; Lens Live refuses parallel for now. Q782 = Q758 NIFTY till 11:00 + Q778 BANKNIFTY from 11:00 (209 trades, ₹2.93 L, DD ₹2,877). Laptop rebuilt, not deployed.
+- 2026-12-20: manual optimizer: Signal levels + adjustment legs' SL/TP/trail; Q783 (Q757+Q779) and Q784 (Q758+Q778) replace Q781/Q782 (deleted). Open: multi-case in the genetic searches.
+- 2026-12-20: Q785 = Q757 (NIFTY) + Q778 (BANKNIFTY), same build as Q783 / Q784 (combo_build.py A_ID=757 B_ID=778).
+- 2026-12-20: Q786 = Q758 (NIFTY) + Q779 (BANKNIFTY), same build (240 trades, ₹2.57 L, DD ₹3,143).
+- 2026-12-20: Portfolio page: an "On" tick box per quant (portfolio.jsx `off` set) — a quant ticked off is left out of the curve, tiles, table totals and the moves-together card; at least one stays on. lens-web rebuilt.
+- 2026-12-20: Q787 = Qubit "BN CE OVERNIGHT copy-1" (BTST, 1 lot, scratchpad bn_btst.py): 68 trades ₹2,03,560 vs Qubit 67 ₹2,02,311 (÷10 lots); 66 same days, same entry minute + strike on nearly all. Qubit's Case 1 ("Days To Expire = 0" → next month) is not in Lens: its 3 expiry-day trades differ (Lens buys the current month and closes at 15:24). Offered: a Days-to-expiry condition.
+- 2026-12-20: Days to expiry condition (indicator "dte") + Copy / Paste on every condition box (indicators come along). BANKNIFTY next-month options not stored → load in the data console for Q787's Case 1. Laptop rebuilt.
+- 2026-12-20: O2050 failed (KeyError) — adjres.vals_of looked a knob up by its full label, but optimise.check_knobs cuts labels at 80 characters (a long own-adjustment condition text). Now matched on the cut label, each number once; O2050's request runs (test 20,000). Engine rebuilt.
+- 2026-12-20: Portfolio intelligence → Lots by quant: "Remove from portfolio" per quant (pm.jsx removeQuant: asked first, saved, analysed again; the quant / backtests / live deployments stay; at least one quant). "can't start at these lots" on the compounding cards = capital below the money the lots need (₹1 L vs ₹2.81 L) — explained, no change.
+- 2026-12-20: Portfolio money in trades: pm.quant_days counted every leg of a trade added up; now the most its legs hold at the same moment (legs' entry / exit day + minute; a leg closing frees its money before one opening that minute). Q794 PE 3N ₹46,713 → ₹32,613, Q737 reverse trade ₹38,697 → ₹29,610; one-leg quants unchanged. Re-analyse a portfolio to see it. lens-api / engine rebuilt.
+- 2026-12-20: Portfolio lots: Save as my lots now also sets the portfolio's opening choice to "now" (Your lots; main.py accepts goal "now"), and Your lots read the saved sizes (lens_portfolios.quants) even before the next analysis — they looked lost on reload because the table opened on Balanced. Portfolio 216 set to open on Your lots. Remove from portfolio is now a visible button.

@@ -4591,3 +4591,316 @@ handles that … a bugless product, because it is money".
   analysis' `compound.v` 4, the research `v` 4 (older ones are marked on the page). `pfcomp_prop_unit.py` rewritten for the rule (200 random
   books: the risk stays spread at every reachable size; no market limit → exact).
 
+## 2026-12-18 (round 11): profit-funded compounding with de-compounding (Rust), compounding from the Lots table, saved compound strategies (CRUD), modern controls
+Owner: "increase the portfolio based on the investment equally … compound only from the profit money (after the drawdown + buffer) + a condition
+met … little profit, compound less; more profit, more"; then "bring the de-compounding as the feature — drawdown limit crossed → de-compound,
+if it continues, continue … like the compound"; "all the engine with the Rust"; "research options 5 L, 20 L, 30 L, 50 L"; "the compound UI looks
+old school"; "the Lots by quant table — take its lots as the source … I change the lot size sometimes → re-analyse the compound for the new lots
+(milliseconds) … the complete CRUD for the compound quants, now I can't delete the old one … a proper window … say compound and de-compound,
+not entry and exit".
+- **Profit-funded** (`pfcomp.Funded`, Rust `comp.rs FAcct` / `Ladder` / `account_funded`, core VERSION 30): strategy `kind: "funded"`
+  (else "steps"), fields `buffer` 0 – 50 % (std 10), `dd_at` 10 – 100 % of the limit (std 20 in the analysis row, 50 for a hand-made one), `dd_more`
+  5 – 100 (std 10 / 25), `cut` 5 – 75 % (std 50 / 25), `down_on`. N1 = money1 + U + buffer % × money1 = the money one more 1× needs (in trades + a bad
+  3 months + the buffer); affordable size = 1 + (account − capital) ÷ N1; at most every `every` days and only when the up conditions (optional)
+  hold, it moves up the ladder to the affordable rung. De-compounding: once the fall from the high reaches dd_at % of the limit (the limit grows
+  with the account), and again after every dd_more % more, down to what the money pays for, by at least cut %; the down conditions (optional) cut
+  the same way; a new high re-arms it. The floor, the cushion cap and the money rule stay on every rung.
+- **The ladder** (`pfcomp.ladder_of`, built in Python, passed to Rust as data): sizes 0.25, 0.30 … (step `LSTEP` 0.05), each rung = whole lots of
+  every quant × the size; a quant at its market fill waits there (caps floored to whole lots); above 1× a quant whose share of the risk would pass
+  max(¼, its 1× share) + 3 points waits while the others go on (never below the rung under it); a rung whose whole lots still break a rule — any
+  quant, a group of look-alikes above max(40 %, its 1× share) + 3 points, the diversification ratio under 90 % of the 1× one — is skipped. So it can
+  go past `fmax_of` (portfolio 9-quant book: 2.4× vs 2.25×) while every rung keeps the spread. `pfcomp_prop_unit.py` checks every rung of 200
+  random books (found two bugs on the way: the first version stopped at the first rounding blip — 1.55× — and fractional caps let a trim go one
+  lot under the rung below).
+- **Rust**: `lc_comp` / `lc_comp_gen` gained the ladder (`nk, lfs, llots, le`), `PW` 7 (prm + N1), the genome `GL` 21 (cols 15 – 19 kind, dd_at,
+  dd_more, cut, down_on). `pfcomp_rust_unit.py`: 336 / 336 bit for bit with funded strategies mixed in (conditions or none, de-compounding on/off).
+- **The analysis** (`pfcomp.run`) has a 6th row `funded` "Profit-funded" (`FUNDED_STD`: buffer 10, dd_at 20, dd_more 10, cut 50, every 5, up to the
+  ladder's top, Aggressive floor = capital − your limit), recommended when safe and best; `PRESETS["funded"]` to edit it. `pf.compound_for` = the analysis's compound
+  part (modes + your strategy + proof + bound_by), used by the analysis and by the lots route.
+- **Research**: genomes are either kind (`FUND` grid, half funded), `Bench.prm_of` passes the ladder (fmax = its top); `BUDGETS` 1 L, 5 L, 10 L,
+  20 L, 30 L, 50 L, 1 Cr (compound research); the deep research 5 L, 10 L, 20 L, 30 L, 50 L, 1 Cr (`pfdeep.BUDGETS`).
+- **Live**: mode `funded` (deploy dialog, the Live portfolio card) and a saved funded strategy (`custom`): `_pm_compound` stores the ladder as
+  lists in `params.ladder` and the quant order `ids`; `pfwatch.compound` rebuilds it, replays every trading day with `pfcomp.compounder`, and
+  each deployment's lots = the rung's lots for its quant. Inbox: "spare profit paid for a bigger size" / "the fall from the high —
+  de-compounding". `pfcomp_live_unit.py` +6 checks (grown from profit, cut after the fall, live = tested, lots = rung, the note).
+- **Compounding from the Lots table** (`POST /api/portfolios/{pid}/compound/lots` {lots: {qid: n}}): `pf.compound_for` again with 1× = the table's
+  lots on the stored day profits (~0.5 s), written into the analysis (`bt_runs.result.compound`), so the research, your strategy's test and the
+  page all read them (`book_of`). The compound card says "Compounding from the table's lots: 1× = …"; changed lots → "Re-analyse for these lots"
+  (`#pm-comp-reanalyse`). Refused: an unknown quant, > 1,000 lots, no lots.
+- **Saved compound strategies** (settings `compound_saved` [{id, name, strategy, saved_at, sum}], `compound_active`; `compound_rules` = the active
+  one, read by the deploy dialog, live and the next analysis; a portfolio with only `compound_rules` shows it as entry 1). Save in the builder =
+  new (`sid` back) or "Save changes" over the opened one; `GET /api/portfolios/{pid}/compound/saved`, `POST …/saved/{sid}` {action rename | use |
+  duplicate | delete} (≤ 30). Window "My compound strategies" (`SavedWindow`, `#pm-saved`): Open (into Build your own), Use, Rename, Duplicate,
+  Delete, "In use", its result. The page's own save keeps them (pm_update + adopt carry `compound_saved` / `compound_active`). An old compound or
+  deep research can be deleted (`bt_action` delete now also `compres`, `pfdeep`; `#pm-cres-del`, `#pm-deep-del`). Test `pm_saved_unit.py` (16).
+- **Words**: Compound when / De-compound when (builder), "compounded n× · de-compounded n×", strategy sentences "Compound ×… when …; de-compound
+  ×… when …", the builder's kinds "Compound by conditions" / "Profit-funded".
+- **Modern controls** (`app.css.js`): `.pm-seg` (a soft track, the selected one a raised pill — every switch on the portfolio page), `.pm-choice`
+  cards (aim / depth with the time each takes, `.pm-choices`), `.pm-ctl` panel, `.pm-kind`, `.pm-fund`, `.pm-base`, the saved window rows.
+- **Portfolio 60** (₹25 L, limit ₹5 L, Jun 2022 – Jun 2026 — the data's span, not 5 years): the first prototype's ~₹7.5 Cr grew the quants with
+  room past the others (the mix bent). With every rung kept diversified the ladder ends at 1.4× (Q437 at its fill of 25 lots, another at 32):
+  ₹3.17 Cr vs ₹2.52 Cr without compounding, compounded 3 times, no de-compounding needed on the real days, worst fall 3.55 % vs 3.34 %.
+  The standard row's floor is Aggressive (capital − the whole limit): with the Balanced floor 32 % of the made-up years ended under the start
+  (the cushion held barely one bad 3 months, a dip took the size to 0), with Aggressive 2.8 % (rough 17 %) — still just over the 2 % safety
+  rule, so marked not safe there; the 9-quant book: 1.0 %, safe, ₹4.71 Cr, up to 2.4×.
+- **Later the same day (owner: "remove the market fill concept completely — no market fill, no restriction"; "the profit-based compound as
+  the condition + profit … the research must be based on this … 1,000s of concepts for compound and de-compound — you explore very little …
+  try some, mutate, then mutate again, then optimize, then bring the best")**:
+  - `pfcomp.MARKET_FILL = False` + `pfcomp.fill(cap, n)`: every compounding path (the modes `run`, `run_custom`, `fmax_of`, `ladder_of`,
+    `evaluate`, `book_of`, the research's `Bench`, live `_pm_compound` — its `cap` stored `{}`) grows every quant exactly with the size, at most
+    1,000 lots a deployment (`fmax` = 1,000 lots of the largest quant, ≤ 20×). `pf.compound_for` names `bound_by` only with the fill on; the page's
+    old "can not grow … market fills" note now says the result was made with the fill and offers "Re-analyse for these lots". The goal lots /
+    the "Fills" column / the deep research still use the market fill (portfolio sizing, not compounding). `pfcomp_prop_unit.py` runs its fill
+    checks with the switch on and adds a no-fill section.
+  - `pfresearch.ONLY_FUNDED = True`: every research genome is profit-funded with at least one condition (compounds only when the conditions
+    hold AND the spare profit pays; de-compounds on the fall and by its own conditions); an "Improve" seed of the other kind is turned into one.
+  - The deep search in ROUNDS (2 – 6 by depth): each round = a fresh wide look + the elites so far mutated again (twice) → the genetic mutation for
+    its share of 85 % of the budget → its best 6 concepts optimized one setting at a time → the elites; then the final optimize on 8 × more
+    made-up years. `_concept` = (family of the first compound condition, family of the first de-compound condition); `_niche` keeps ≤ 12 % of
+    the population per concept, the finalists ≤ 3 per concept. Journey rows carry `round` (the page shows "Mutation 2 · Optimize 2 · … final").
+  - Portfolio 60, 10 lakh (98 s, 8 cores, 4 rounds): Research #1 ₹3.91 Cr vs ₹2.52 Cr without compounding, worst fall 2.63 % vs 3.34 %, Kelly
+    2.53 vs 2.48, compounded 17× / de-compounded 25×, up to 2.5×, safe (0.3 % of made-up years under the start), proof 5 / 7.
+  - Engine fix: a portfolio analysis whose row was deleted while it ran (its portfolio deleted) crashed on its progress check (`pm_progress`
+    got no row) — now it stops as cancelled. Note: right after an engine restart the lot-size refresh holds the queue ~4 minutes (laptop).
+  - **Transactions, details, kinds, the new Compare (owner: "how is profit-funded calculated … the transaction table for the compounding …
+    I did not ask to compound on every profit … which strategy does Improve improve … normal compound and profit-based compound … View details …
+    how many times compounded / de-compounded as a graph and a number … the UX is too complex")**:
+    - `pfcomp.transactions(S, prm, P, lots1, cap, days)` replays a strategy on the real days (the Python compounder = Rust) → every size change
+      `{d, act compound | de-compound | stopped, from, to, eq, high, pnl, spare, lots_from, lots_to, why, aff, need}` (≤ `TX_MAX` 600); `Funded`
+      keeps `why` per day (aff, up_ok, trig, dn, fall, Lt, rail — read only); the modes get theirs from their sizes (`_mode_tx`). Every row has
+      `tx`; strategy rows also `lines` (`strategy_lines`: each condition in words) and funded rows `fund` {N1, money1, U, buffer, C0}.
+    - `FUNDED_STD` now has conditions: compound only at a new high of the account with the P&L above its 20-day EMA, and only to the size the
+      spare profit pays for. Portfolio 126 (₹25 L): no conditions ₹26.78 Cr → with them ₹25.65 Cr (compounded 32×, de-compounded 8×, safe).
+      Why the numbers are big: at 1× the quants earn ₹1.80 Cr in 4 years on ₹25 L (721 %); each 1× more needs ₹15.49 L of spare profit (money in
+      trades ₹11.6 L + a bad 3 months ₹2.7 L + buffer ₹1.2 L); within ~13 months it reaches 20× (up to 540 lots of one quant) — with no market fill
+      the backtest assumes those lots fill at the same prices.
+    - Research: `kind` funded (default) | steps (`PmResIn.kind`, `pfresearch.KIND`, `research(kind=)`, `#pm-cres-kind`); Improve takes a saved
+      strategy (`PmResIn.sid`, `#pm-cres-sid` "Improve this one", default the one in use; job `seed_name`, shown in the research list).
+    - Compare rebuilt (`Compare`): way cards (`#pm-ways .pm-wcard[data-way]`: end, × your money, fall, ▲ compounded · ▼ de-compounded, safe; ★ best)
+      → the chosen way (`WayResult`): `#pm-way-kpis` start → end + profit, "No compounding = start + the quants' own profit at the starting lots",
+      ▲ / ▼ counts, worst fall, safe, Kelly; ONE chart (it vs no compounding; `CompChart marks` ▲ / ▼ on the size strip, hover = why) and tabs
+      `#pm-way-tabs` Transactions (`TxTable`: filter, CSV) · How it works (`WayRules` + `FundedHow`) · Lots of each quant · By month · Falls · Proof.
+      "Compare all in a table" (`#pm-cmp-view`) = the old table + all lines + "View details" (`WayDetails` pop-up). pf_ui.py rewritten for it.
+  - **The money of one 1× and no 20× top (owner: "my portfolio needs ₹12 Cr — capital + DD + buffer — and I have ₹1 Cr more: when the condition
+    is met, use that ₹1 Cr for a few points"; "why does it stop at 20× — there is no reason, remove it")**:
+    - Profit-funded size = the account ÷ N1 (Rust `FAcct`: `aff = c / n1`, was 1 + (c − C0) ÷ N1), N1 = the page's "Money you need" = in trades
+      + drawdown money (`pfcomp.dd_money`: the bigger of the worst fall at the 1× lots and a bad 3 months) + buffer % of in trades
+      (`custom_params(..., dm=)`; research `Bench.DM`; live `_pm_compound`). ₹13 Cr on a ₹12 Cr book = 1.08×.
+    - `F_MAX` 20 → 1,000 (Python and `comp.rs`); the real top = 1,000 lots of the largest quant (a deployment's `lot_mult` ≤ 1,000, orders
+      sliced at the freeze quantity). The ladder steps 2 % above 1× (at least 0.05×). Research funded genomes have no top but the ladder
+      (`strategy_of` max = F_MAX, genes col 13). `fund.top` / `ceiling_at` = where it reaches that size.
+    - "How it works" lists every compound / de-compound rule with ₹ amounts (`WayRules`), the hero's years from the dates (was days ÷ 252 of a
+      thinned curve: "1.0 years").
+    - Portfolio 126 (₹25 L): one 1× needs ₹15.88 L, the ₹25 L pays for 1.57× at the start; ₹40.08 Cr, compounded 31× / de-compounded 8×, up to
+      30.91× (1,000 lots of its largest quant) from Feb 2024, worst fall 7.05 %, safe.
+
+## 2026-12-19 (round 70): the Adjustment Research's mutation on Rust — 40 min → ~6 min for 10 lakh
+Owner: "the mutation on the adjustment legs takes more than 40 minutes for 10 lakh … 1 crore under 10 minutes … completely Rust — is Python
+needed? … only in the worst case, as the backup … this is stopping my work".
+- **Why it was slow** (profile, job 1947, Q742 reverse trades): every candidate was BUILT (deepcopy, 1.25 ms) and NORMALIZED (1.15 ms) in the
+  main process one at a time, then sent to the cores (~33 a generation) — ~385 a second at most, whatever the cores. 375,031 versions in ~20 min.
+- **Step 1** (`AdjMut.rows_g` / `_on_cores_g` / module `_gene_task`): the cores build, check and test their own candidates from the small
+  genome; generations of 16 a core. Rows = the old path bit for bit (`adjmut_same.py`, 60 genomes). ~2× on 8 cores.
+- **Step 2 — Rust** (`engine/adjplan.py` AdjPlan, core VERSION 31): each candidate a genome on the Rust mutation engine (gm.rs over the sweep):
+  - template = the quant + one CLOSE adjustment per "its leg also closes when" place: [before the market opens (never) AND leg entered];
+  - an adjustment condition that reads no leg → a dynamic condition (its own terms minus the removed ones, exactly as AdjMut.build deletes
+    a term and its join, + the genes AND'ed);
+  - one that reads a leg → unchanged, with a GATE (kern.rs `Adj.gate`, a condition array read after its own; sweep.Plan `S.gates` registers
+    a placeholder condition per gate — always true for "and", never for "or" — and points the descriptor at it) = the genes AND'ed;
+  - a removed own term → switched off (kern.rs ops 9 true / 10 false = the neutral of its join: the same left to right as deleting it),
+    sweep.rs `rmtab` (lc_sw_rmtab) + `Genome.rm`; a close adjustment's never-true term switched off when it has genes;
+  - the candidate's removals are in its fingerprint (out_key) and the "same output" ring is off with removals (rmtab);
+  - `Kernel._case` writes each adjustment's gate (−1) and returns `gate_at` / `cond_at` offsets.
+  - Gate: 40 random genomes on Rust = `AdjMut._row_g` (the Python engine on the built quant, numpy conditions) — rows bit for bit, refusals
+    the same — else the Python path and the reason (`info.why_python`, printed). Not yet: trailing numbers among the knobs (the realism rule
+    per candidate) → Python.
+  - Measured (job 1947, 16 threads): ~3,500 candidates a second in Rust, the whole mutation ~2,700/s → 10 lakh ≈ 6 min (was 24 – 40), 1 crore
+    ≈ 1 h. Per candidate per thread: conditions + descriptors 1.3 ms, the kernel 4.4 ms (4 years minute by minute, leg-reading adjustments),
+    the row 0.3 ms — the next 6× needs the kernel itself (or skipping candidates whose trades cannot change).
+  - Gates (core 31): every engine suite passes (engine 73, adj, pos, re, fill, first, knob2, trail_yx, pair49, qm_rules, speed, swap), core_cmp
+    on the real blocks identical (adjustment quants included), opt_unit's known time-limit check as before. better_unit's two fade checks
+    fail the same with the core OFF (LENS_CORE=0) — older than this round (the test predates a later fade rule); to look at separately.
+
+## 2026-12-19: search by quant id on the Quants page
+- `quants.jsx matchQ`: the search box takes a quant id — "Q12", "12" or several ("Q12, Q45") shows exactly those quants (the Commodity
+  list too); any other words search the name, script and folder as before (the id is in that text too). Placeholder "Search quants — name or id".
+
+## 2026-12-19: Q447 could not be copied — the SAR "direction" output (removed 6 Dec)
+- Q447 (saved 6 Dec 00:13, before the rule) had a Math item `(ADX 14 + Williams %R 14 + 50) × Parabolic SAR direction` read in Exit when
+  (`… below 16`); `strategy.NO_QUANTMAN` refuses `direction`, so Copy and edit failed. Rebuilt as Q757 without it: two Signals —
+  `SMA 1 (5 min) above the SAR AND (ADX + W%R) below 16` OR `SMA 1 (5 min) below the SAR AND (ADX + W%R) above −16` (= (A × dir) < 16).
+  The 5-minute price must be an SMA of period 1, not a 5-minute candle: a k-minute candle has a value only at its closing minute (round 49),
+  which matched 46 / 89 trades; SMA 1 holds the close between closes → 89 / 89 trades identical, ₹1,83,072.5, max DD ₹1,326 (run 1988 = run 897).
+  Up ⇔ close > SAR holds in `_psar` (up: SAR ≤ the bar's low; down: SAR ≥ its high). Scratchpad `q447_fix.py` (old vs new, trade by trade).
+- 10 more saved quants read a `direction` (436, 438 – 444, 446, 454 — Super Trend, Half Trend, PSAR); they can be rebuilt the same way.
+
+## 2026-12-20: Optimizer error "knobs › 2 › label: String should have at most 80 characters"
+- A knob's `label` is the number's display name, built by `optimise.jsx knobsOf` from the condition's full text (e.g. an exit level on a long Math item). The API's `KnobIn.label` allowed 80 characters, so starting an optimization with such a number was refused (422). Now `max_length=300` (display only, never read by the engine) and the page cuts the label at 300. lens-api + lens-web rebuilt.
+
+## 2026-12-20: the Adjustment Research's mutation starved the Rust threads (O2014: 26 min for half of 10 lakh, ~3 new versions a generation)
+- Cause (measured on the live O2014): 19 generations a second but ~3 NEW versions each — `explore` bred 1,024 children in Python and nearly
+  all had been tried (`self.seen`), so Rust tested ~65 a second and the engine used ~2.7 of 16 cores; the loop ran on until the budget (~2 h).
+- Fixes (`adjres.AdjMut`): (1) a generation is bred until it holds `batch` UNSEEN versions — each round of repeats mutates harder and adds
+  more random ones; the next generation starts one round below where this one filled (`self.lvl`, capped); a generation under 1/20 new after
+  8 rounds counts dry, 3 dry in a row = exhausted → explore stops (info `exhausted`, said in the note). (2) pipelined: `_submit` sends a
+  generation to Rust on a thread (ctypes releases the GIL) while the main process breeds the next; `_collect` reads the rows (one generation
+  late; `evaluate` = both at once, used by refine and the restarts). (3) breeding draws from Python's `random.Random` (`self.pr`, seeded from
+  `self.rng`) — numpy's scalar draws cost microseconds each. (4) the hall keeps the best 400 (`heapq.nlargest`) — it used to drop only 400 a
+  time above 800, so with 1,000 new a generation it grew past 1 lakh and was sorted twice a generation; the tops via `heapq.nlargest`.
+- Rows are untouched (the Rust gate still checks 40 random versions = the Python engine). Measured (job 2014's request, 10 lakh, 16 cores, a
+  6 GB one-off container, cProfile on): mutation 3,76,944 versions in 192 s (~1,960 a second, Rust busy 162 s of it); the whole run 503 s.
+  Hall fix alone: the same 3,76,944 versions / 368 generations as before it (the path unchanged). Live engine rebuilt and restarted (idle).
+
+## 2026-12-20: the Rust kernel 1.5 – 2× faster (perf profiles; adjustment research, genetic mutation, every grid) — results identical
+Owner: "mutation everywhere at full speed with the quality … convert everything to Rust … adjustment legs 10 lakh takes 10 – 15 minutes … why
+is the speed lagging everywhere". Measured first (scratchpad `speedprof.py`: a past job's own request, every 5 s the step + the cgroup's busy
+cores; `perfrun.sh`: the same with a debug-symbol core and `perf record` from a privileged `lensperf` container sharing its PID namespace):
+- Adjustment research (job 2016, 10 lakh): all 16 cores busy the whole run (~15.5) — the time is inside the kernel, 10 – 15 ms of one core
+  per candidate. perf: `K::eval` 29 % + libc memset 18 % (eval's `[0.0f64; 64]` stack cleared on every side of every term every minute) +
+  `cond_terms` 17 % — the adjustment conditions that read legs, worked out every minute.
+- Genetic mutation (job 2024): the per-candidate bitsets (`Worker::byte_bits` 14 %), new formulas (`eval_prog` 10 %, a full sort per formula
+  in `levels` ~7 %, `bucket`), the trail (~16 % with `py_round` / `fmod`), leg opening, the row stats.
+- Genetic optimization (smartauto, e.g. job 1999: 24 min): its quick tests are forked PYTHON processes sized by free memory (KEEP 3 GB,
+  500 MB a core) — "Feeling each number alone · 53 numbers on 16 cores" ran on 1 core in a 6 GB container; the grids' variant loading 2 – 6.
+  The saved auto_phases agree (quick 407 s for 5,551 rows, grid_load 523 s). Not changed in this round — see NEXT in PROGRESS.
+Changes (core binary 34 in the scratchpad; VERSION unchanged — no interface change):
+- `kern.rs`: `K.lazy` (true on the backtest / sweep / mutation path `kk`, false in `lc_manage`): in `cond_terms` a term after a false AND
+  or a true OR is not worked out (crossings 7 / 8 always are — they remember this minute's pair; the term memory is read only by
+  crossings); switched-off terms (9 / 10) need no numbers. `eval`: a one-node side read directly (`leaf`), the stack `MaybeUninit` (not
+  cleared). `trail`: `K.tc` per row remembers the best move the stop was last worked out from — the same best → return (in a backtest a
+  leg's SL is written only at its opening and by the trail).
+- `sweep.rs Worker::byte_bits`: a 256-entry table per call, 64 minutes to a word without a branch.
+- `gmform.rs`: `eval_prog` → `run_op` / `op_loop` (operator and operand kinds chosen once per step — vectorized, the same element-wise
+  arithmetic); `levels` without the full sort (distinct values met in order — the stable sort's first of each equal run —, the 10 … 90 %
+  order statistics by `select_nth_unstable_by`; `nice` reads −0 as 0); `bucket` counts the levels below without a branch.
+- Tried and reverted: a fast hasher for the leg-pick memo (no measurable change — the memo is cache-miss bound).
+Measured (same request, 16 cores, old vs new library, reports compared field by field — `ab.sh` / `abcmp.py`):
+- Adjustment research, job 2016's request at 2 lakh: 112.6 s → 56.4 s (reverse-trade grid 37.6 → 17.3 s, mutation 68.9 → 33.2 s); the
+  report (241,483 characters) identical but for the speed field.
+- Genetic mutation, job 2024's request at 3 lakh: 138.9 s → 100.9 s (exploring 97.2 → 65.1 s); the report (1.4 M characters) identical but
+  for timings and `phases.same` (the "same output" ring's skips — thread order).
+Gates (`gates74.sh`, all pass): every engine suite (engine 73, adj, pos, re, fill, first, knob2, trail_yx, pair49, qm_rules, speed, swap),
+killcore, smart_unit, genmut_unit, gm_cmp (Rust genomes = Python), form_cmp (formulas = Math items, NaN and the sign of zero), core_cmp on
+the real blocks, rep_cmp, smp_cmp, cond_bits_cmp, gm_search. Known, older and unchanged with the OLD library too: better_unit's 2 fade checks,
+opt_unit's time-limit check, and bench_opt's golden rows for jobs A (0 of 1,296) and C (0 of 648) — the sweep still equals plain backtests
+(40 of 40) with both libraries; the golden files predate a data / indicator change (to look at separately). Laptop engine rebuilt (idle);
+its library = the tested build byte for byte. Not committed / deployed to the server.
+
+## 2026-12-20: Previous value at most 5 candles back (as Quantman) + the Qubit GUIDE UPDATE from two fills (NF CE BUY Q447, NIFTY CE Template)
+Owner: "I ran 2 Claude copies for Quantman … Quantman's PV goes only to 5 — keep the same for Lens as well" + the fills' GUIDE UPDATE.
+- **Lens's limit** (`strategy.MAX_BACK` 10 → 5): every new or edited quant reads at most 5 candles back. `strategy.over_back(s)` names what
+  reads further (a Previous value's n, an "n back" inside a Math / Signal / Entry / Exit / adjustment); `main._back_ok` refuses it on
+  `POST /api/quants` and `POST /api/quants/{id}` with a strategy (422: "<item>: reads more than 5 candles back — Quantman's Previous value
+  goes back at most 5 candles, so Lens does too. Change it to 5 or fewer."). Rename / move / favourite are not checked. Quants saved before
+  keep running as they are (`RUN_BACK` 10 in `normalize`: backtests, searches, live) — on the laptop only Q447 and Q757 read 10 back (their
+  "EMA 50 slope (10 candles) %"); no live deployment; the server's quants were not checked (needs the owner's go-ahead to connect).
+- Builder: "Candles back" is a 1 – 5 select (an older 6 – 10 item shows its number, disabled, until changed).
+- Ready-made formulas (`formulas.py`, the genetic searches' genes too): the 10-candle versions are gone — EMA 20 / 50 slope (10), RSI 14
+  change over 10, ADX change over 10; EMA 50 slope (5 candles) added. 279 → 276 formulas.
+- **Qubit plan** (`quantman.jsx`, `PV_MAX` 5): a value further back is planned as a PV of 5 named "… Prev 5" (a Previous value item named
+  "… Prev N" renamed the same — `pvName`), read under that name in every Math row / condition, with a NOTES line ("Lens reads X 10 candles back;
+  Qubit's PV goes to 5 …"); the step list shows "Period 5 (Lens reads 10 back — Quantman goes to 5)". Parabolic SAR is filled by the program
+  (`Q_IND.psar`: Start, Increment, Max ← start, increment, maximum; read by its bare name). "Case 1 Leg N Duration After Entry / Exit" rows:
+  `r.dur = [minutes, "minutes"]` (only Is above / Is below a number, else a manual step that says so). `nameCheck`: an indicator whose name's
+  interval / numbers differ from its settings (optimizer copies keep their old names, e.g. Q550's "CCI 20 (5 min)" runs on 10 min) → ONE
+  NOTES line "Names that differ from their settings … "X" is 10 · 3 min" (a ready-made formula's inner items "… · c" are not checked).
+- **QF** (`qubit-qf.js`): the operator select = the last one offering the operator (a duration row has a unit select after it); a duration
+  row types the number box and picks the unit by its text; a PV waits for Qubit's "previousValue" pre-fill before typing the name, and every
+  indicator re-checks its Name before Save; the dates step says to find End Date by its DD-MM-YYYY text.
+- **Guide** (`quantman-guide.js` v5, 2026-12-20): PV 1 – 5 + the pre-filled name, Parabolic SAR's fields, the duration row, blur clicks inside
+  the dialog (outside → "Are you sure to close without saving", No keeps the work), End Date by its text (Qubit's latest day 18-Nov-2026 on
+  20 Dec), the types the program fills with no manual step (Keltner, Aroon, Williams R, FT, Chandelier, MRC, EMA, SMA, Signal, PSAR, Donchian).
+- Checked: scratchpad `pv5_unit.py` (10: limit, Q447 / Q757 still run, over_back, no other of 256 quants affected, formulas ≤ 5),
+  `pv5_plan.mjs` (old vs new plan on all 258 saved quants via `qm_build.mjs` bundles: 191 unchanged; the 67 changed = 64 duration rows, 15
+  Parabolic SAR, Q447 / Q757's PV — nothing else; made-up PSAR / duration / PV 8 / name check), `pv5_api.py` (the live save: 6 back → 422
+  named, 5 back saved then deleted), `gates75.sh` (engine 73, adj 13, genmut_unit, gm_cmp, form_cmp pass; `formulas_unit`'s "≥ 280 formulas"
+  already failed before at 279; `ind_engine` stops on its old SAR "direction" quant — refused since 6 Dec). lens-api, lens-engine and
+  lens-web rebuilt on the laptop (idle). Not committed / deployed.
+
+## 2026-12-20: Q739 (NIFTY CE template) vs Qubit — why the outputs differ (analysis only; no engine change)
+Owner: "why the output differs a lot" → "I want Lens 100 % accurate" → "don't overfit — Lens should work properly like a standard application".
+- Same dates (Qubit's data ends 17 Nov; Lens's run went to 10 Dec, +4 trades ₹11,924): Qubit 150 trades ₹1,53,793 · Lens 134 ₹1,61,909.
+  On the 112 days both traded, the first trade is identical (time, strike, entry, exit) on 98; Lens's own rules predict Qubit's exit minute on
+  108 of 116 rule exits (a "forming 10-minute candle" model: 92 / 46 — Lens's last-finished-candle rule is right).
+- **Qubit's start-up** (the biggest part): Qubit works its indicators out only from ITS backtest start date, and an indicator with no value
+  yet counts as 0 — so "price above MRC R1" (200 one-hour candles ≈ 32 trading days) passes in its first weeks. Lens run that way (data only
+  from 10 Dec 2021, no value = 0 for every indicator) trades first on 21 Dec 2021 = Qubit's first trade; shared days 112 → 119, identical
+  98 → 102. Lens's proper warm-up (indicators ready before the first trade, as live trading has) is kept — Qubit's first ~3 months are a
+  backtest artefact (verify: run the same quant in Qubit from an earlier start). Variants of how the MRC's averages start were tested and
+  not adopted (2 – 3 trades only: no fitting).
+- **Price feed at thresholds**: the rest are conditions sitting on the line — Williams %R (15 one-minute candles) −20.3 / −21.9 vs −20,
+  price vs CPR R1 −0.43, vs Keltner −0.17 / +0.00 / +0.43, RSI 60.08 vs 60, Chandelier +0.16 / +0.36 — both ways; option prices match
+  Fyers to 5 paise on the shared trades, so these are small differences in the INDEX minute data (high / low / close) between Fyers and
+  Qubit's feed. Not fixable by rules — only with the same data.
+- Seen once, not adopted (no fitting on one trade): an entry "Time Of Day Is Below 14:30" at 14:30:00 on the 14:29 close (Lens reads that
+  close as 14:30); 17 Apr 2025 11:29 — every Lens condition passes by a wide margin, Qubit did not enter (₹8,362 of the gap; unexplained).
+- Scratchpad: `q739_qubit.csv`, `q739_cmp.py` (by day), `q739_diag.py` (each condition's two sides at every differing minute),
+  `q739_form.py` (exit models), `q739_warm.py` / `q739_nohist.py` (history / start-up tests), `q739_mrc.py`.
+
+## 2026-12-20: the look-back check (confirmed, no change) + Q781 = Q757 (NIFTY, until 11:00) → Q779 (BANKNIFTY, from 11:00)
+- Look-back (owner: "enough look-back to calculate the indicator … if it takes too many days, move the start date forward — check it is
+  there"): it is — `indicators.warmup_bars` (Wilder / RMA 5 × period, EMA 3 ×, windows 1 ×) → `warmup_days`; `main.date_window` = the first
+  data day + those days (also a second script's own data); `_check_strategy` refuses earlier dates in words, the builder moves From and says
+  "The start date moved"; `Market(warm, history)` loads the history before day one; a run records `warmup` {by, days, late, first_day}.
+  Q739: MRC 200 × 1 h → 144 trading days, data from 2017 → ready on its first day (late false).
+- Q781 "NF CE till 11:00 → BN CE from 11:00 (Q757 + Q779)" (owner's account, scratchpad `combo_build.py`): index NIFTY; case 1 = Q757 +
+  entry "Time of day at or below 11:00"; case 2 = Q779 with its 44 indicators on script BANKNIFTY (ids b_…, names "BN · …"), its leg on
+  BANKNIFTY, entry + "Time of day above 11:00" (= its own 11:00 start) and exit + "OR at or above 15:15" (= its own 15:15 end; the quant's
+  window is Q757's 09:15 – 15:20, 09:15 candle on, 10 trades a day); dates = the overlap 13 Jun 2022 – 25 Nov 2026. Q757's "EMA 50 slope
+  (10 candles)" saved as 5 candles (the 5-back rule; Quantman can only do 5). One trade at a time = the engine's rule.
+  Run 2029: 254 trades ₹2,72,635.5, max DD ₹2,460, Sharpe 2.78 — case 1 89 trades ₹1,82,461.5 (Q757 alone 89 · ₹1,83,072.5), case 2 165
+  ₹90,174. Not expressible yet: "BANKNIFTY only if NIFTY did not trade before 11:00" — 22 BANKNIFTY trades (₹9,252) came on days NIFTY
+  had traded and closed earlier (needs a case setting "only on days the cases above have not traded" — asked).
+
+## 2026-12-20: Cases in sequence / in parallel (a quant setting) + Q782 = Q758 (NIFTY, until 11:00) → Q778 (BANKNIFTY, from 11:00)
+Owner: "if NIFTY traded 9:45 – 10:30 and BANKNIFTY at 13:00 — let BANKNIFTY trade" (so Q781 is as wanted; no "only if the cases above did not
+trade" rule) · "an option to run the cases parallelly or sequentially — sequence: Case 1 first, one case at a time; parallel: both cases
+independently, even at the same time; default sequence".
+- `options.cases`: "sequence" (default — the engine as always: one trade at a time, at each minute the first case whose entry is true) or
+  "parallel" (`strategy.normalize` checks it). `sim.Run.run` → `_run_parallel`: each case as its own quant (`Run({**s, "cases": [case]})`,
+  `_sub`), one indicator cache shared (`_Share`, the parent's `_share`), trades together by (day, entry minute, case place), numbered again,
+  `skipped` added up; its own max trades a day, daily targets and positional days per case. Lean runs (the optimizer) do the same, each case
+  on the Rust kernel.
+- The Rust sweep (`sweep.Plan`) and the Rust genetic search (`gmplan.GmPlan`) decline parallel quants in words → the Python engine (the
+  adjustment research's AdjPlan already declines more than one case). Lens Live: `paper.paper_ready` refuses a parallel quant ("Deploy each
+  case as its own quant, or set Cases to In sequence") — Live keeps one trade at a time per deployment until it supports parallel.
+- Builder: Trading → "Cases" (`#b-cases`, shown with 2+ cases); View details shows it; Copy for Claude adds a NOTES line.
+- Checked: scratchpad `par_unit.py` (10: default sequence = stored run 2029 exactly; parallel = each case alone together, 261 vs 255 trades,
+  6 overlaps; the optimizer's lean run = each case alone; Live refuses; a wrong value refused; one case + parallel = sequence),
+  `par_opt.py` (a grid on Q781 parallel: the sweep declines → Python engine; each top setting = a plain backtest), engine suites (engine 73,
+  adj, pos, re, fill, first, knob2, pair49, qm_rules, swap) + core_cmp all pass; the page builds. Laptop lens-api / engine / web rebuilt.
+- Q782 "NF CE till 11:00 → BN CE from 11:00 (Q758 + Q778)" (`combo_build.py` A_ID=758 B_ID=778, the same build as Q781): run 2030 — 209
+  trades ₹2,93,107, max DD ₹2,876.75, Sharpe 3.05; case 1 76 trades ₹1,64,320 (= Q758 alone exactly), case 2 133 trades ₹1,28,787.
+
+## 2026-12-20: manual optimizer — Signal levels + adjustment legs; Q783 / Q784 replace Q781 / Q782
+Owner: "the manual optimization must consider case 2 … the adjustment legs and their SL, TSL … iteration inside the signal is missing …
+build the 2 combinations again, no times in names, keep it dynamic; delete the earlier two".
+- Case 2's conditions / legs / adjustment levels / targets were already offered (`knobsOf` loops every case). Added: section "Signal levels"
+  (`sec: "sig"`) — every number / time inside a Signal item, path ["indicators", i, "cond", "terms", k, side, "num" | "time"]; the SL / TP /
+  trailing X, Y / book profit P1, P2 of the legs an adjustment opens (Legs section, "<adjustment> · new leg"). Engine: `optimise.knob_path`
+  takes both (+ book P1 / P2 of an adjustment leg); `check_knobs` lets a Signal level be negative. Test (`sig_opt.py`, Q783: the Signal's
+  11:00 × BANKNIFTY leg SL): on the Rust sweep, every top setting = a plain backtest.
+- Q783 = Q757 + Q779, Q784 = Q758 + Q778 (`combo_build.py`): names "NIFTY + BANKNIFTY (Qa + Qb)", cases named by their script; case 1's
+  window is a Signal item "Time of day at or below 11:00" (as the owner's Qubit quant) read by its entry — optimizable. Trades identical to
+  Q781 / Q782 (255 / 209, 0 differences); Q781 / Q782 deleted. Laptop rebuilt.
+- Not yet (asked): the genetic optimization / mutation / adjustment research change case 1 mainly (genmut reads case 0's terms; AdjPlan
+  declines more than one case → Python).
+
+## 2026-12-20: Portfolio page — turn a quant on / off
+- `portfolio.jsx`: "What each quant brought" has an "On" tick box per quant (`off` set, `on` = the ticked ones). A quant ticked off is left out
+  of the trades, the curve, the tiles (Quants "n of m", worst fall, from → to) and the moves-together card; its row stays, dimmed, "Off — left
+  out of the portfolio". The last quant on cannot be ticked off. Nothing stored (a reload shows all on). lens-web rebuilt (laptop).
+- Also built today: Q785 = Q757 + Q778, Q786 = Q758 + Q779 (`combo_build.py`).
+
+## 2026-12-20: Days to expiry (indicator type "dte") + copy / paste conditions
+- `dte` (indicators.CATALOGUE, DAILY, CHOICES expiry current_week / next_week / current_month / next_month): Quantman's "Days To Expire" —
+  `sim.dte_values(mk, which)`: per run day the trading days (blocks.trading_days ∪ the run's days) from the day to `mk.expiry(di, which)`, 0
+  on the expiry day, NaN without that expiry; computed in `Run.indicator` (compute() never sees it; the sweep loads it through Run.indicator).
+  Checked on BANKNIFTY current month: 24 / 25 / 26 May 2022 → 2 / 1 / 0, 27 May → 24 (30 Jun); 28 Jul, 24 Nov 2022 → 0. Builder: "Days to
+  expiry" (Price group, no interval). Q787's Qubit Case 1 (expiry day → next month) still can't be backtested: no BANKNIFTY next-month
+  options are stored (date_window refuses) — load them in the data console; live picks next month from the live contract list.
+- Copy / paste conditions (`builder.jsx`): every condition box (Entry, Exit, Adjust when, a Signal's True when) has Copy and Paste. Copy =
+  localStorage `lens_cond_clip` {terms, joins, inds: every indicator the terms read + what those read}. Paste = `mergeClip` (an indicator with
+  the same settings is reused, an id clash gets `<id>_2`, refs rewritten) + `addTerms` (AND after the existing terms); one builder update
+  (`pasteAt(case, "entry" | "exit" | adjustment index)`). Leg-reading terms only where legs can be read (Entry drops them, said); legs are never
+  copied (Copy and edit duplicates a quant). A Signal box pastes only terms whose indicators are above it. Test `clip_test.mjs` (7, Q739 → Q757).

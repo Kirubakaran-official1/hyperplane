@@ -37,6 +37,7 @@ pub struct GCond {
 pub struct Genome {
     pub knobs: Vec<usize>,
     pub conds: Vec<Option<GCond>>, // per dynamic slot (case × 2 + side)
+    pub rm: Vec<u32>,              // round 70: the switchable terms it switches off (sweep rmtab)
 }
 
 impl Genome {
@@ -75,7 +76,15 @@ pub fn decode(v: &[i64], nk: usize, nslot: usize) -> Result<Genome, i32> {
         }
         conds.push(Some(GCond { terms, joins }));
     }
-    Ok(Genome { knobs, conds })
+    // (round 70) optional: [n, rmtab index × n] — the adjustment mutation's switched-off terms
+    let mut rm = Vec::new();
+    if i < v.len() {
+        let n = get(&mut i)? as usize;
+        for _ in 0..n {
+            rm.push(get(&mut i)? as u32);
+        }
+    }
+    Ok(Genome { knobs, conds, rm })
 }
 
 /// metrics.dd_cycles(curve, 0, thr): falls from a high of at least thr, counted once until a new high

@@ -12,6 +12,7 @@ import urllib.parse
 import copy
 import hmac
 import json
+import math
 import os
 import re
 import time
@@ -2254,7 +2255,8 @@ def bt_action(rid: int, body: BtAction, u=Depends(current)):
                           "AND kind = 'optimise' AND status IN ('failed', 'cancelled', 'paused')",
                           (f"Resuming from {ck['tested']:,} settings tested" if ck else "Starting again", rid, u["id"])).rowcount
         else:
-            n = c.execute("DELETE FROM bt_runs WHERE id = %s AND user_id = %s AND kind IN ('backtest', 'optimise') AND status NOT IN ('queued', 'running')",
+            n = c.execute("DELETE FROM bt_runs WHERE id = %s AND user_id = %s AND kind IN ('backtest', 'optimise', 'compres', 'pfdeep') "
+                          "AND status NOT IN ('queued', 'running')",
                           (rid, u["id"])).rowcount
     if not n:
         raise HTTPException(409, "Not possible now")
@@ -3197,6 +3199,15 @@ def date_window(s):
     return start, hi, " + ".join(why)
 
 
+def _back_ok(s):
+    """a quant being saved reads at most strategy.MAX_BACK candles back (owner 2026-12-20: Quantman's Previous value goes to 5, so every
+    Lens quant can be built there); older quants with 6 – 10 still run — only saving them asks for the change"""
+    far = _strat.over_back(s)
+    if far:
+        raise HTTPException(422, f"{', '.join(dict.fromkeys(far))}: reads more than {_strat.MAX_BACK} candles back — Quantman's Previous value "
+                                 f"goes back at most {_strat.MAX_BACK} candles, so Lens does too. Change it to {_strat.MAX_BACK} or fewer.")
+
+
 def _check_strategy(s):
     if len(json.dumps(s)) > 200_000:
         raise HTTPException(422, "The quant is too large")
@@ -3251,6 +3262,7 @@ def quant_new(body: QuantIn, u=Depends(current)):
             body.strategy = {**body.strategy, "from": w[0]}
         if w and str(body.strategy.get("to", "")) > w[1]:
             body.strategy = {**body.strategy, "to": w[1]}
+    _back_ok(body.strategy)
     _check_strategy(body.strategy)
     with udb(u) as c:
         _folder_ok(c, body.folder_id, u["id"])
@@ -3285,6 +3297,7 @@ class QuantEdit(Model):
 def quant_edit(qid: int, body: QuantEdit, u=Depends(current)):
     _rate("quant", str(u["id"]), 300, 3600)
     if body.strategy is not None:
+        _back_ok(body.strategy)
         _check_strategy(body.strategy)
     with udb(u) as c:
         q = _quant(c, qid, u["id"])
@@ -3349,7 +3362,7 @@ PM_COLS = ("p.id, p.name, p.quants, p.settings, p.last_run_id, p.created_at, p.u
 def _pm_check(c, body, uid):
     if body.settings.sure not in (20, 100, 1000):
         raise HTTPException(422, "How sure: 1-in-20, 1-in-100 or 1-in-1000")
-    if body.settings.goal not in ("balanced", "kelly", "steady", "lowvol", "leastdd", "diverse", "months"):
+    if body.settings.goal not in ("now", "balanced", "kelly", "steady", "lowvol", "leastdd", "diverse", "months"):   # "now" = your saved lots open first (2026-12-20)
         raise HTTPException(422, "Unknown goal")
     if any(not 0 <= v <= 5 for v in body.settings.slippage_q.values()) or set(body.settings.slippage_q) - {q.id for q in body.quants}:
         raise HTTPException(422, "A quant's slippage is 0 – 5 %, for the portfolio's own quants")
@@ -3419,7 +3432,7 @@ class PmLiveIn(Model):
     account_id: int | None = None
     shadow: bool = False                                         # live prices and the broker's checks, no real orders (as on the Live page)
     lots: dict[int, int] | None = None                           # 2026-12-17 the lots on the page (the goal chosen / edited) — else the saved sizes
-    compound: str | None = Field(None, pattern="^(safe|balanced|aggressive|custom)$")   # 2026-12-17 auto-compound from the start (custom = your strategy)
+    compound: str | None = Field(None, pattern="^(safe|balanced|aggressive|funded|custom)$")   # 2026-12-17 auto-compound from the start (custom = your strategy, funded = profit-funded)
 
 
 @app.post("/api/portfolios/{pid}/live")
@@ -3463,7 +3476,7 @@ def pm_live(pid: int, body: PmLiveIn, u=Depends(current)):
 
 class PmCompIn(Model):
     on: bool
-    mode: str = Field("safe", pattern="^(safe|balanced|aggressive|custom)$")
+    mode: str = Field("safe", pattern="^(safe|balanced|aggressive|funded|custom)$")
     capital: float | None = Field(None, gt=0, le=1e13)          # the account's money for this portfolio (else the portfolio's capital)
 
 
@@ -3491,21 +3504,25 @@ def _pm_compound(c, pid, uid, mode, capital):
     C0 = float(capital or p["settings"]["capital"])
     L = float(p["settings"]["limit"])
     U = _pc.unit_risk(P @ vec)
-    capv_ = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float)
+    capv_ = _pc.fill(_np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float), len(ids))
     prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_, P), float((K @ vec).max()), vec)
     strat = None
-    if mode == "custom":                                         # your compound strategy (saved on this portfolio)
-        strat = (p["settings"] or {}).get("compound_rules")
+    if mode in ("custom", "funded"):                             # your compound strategy (saved on this portfolio) / the profit-funded one
+        strat = _pc.FUNDED_STD if mode == "funded" else (p["settings"] or {}).get("compound_rules")
         if not strat:
             raise HTTPException(409, "Save a compound strategy first (Grow the size → Your compound strategy)")
         strat = _pc.check_strategy(strat)
-        prm = _pc.custom_params(strat, C0, L, U, prm["fmax"], prm["money1"], vec)
-        st = _pc.Custom(strat, prm, 1).st
+        lad, fmax_ = None, prm["fmax"]
+        if strat.get("kind") == "funded":                        # along its ladder of lots (every quant grows equally), up to its top
+            lad = _pc.ladder_of(vec, capv_, P)
+            fmax_ = min(_pc.F_MAX, float(lad[0][-1]))
+        prm = _pc.custom_params(strat, C0, L, U, fmax_, prm["money1"], vec, lad, _pc.dd_money(P, vec, U))
+        st = _pc.compounder(strat, prm, 1).st
     else:
         st = _pc.start(1, prm)
     if float(st["f"][0]) <= 0:
         raise HTTPException(422, "At these lots a bad 3 months could already cross the protected floor — lower the lots or raise the capital")
-    cap = {str(q_["id"]): q_.get("capacity_med") for q_ in res["quants"] if q_.get("capacity_med") is not None}
+    cap = {str(q_["id"]): q_.get("capacity_med") for q_ in res["quants"] if q_.get("capacity_med") is not None} if _pc.MARKET_FILL else {}
     # what its test expects (the fade monitor's yardstick): the bad year's fall (1 in 20 of the made-up years) of this compounding
     try:
         if strat:
@@ -3517,7 +3534,9 @@ def _pm_compound(c, pid, uid, mode, capital):
             exp_ = next((m_["boot"]["dd95"] for m_ in (res.get("compound") or {}).get("modes", []) if m_["key"] == mode), None)
     except Exception:                                            # noqa: BLE001 — the yardstick is a help, never a reason to refuse
         exp_ = None
-    cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm, "expect_dd95": exp_,
+    if prm.get("ladder") is not None:                            # stored as lists; the live watch turns them back (engine/pfcomp.Funded)
+        prm = {**prm, "ladder": [_np.asarray(a_).tolist() for a_ in prm["ladder"]]}
+    cmp_ = {"on": True, "mode": mode, "start": datetime.now(fy.IST).date().isoformat(), "C0": C0, "params": prm, "expect_dd95": exp_, "ids": ids,
             "state": {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in st.items()}, "lots1": {str(k): v for k, v in lots1.items()},
             "cap": cap, "last_day": None, "log": [], "analysis": p["last_run_id"], **({"strategy": strat} if strat else {})}
     c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound}', %s::jsonb), updated_at = now() WHERE id = %s AND user_id = %s",
@@ -3528,6 +3547,29 @@ def _pm_compound(c, pid, uid, mode, capital):
 class PmStratIn(Model):
     strategy: dict
     save: bool = False
+    sid: int | None = Field(None, ge=1)                          # save over this saved strategy (else a new one)
+
+
+SAVED_MAX = 30                                                   # saved compound strategies a portfolio keeps
+
+
+def _saved_list(p):
+    """the portfolio's saved compound strategies (owner 2026-12-18: "the complete CRUD for the compound quants … a proper window") — settings
+    `compound_saved` [{id, name, strategy, saved_at, sum}], `compound_active` = the one "My strategy" uses (also kept as `compound_rules`).
+    A portfolio saved before has only `compound_rules`: it becomes the first entry"""
+    st = p["settings"] or {}
+    lst = list(st.get("compound_saved") or [])
+    act = st.get("compound_active")
+    if not lst and st.get("compound_rules"):
+        lst = [{"id": 1, "name": st["compound_rules"].get("name") or "My compound strategy", "strategy": st["compound_rules"], "saved_at": None, "sum": None}]
+        act = 1
+    return lst, act
+
+
+def _saved_write(c, pid, uid, lst, act):
+    rules = next((x["strategy"] for x in lst if x["id"] == act), None)
+    c.execute("UPDATE lens_portfolios SET settings = (settings - 'compound_rules') || %s::jsonb, updated_at = now() WHERE id = %s AND user_id = %s",
+              (json.dumps({"compound_saved": lst, "compound_active": act if rules else None, **({"compound_rules": rules} if rules else {})}), pid, uid))
 
 
 @app.get("/api/portfolios/compound/meta")
@@ -3541,6 +3583,8 @@ def pm_comp_meta(u=Depends(current)):
 
 class PmResIn(Model):
     aim: str = Field("safest", pattern="^(safest|protect|grow|steady)$")
+    kind: str = Field("funded", pattern="^(funded|steps)$")       # profit-funded (conditions + spare profit) or by fixed steps
+    sid: int | None = Field(None, ge=1)                          # improve THIS saved compound strategy (else the one in use)
     budget: int = Field(100_000, ge=1_000, le=1_00_00_000)                # up to 1 crore genomes (engine/pfresearch.py on the Rust core)
     improve: bool = False                                                # start from your saved compound strategy (its own conditions join)
 
@@ -3644,7 +3688,7 @@ def pm_deep_adopt(pid: int, rid: int, u=Depends(current)):
         owned = {x["id"] for x in c.execute("SELECT id FROM lens_quants WHERE user_id = %s AND id = ANY(%s)", (u["id"], [q["id"] for q in qs])).fetchall()}
         if len(owned) != len(qs):
             raise HTTPException(409, "Some of its quants no longer exist — run the deep research again")
-        s_ = {k: v for k, v in (p["settings"] or {}).items() if k not in ("compound", "compound_rules")}
+        s_ = {k: v for k, v in (p["settings"] or {}).items() if k not in ("compound", "compound_rules", "compound_saved", "compound_active")}
         s_["goal"] = r["result"]["aim"] if r["result"]["aim"] in ("steady", "balanced", "diverse", "kelly", "months") else "balanced"
         nid = c.execute("INSERT INTO lens_portfolios (user_id, name, quants, settings) VALUES (%s, %s, %s, %s) RETURNING id",
                         (u["id"], f"{p['name']} · deep {s_['goal']}"[:80], json.dumps(qs), json.dumps(s_))).fetchone()["id"]
@@ -3668,12 +3712,13 @@ def pm_comp_research(pid: int, body: PmResIn, u=Depends(current)):
             raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
             raise HTTPException(429, "Lens is busy right now — please try again in a minute")
-        job = {"portfolio_id": pid, "analysis": aid, "aim": body.aim, "budget": body.budget, "fp": b["fp"]}
+        job = {"portfolio_id": pid, "analysis": aid, "aim": body.aim, "budget": body.budget, "fp": b["fp"], "kind": body.kind}
         if body.improve:
-            saved = (p["settings"] or {}).get("compound_rules")
-            if not saved:
-                raise HTTPException(409, "Save a compound strategy first — “Improve it” starts from your saved one")
-            job["seed_strategy"] = saved
+            lst, act = _saved_list(p)
+            hit = next((x for x in lst if x["id"] == (body.sid or act)), None)
+            if not hit:
+                raise HTTPException(409, "Save a compound strategy first — “Improve” starts from a saved one")
+            job["seed_strategy"], job["seed_name"] = hit["strategy"], hit["name"]
         rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('compres', %s, %s, %s) RETURNING id",
                         (f"{p['name']} · compound research", json.dumps(job), u["id"])).fetchone()["id"]
     return {"ok": True, "id": rid}
@@ -3701,7 +3746,8 @@ def pm_comp_researches(pid: int, u=Depends(current)):
             "items": [{"id": r["id"], "status": r["status"], "progress": r["progress"], "message": r["message"],
                                                   "created_at": r["created_at"], "ended_at": r["ended_at"], "ms": r["ms"], "aim": r["strategy"].get("aim"),
                                                   "budget": r["strategy"].get("budget"), "fp": r["strategy"].get("fp"),
-                                                  "improve": bool(r["strategy"].get("seed_strategy")),
+                                                  "improve": bool(r["strategy"].get("seed_strategy")), "seed_name": r["strategy"].get("seed_name"),
+                                                  "kind": r["strategy"].get("kind", "funded"),
                                                   "stale": bool(fp and r["strategy"].get("fp") != fp), "verdict": r["verdict"], "tested": r["tested"],
                                                   "words": r["words"], "hist": r["hist"], "boot": r["boot"], "safe": r["safe"]} for r in rows]}
 
@@ -3739,10 +3785,109 @@ def pm_comp_test(pid: int, body: PmStratIn, u=Depends(current)):
         from .engine import pfresearch as _pr
         _pr.assess(b["P"], b["lots1"], b["cap"], b["K"], b["C0"], b["L"], S, b["days"], row, threads=2)
         row["fp"] = b["fp"]
-        if body.save:
-            c.execute("UPDATE lens_portfolios SET settings = jsonb_set(settings, '{compound_rules}', %s::jsonb), updated_at = now() "
-                      "WHERE id = %s AND user_id = %s", (json.dumps(S), pid, u["id"]))
+        if body.save:                                            # into the list, and the one "My strategy" uses
+            lst, act = _saved_list(p)
+            sm = {"end": row["hist"]["end"], "dd_pct": row["hist"]["dd_pct"], "kelly": row["hist"].get("kelly"), "safe": row["safe"],
+                  "proof": [row["proof"]["passed"], row["proof"]["of"]] if row.get("proof") else None}
+            now_ = datetime.now(fy.IST).isoformat(timespec="minutes")
+            hit = next((x for x in lst if body.sid and x["id"] == body.sid), None)
+            if hit:
+                hit.update(name=S["name"], strategy=S, saved_at=now_, sum=sm)
+                sid = hit["id"]
+            else:
+                if len(lst) >= SAVED_MAX:
+                    raise HTTPException(409, f"At most {SAVED_MAX} saved compound strategies — delete one first")
+                sid = max([x["id"] for x in lst], default=0) + 1
+                lst.append({"id": sid, "name": S["name"], "strategy": S, "saved_at": now_, "sum": sm})
+            _saved_write(c, pid, u["id"], lst, sid)
+            row["sid"] = sid
     return row
+
+
+class PmSavedIn(Model):
+    action: str = Field(pattern="^(rename|use|delete|duplicate)$")
+    name: str | None = Field(None, min_length=1, max_length=60)
+
+
+@app.get("/api/portfolios/{pid}/compound/saved")
+def pm_comp_saved(pid: int, u=Depends(current)):
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+    lst, act = _saved_list(p)
+    live = ((p["settings"] or {}).get("compound") or {})
+    return {"items": lst, "active": act, "max": SAVED_MAX, "live": {"on": bool(live.get("on")), "mode": live.get("mode"),
+                                                                    "name": (live.get("strategy") or {}).get("name")}}
+
+
+@app.post("/api/portfolios/{pid}/compound/saved/{sid}")
+def pm_comp_saved_act(pid: int, sid: int, body: PmSavedIn, u=Depends(current)):
+    """rename · use (for "My strategy" — the deploy dialog and the next analysis) · duplicate · delete. A running live compounder keeps its own
+    copy of the strategy it started with, so deleting one never changes live lots"""
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        lst, act = _saved_list(p)
+        hit = next((x for x in lst if x["id"] == sid), None)
+        if not hit:
+            raise HTTPException(404, "Not found")
+        if body.action == "rename":
+            if not body.name or not body.name.strip():
+                raise HTTPException(422, "Give it a name")
+            hit["name"] = body.name.strip()[:60]
+            hit["strategy"] = {**hit["strategy"], "name": hit["name"]}
+        elif body.action == "use":
+            act = sid
+        elif body.action == "duplicate":
+            if len(lst) >= SAVED_MAX:
+                raise HTTPException(409, f"At most {SAVED_MAX} saved compound strategies — delete one first")
+            nid = max(x["id"] for x in lst) + 1
+            nm = f"{hit['name']} (copy)"[:60]
+            lst.append({**hit, "id": nid, "name": nm, "strategy": {**hit["strategy"], "name": nm},
+                        "saved_at": datetime.now(fy.IST).isoformat(timespec="minutes")})
+        else:
+            lst = [x for x in lst if x["id"] != sid]
+            if act == sid:
+                act = lst[-1]["id"] if lst else None
+        _saved_write(c, pid, u["id"], lst, act)
+    return {"ok": True, "items": lst, "active": act if any(x["id"] == act for x in lst) else None}
+
+
+class PmLotsIn(Model):
+    lots: dict[str, int]
+
+
+@app.post("/api/portfolios/{pid}/compound/lots")
+def pm_comp_lots(pid: int, body: PmLotsIn, u=Depends(current)):
+    """owner 2026-12-18: "the Lots by quant table … based on the base lot size do the compound … if I change the lot size, re-analyse the
+    compound for the new lots" — the analysis's own compounding (engine/pf.compound_for) again with 1× = the table's lots, on the stored day
+    profits (no backtest is run again); kept in the analysis, so the research, your strategy's test and the page all read these lots"""
+    import numpy as _np
+    from .engine import pf as _pf
+    _rate("pfcomp", str(u["id"]), 120, 3600)
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        run = c.execute("SELECT result FROM bt_runs WHERE id = %s AND user_id = %s", (p["last_run_id"], u["id"])).fetchone() if p["last_run_id"] else None
+        res = (run or {}).get("result") or {}
+        if res.get("version") != 2 or "matrix" not in res:
+            raise HTTPException(409, "Analyse the portfolio first")
+        ids = [q_["id"] for q_ in res["quants"]]
+        if set(body.lots) - {str(i) for i in ids}:
+            raise HTTPException(422, "A quant that is not in this analysis — analyse again")
+        lots = _np.array([int(body.lots.get(str(i), 0)) for i in ids], float)
+        if (lots < 0).any() or (lots > 1000).any() or not (lots > 0).any():
+            raise HTTPException(422, "Lots are 0 – 1,000 for each quant, at least one quant with lots")
+        days = res["matrix"]["days"]
+        ym = [int(d_[:4]) * 12 + int(d_[5:7]) for d_ in days]
+        cap = _np.array([math.floor(q_["capacity_med"]) if q_.get("capacity_med") is not None else math.inf for q_ in res["quants"]], float)
+        cap = _np.where(_np.isfinite(cap), _np.maximum(cap, 1.0), _pf.INF)
+        st = res.get("settings") or p["settings"] or {}
+        comp = _pf.compound_for(_np.array(res["matrix"]["pnl"], float), lots, days, _np.array([m_ - ym[0] for m_ in ym], _np.int32),
+                                float(st["capital"]), float(st["limit"]), cap, _np.array(res["matrix"]["money"], float),
+                                {"compound_rules": (p["settings"] or {}).get("compound_rules")}, res["quants"], 2, "table")
+        if not comp:
+            raise HTTPException(422, "No lots to compound")
+        c.execute("UPDATE bt_runs SET result = jsonb_set(result, '{compound}', %s::jsonb) WHERE id = %s AND user_id = %s",
+                  (json.dumps(comp), p["last_run_id"], u["id"]))
+    return {"compound": comp}
 
 
 @app.post("/api/portfolios/{pid}/compound")
@@ -3765,7 +3910,7 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
         _pm_check(c, body, u["id"])
         old = (c.execute("SELECT settings FROM lens_portfolios WHERE id = %s", (pid,)).fetchone() or {}).get("settings") or {}
         new = body.settings.model_dump()
-        for k_ in ("compound", "compound_rules"):                # the live compounder's state and your saved compound strategy: the server's
+        for k_ in ("compound", "compound_rules", "compound_saved", "compound_active"):   # the live compounder's state and your saved compound strategies: the server's
             if old.get(k_):                                      # own (set by their routes) — never from this page save
                 new[k_] = old[k_]
         c.execute("UPDATE lens_portfolios SET name = %s, quants = %s, settings = %s, updated_at = now() WHERE id = %s AND user_id = %s",
@@ -3826,7 +3971,7 @@ class KnobIn(Model):
     path: list[str | int] = Field(min_length=3, max_length=9)
     values: list[float | str] = Field(min_length=1, max_length=10_000)          # numbers — or CPR level names (a level knob, owner 2026-11-28)
     also: list[list[str | int]] = Field([], max_length=3)               # numbers that take the same value (a straddle's other leg)
-    label: str = Field("", max_length=80)
+    label: str = Field("", max_length=300)                          # display only; a condition's full text can be long (owner 2026-12-20)
     scope: str = Field("both", pattern="^(both|entry|exit)$")          # an indicator in both the entry and the exit: vary it for one only
 
 

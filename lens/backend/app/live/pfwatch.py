@@ -194,8 +194,11 @@ def compound(c, p, deps, market, today):
         return 0
     new = new or days[-1:]
     rows = [by.get(d, {"day": d, "pnl": 0.0, "pnl1": 0.0}) for d in new]
-    if cmp_.get("mode") == "custom":                             # your compound strategy: the whole live curve replayed (its indicators need it)
-        cu = PC.Custom(cmp_["strategy"], prm, 1)
+    cu = None
+    if cmp_.get("mode") in ("custom", "funded"):                 # a compound strategy: the whole live curve replayed (its indicators need it)
+        if prm.get("ladder") is not None:                        # profit-funded: its ladder of lots, stored as lists
+            prm = {**prm, "ladder": tuple(np.asarray(a, float) for a in prm["ladder"])}
+        cu = PC.compounder(cmp_["strategy"], prm, 1)
         f_before = float(cmp_["state"]["f"][0])
         for d in days:
             r = by.get(d, {"pnl": 0.0, "pnl1": 0.0})
@@ -209,13 +212,18 @@ def compound(c, p, deps, market, today):
     cmp_["days"] = days
     f = float(st["f"][0])
     capq = {int(k): float(v) for k, v in (cmp_.get("cap") or {}).items()}
+    ids = [int(x) for x in (cmp_.get("ids") or [])]
+    rung = cu.lots()[0] if cu is not None and isinstance(cu, PC.Funded) else None
     n = 0
     moved, waiting = [], []
     for d in deps:
         q = d.get("quant_id")
         if q not in lots1:
             continue
-        want = int(PC.lots_at(np.array([lots1[q]]), np.array([f]), np.array([capq.get(q, 1e9)]))[0][0])
+        if rung is not None and q in ids:                        # profit-funded: the lots of its ladder's rung (every quant equally)
+            want = int(rung[ids.index(q)])
+        else:
+            want = int(PC.lots_at(np.array([lots1[q]]), np.array([f]), np.array([capq.get(q, 1e9)]))[0][0])
         if want == int(d.get("lot_mult") or 1) or want < 1:
             continue
         carry = bool((d.get("state") or {}).get("carry"))
@@ -231,11 +239,12 @@ def compound(c, p, deps, market, today):
         c.execute("UPDATE live_deployments SET status = 'paused', updated_at = now() WHERE portfolio_id = %s AND status = 'running'", (p["id"],))
         n += int(ib.post(c, uid, "safety", "pf_floor", f"Portfolio “{p['name']}” reached its protected floor — paused",
                          {"text": f"The account is {_rs(round(float(st['eq'][0])))} against a floor of {_rs(round(prm['C0'] - prm['floor'] * prm['L']))} "
-                                  f"(the {cmp_['mode']} compounder protects the rest of your money). Every deployment of this portfolio is paused. "
+                                  f"(the {'profit-funded' if cmp_['mode'] == 'funded' else cmp_['mode']} compounder protects the rest of your money). Every deployment of this portfolio is paused. "
                                   "Look at it again before starting it."}, {"pm": p["id"]}, key=f"pf-floor-{p['id']}", sev="alert") is not None)
     elif moved or abs(f - f_before) > 1e-9:
-        why = ((f"your strategy “{cmp_['strategy']['name']}”" + (" — a step up" if f > f_before else " — a step down"))
-               if cmp_.get("mode") == "custom" else "a new high — one step up" if f > f_before else
+        why = ((f"your strategy “{cmp_['strategy']['name']}”" + (" — compounded" if f > f_before else " — de-compounded"))
+               if cmp_.get("mode") == "custom" else ("spare profit paid for a bigger size" if f > f_before else
+                                                       "the fall from the high — de-compounding") if cmp_.get("mode") == "funded" else "a new high — compounded one step" if f > f_before else
                "the brake (a fall from the high)" if bool(st["braked"][0]) else "the cushion above your protected floor got smaller")
         n += int(ib.post(c, uid, "live", "pf_comp", f"Auto-compound: “{p['name']}” to {f:g}× — {why}",
                          {"text": f"Account {_rs(round(float(st['eq'][0])))} (high {_rs(round(float(st['high'][0])))}). New lots from the next session: "

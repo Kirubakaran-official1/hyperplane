@@ -279,7 +279,7 @@ def _execute(run_id):
 
                 def pm_progress(f, msg):
                     st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status", (round(f, 3), msg, run_id)).fetchone()
-                    return st["status"] != "cancelled"
+                    return bool(st) and st["status"] != "cancelled"     # a row deleted meanwhile (its portfolio deleted) = stop
                 try:
                     res = pf.run(c, r["strategy"], pm_progress, user_id=r["user_id"], threads=speed(c)[1])
                 except ValueError as e:
@@ -812,7 +812,7 @@ def compres_job(c, r, run_id, t0):
     try:
         rep = pfresearch.research(b["P"], b["lots1"], b["days"], b["C0"], b["L"], b["cap"], b["K"], job.get("aim", "safest"), int(job.get("budget", 100_000)),
                                   threads=speed(c)[1], progress=prog, seed=int(job["fp"][:8], 16) % (2 ** 31), modes=res["compound"].get("modes"),
-                                  seed_strategy=job.get("seed_strategy"))
+                                  seed_strategy=job.get("seed_strategy"), kind=job.get("kind", "funded"))
     except pfresearch.Stop:
         c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
         return

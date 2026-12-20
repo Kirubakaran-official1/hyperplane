@@ -72,7 +72,8 @@ export function QuantDetails({ strategy: s, name, folder, onClose }) {
           <section className="qd-card"><h4>Advanced Options</h4><div className="qd-row">{f("Fills", o.fill === "next_open" ? "Next minute's open" : "At the signal price (as Quantman)")}
             {f("Acts on the 09:15 candle", o.signal_0915 ? "Yes" : "No — from 09:16")}{o.daily && (o.daily.sl || o.daily.tp) ? f("Daily targets", `StopLoss ${o.daily.sl ? `₹${o.daily.sl}` : "—"} · StopGain ${o.daily.tp ? `₹${o.daily.tp}` : "—"}`) : null}</div></section>
           <section className="qd-card"><h4>Expiry</h4><div className="qd-row">{f("Strategy Type", o.positional ? `Positional · closes ${o.positional.days_before} day${o.positional.days_before === 1 ? "" : "s"} before expiry` : "Intraday")}
-            {f("Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`)}{f("Max Transactions Per Day", o.max_trades_per_day ?? "—")}</div></section>
+            {f("Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`)}{f("Max Transactions Per Day", o.max_trades_per_day ?? "—")}
+            {(s.cases || []).length > 1 && f("Cases", o.cases === "parallel" ? "In parallel — each case on its own" : "In sequence — one trade at a time")}</div></section>
         </div>
       </div>
     </div>);

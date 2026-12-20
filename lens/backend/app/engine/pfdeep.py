@@ -27,7 +27,8 @@ COPY = 0.85                    # a candidate that moves with a better one this m
 MAX_HOLD = (8, 12, 15, 20, 30)   # how many quants the portfolio may hold (the person's choice; 15 standard)
 AIMS = {"balanced": "Steady and spread (balanced)", "steady": "Steadiest curve", "diverse": "Most diversified", "kelly": "Best Kelly",
         "months": "Fewest losing months"}
-BUDGETS = {"quick": 10_00_000, "deep": 50_00_000, "deepest": 1_00_00_000}
+BUDGETS = {"1 lakh": 1_00_000, "5 lakh": 5_00_000, "10 lakh": 10_00_000, "20 lakh": 20_00_000, "30 lakh": 30_00_000, "50 lakh": 50_00_000,
+           "1 crore": 1_00_00_000}                          # the depths offered (owner 2026-12-18: 5 L, 20 L, 30 L, 50 L too)
 
 
 class Stop(Exception):
@@ -51,7 +52,7 @@ def run(c, job, progress=None, user_id=None, threads=1):
         if progress and progress(f, msg) is False:
             raise Stop()
     aim = job.get("aim") if job.get("aim") in AIMS else "balanced"
-    budget = int(min(max(job.get("budget") or BUDGETS["quick"], 1_00_000), BUDGETS["deepest"]))
+    budget = int(min(max(job.get("budget") or BUDGETS["10 lakh"], 1_00_000), BUDGETS["1 crore"]))
     tick(0.02, "Reading your quants")
     mine = {q["run_id"]: q for q in job["quants"]}
     rows = _load(c, mine, user_id)
