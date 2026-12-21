@@ -4794,6 +4794,14 @@ Owner: "I ran 2 Claude copies for Quantman … Quantman's PV goes only to 5 — 
   goes back at most 5 candles, so Lens does too. Change it to 5 or fewer."). Rename / move / favourite are not checked. Quants saved before
   keep running as they are (`RUN_BACK` 10 in `normalize`: backtests, searches, live) — on the laptop only Q447 and Q757 read 10 back (their
   "EMA 50 slope (10 candles) %"); no live deployment; the server's quants were not checked (needs the owner's go-ahead to connect).
+- **Day candle = yesterday only** (2026-12-21, from a Qubit fill of Q795 step 88 "Two Day Change Y 2"): Qubit's "yesterday Candle" /
+  "Previous Day Candle" has no Days back and "Previous Nth Candle" stops at 1 hour, so a day candle older than yesterday can't be built.
+  `over_back` also names a `yesterday` with `days` > 1 (`_days_back`), so saving refuses it (the 422 text names "a day candle older than
+  yesterday"); the ready-made "Two-day change %" (`y2_change`) is removed; `adjres.qubit_ok` refuses it in mutation genes; the Builder's
+  label says "Quantman has yesterday only". Old quants still run unchanged (laptop: Q536, Q729, Q751, Q752, Q795). Live edits
+  (`/api/live/deployments/{id}/edit`) don't call `_back_ok`, so a running live quant with 10 back or 2 days back keeps trading the same and its
+  settings can still be edited. Qubit plan (`quantman.jsx`): such an item is planned as a yesterday Candle + a NOTES line (never a stop
+  mid-fill); QM_GUIDE v9 lists the day-candle indicator types and fields. Test: `days_unit.py` 8, `qm_days.mjs` 5 (only those 5 plans change).
 - Builder: "Candles back" is a 1 – 5 select (an older 6 – 10 item shows its number, disabled, until changed).
 - Ready-made formulas (`formulas.py`, the genetic searches' genes too): the 10-candle versions are gone — EMA 20 / 50 slope (10), RSI 14
   change over 10, ADX change over 10; EMA 50 slope (5 candles) added. 279 → 276 formulas.

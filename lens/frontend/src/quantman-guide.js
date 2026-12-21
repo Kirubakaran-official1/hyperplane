@@ -7,7 +7,7 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 8,
+  version: 9,
   learned: "2026-12-21",
   // only for steps done by hand (the program does the rest)
   text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
@@ -43,6 +43,10 @@ export const QM_GUIDE = {
   yesterday Candle, Math, PV, Stochastic Oscillator, Stochastic RSI, Parabolic SAR, Don Chian Channel.
 - PV (Previous Value): Period select "1"…"5" only (the plan caps at 5, names it "… Prev 5" and says so in NOTES); choosing PV pre-fills Name
   with "previousValue" — clear it before typing.
+- Day candles: Indicator Type has "Previous Day Candle", "Today Candle", "Previous Nth Candle", "Last N Candles", "Entry Candle", "Signal
+  Candle". "Previous Day Candle": Name, Chart Type (Candle / Heikin Ashi / Open Interest / Volume), Field — no Days back. "Previous Nth Candle":
+  Name, Chart Type, Period, Candle Interval ("1 minutes" … "1 hours", no day), Field. A day candle older than yesterday cannot be made — the plan
+  already uses yesterday's and says so in NOTES; never stop to ask about it.
 - Stochastic Oscillator: "Period" (Lens's No of candles), "Signal Period", Candle Interval; no smoothing field; outputs "<name> K", "<name> D".
 - Stochastic RSI: "Rsi Period", "Stochastic Period", "K Period", "D Period", Candle Interval; outputs "<name> K", "<name> D" (no "%"). Qubit can
   keep its defaults (14/14/3/3, 5 minutes) — the program reads the card after Save and asks you to fix it when the numbers differ.

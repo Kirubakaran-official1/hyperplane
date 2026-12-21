@@ -55,8 +55,7 @@ def _gaps(ses):
            {"c": p, "y": y}, "( c.close - ( y.high + y.low ) / 2 ) / c.close * 100"),
         _f("y_body", "Yesterday's body ÷ range", G, "Yesterday's close − open as a share of its range: near 1 = a strong up day, near −1 a strong down day.",
            "×", {"y": y}, "( y.close - y.open ) / ( y.high - y.low )"),
-        _f("y2_change", "Two-day change %", G, "Yesterday's close against the day before, in %.", "%",
-           {"y": y, "y2": ("yesterday", {"days": 2})}, "( y.close - y2.close ) / y2.close * 100"),
+        # "Two-day change %" (yesterday vs the day before) removed 2026-12-21: Quantman's day candle is yesterday only
     ]
     for tag, nm, c in (("15", "first 15 min", f15), ("30", "first 30 min", f30)):
         out += [

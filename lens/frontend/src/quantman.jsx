@@ -290,7 +290,10 @@ export function qubitPlan(s, name) {
     let q = Q_IND[x.type], opt = q && q[0];
     if (x.type === "candle" && p.shift) opt = p.shift === 1 ? "Previous Candle" : null;
     const search = opt === "Previous Candle" ? "Previous" : q && q[1];
-    if (x.type === "yesterday" && (p.days || 1) > 1) opt = null;
+    // GUIDE UPDATE 2026-12-21: Qubit's day candle ("yesterday Candle" / "Previous Day Candle") has no Days back, and "Previous Nth Candle"
+    // stops at 1 hour — a Lens day candle older than yesterday is planned as yesterday's (no stop mid-fill), said in NOTES (Lens no longer saves one)
+    if (x.type === "yesterday" && (p.days || 1) > 1)
+      notes.push(`"${x.name}" reads the day candle ${p.days} days back in Lens; Qubit's day candle is yesterday only, so the plan uses yesterday's — every row reading it can differ (a change against it comes out 0).`);
     if (x.type === "atr" && p.smoothing && p.smoothing !== "wilder") opt = null;
     const lensF = Object.entries(p).map(([a, b]) => `${(KINDS[x.type] || [0, 0, {}])[2][a] || a} ${CHOICE_L[b] && typeof b === "string" ? CHOICE_L[b] : b}`).join(", ");
     if (!opt || extra.length) {

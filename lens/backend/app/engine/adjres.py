@@ -60,7 +60,8 @@ def qubit_ok(items):
     def back(o):
         return isinstance(o, dict) and (int(o.get("ago") or 0) > QUBIT_PV or ("math" in o and (back(o["math"][0]) or back(o["math"][2]))))
     for x in items:
-        if x.get("type") not in QUBIT_TYPES or (x.get("type") == "prev" and int(x.get("n") or 1) > QUBIT_PV):
+        if x.get("type") not in QUBIT_TYPES or (x.get("type") == "prev" and int(x.get("n") or 1) > QUBIT_PV) \
+                or (x.get("type") == "yesterday" and int((x.get("params") or {}).get("days") or 1) > 1):     # Qubit: yesterday only
             return False
         if any(back(o) for o in x.get("expr") or []) or any(back(o) for o in (x.get("left"), x.get("right"))):
             return False

@@ -35,7 +35,7 @@ const scriptList = pc => [pc.index, ...MAIN.filter(k => k !== pc.index && pc.all
 export const KINDS = {
   candle: ["Candle (current or previous)", "Price", { shift: "Candles back (0 = current)" }],
   lastn: ["Last N candles", "Price", { period: "No of candles" }],
-  yesterday: ["Yesterday's candle", "Price", { days: "Days back (1 = yesterday)" }],
+  yesterday: ["Yesterday's candle", "Price", { days: "Days back (1 = yesterday; Quantman has yesterday only)" }],
   candle_at: ["Candle at a time", "Price", { start: "From", end: "To (not included)" }],
   dte: ["Days to expiry", "Price", { expiry: "Expiry" }],                    // owner 2026-12-20: trading days to that expiry, 0 on the expiry day
   vwap: ["VWAP", "Price", { price: "Price" }],

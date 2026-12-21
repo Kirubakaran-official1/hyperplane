@@ -338,6 +338,13 @@ def _aroon_equal(cond, aroon):
         inner(r)
 
 
+def _days_back(x):
+    try:
+        return int((x.get("params") or {}).get("days") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
 def over_back(s):
     """the items of a quant that read more than MAX_BACK candles back (a Previous value's n, or "n back" inside a Math / Signal / condition)
     → their names, for the save check (owner 2026-12-20: Quantman's Previous value goes to 5 — Lens keeps the same)"""
@@ -359,6 +366,9 @@ def over_back(s):
         if not isinstance(x, dict):
             continue
         n = x.get("n")
+        if x.get("type") == "yesterday" and _days_back(x) > 1:    # Quantman's Previous Day Candle has no Days back (GUIDE UPDATE 2026-12-21)
+            out.append(str(x.get("name") or x.get("id") or "an item"))
+            continue
         if (x.get("type") == "prev" and isinstance(n, int) and not isinstance(n, bool) and n > MAX_BACK) or far(x.get("expr")) or far(x.get("cond")) \
                 or far(x.get("left")) or far(x.get("right")):
             out.append(str(x.get("name") or x.get("id") or "an item"))
