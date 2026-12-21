@@ -5057,3 +5057,14 @@ place (their trades, logs, broker tags and compounding kept); edits only while s
   unit and value, trailing X / Y) with the expected leg numbers, adjustments (Close Leg n / Open Leg n), the by-hand list, Expiry and the NOTES as
   "Good to know". Every fix to the plan reaches the manual steps too. Tests `qm_manual.mjs` (10 on all 254 quants: every Name letters / digits /
   spaces, no "·" Lens wording or "Width %" typed into Qubit, Q795's copy / Is Narrow / 3121 seconds, both cases of Q783), `qm_ui.py` (renders).
+
+## 2026-12-21: a stuck search ends by itself (O2080)
+O2080 (Q804, genetic mutation, 10 lakh) stayed "running" at 97 % for ever: the Rust search had declined ("a pointer the sweep cannot name"), the
+Python search's helpers were killed for memory 22 times (cgroup oom_kill), and the job's process then slept on a futex with 0 CPU holding 14 GB.
+Stopped by hand (marked failed, its tree killed; no genmut journal existed — one is written only when paused). The decline could not be
+reproduced (Q804's own run, a 3,000 and a 10-lakh preparation in a test container all ran on Rust) — it depends on the candidates a run builds.
+- `sweep.Plan`: the refusal now names the value ("a pointer the sweep cannot name: <indicator>.<output> (dtype, not contiguous)").
+- `runner.stalled` (every 30 s beside `reap`): a job (not a "blocks" build) whose whole process tree used NO CPU for `STALL_S` (LENS_STALL_S,
+  1,200 s) → marked failed with `STALL_MSG` (plain words, "please start it again"), every process of the tree killed; not started again.
+  `KIND_OF` = each running job's kind. Tests: scratchpad `stall_unit.py` (5: a stuck job and its helper ended and marked, a busy job and a
+  sleeping blocks build untouched), `reap_unit.py` again.

@@ -443,8 +443,10 @@ class Plan:
                 sv = []
                 for a in d0["ptrs"][:d0["n"]].tolist():
                     s_ = src.get(int(a))
-                    if s_ is None:
-                        raise core.Unsupported("a pointer the sweep cannot name")
+                    if s_ is None:                              # (2026-12-21: say WHICH value — an indicator output in another type / layout …)
+                        who = next((f"{iid}.{key} ({getattr(v, 'dtype', type(v).__name__)}{'' if getattr(getattr(v, 'flags', None), 'c_contiguous', True) else ', not contiguous'})"
+                                    for iid, outs in r0.vals.items() for key, v in outs.items() if isinstance(v, np.ndarray) and _a(v) == int(a)), "not an indicator output")
+                        raise core.Unsupported(f"a pointer the sweep cannot name: {who}")
                     sv += list(s_)
                 patch = []
                 for k, r in nalt.items():

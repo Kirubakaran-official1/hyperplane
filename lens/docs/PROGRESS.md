@@ -30,6 +30,7 @@ _Last updated: 2026-12-20_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-21 **Stuck-job guard**: a search with no CPU for 20 minutes ends itself (failed, plain message); O2080 (Q804) was stuck on memory and stopped by hand; the Rust refusal now names its value.
 - 2026-12-21 **Build in Quantman manual steps** written from the same plan Claude fills: every fix in both, names without symbols.
 - 2026-12-21 **Copy for Claude v8**: CPR width rows → a CPR copy's Is Narrow / Is Wide (Qubit's Math has no width); at-or duration rows in seconds ± 1.
 - 2026-12-21 **View details on every live quant**: the backtest quant's window + a Live settings card (mode, account, lots, NRML / MIS, entry timing, buffers …); versions show their own settings.

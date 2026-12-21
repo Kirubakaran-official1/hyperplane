@@ -159,6 +159,71 @@ FAILED_MSG = ("Stopped: the engine ran out of memory twice while other jobs ran 
               "or optimizations are running.")
 
 
+# 2026-12-21 (O2080: helpers killed for memory 22 times, then the search locked up — asleep on a lock, 0 CPU, 14 GB held, "running" for ever):
+# a search / backtest whose whole process tree has used NO CPU for STALL_S is stuck — ended, marked failed in plain words (not started again: the
+# same could happen again). A working job always uses CPU (its helpers too); day-file builds, which may wait on a folder, are left alone.
+STALL_S = float(os.environ.get("LENS_STALL_S", "1200"))
+STALL_MSG = ("Stopped: it stopped responding — no work at all for 20 minutes (usually the engine ran out of memory and a helper was killed). "
+             "Nothing more could be saved; please start it again")
+KIND_OF, _STALL = {}, {}
+
+
+def _tree_ticks(pid):
+    """the CPU ticks of a process and every process under it (from /proc; None when it can not be read)"""
+    try:
+        kids = {}
+        for p in os.listdir("/proc"):
+            if p.isdigit():
+                try:
+                    pp = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
+                except (OSError, IndexError, ValueError):
+                    continue
+                kids.setdefault(pp, []).append(int(p))
+        tot, todo, seen = 0, [pid], set()
+        while todo:
+            q = todo.pop()
+            if q in seen:
+                continue
+            seen.add(q)
+            try:
+                f = open(f"/proc/{q}/stat").read().rsplit(")", 1)[1].split()
+                tot += int(f[11]) + int(f[12])                     # utime + stime
+            except (OSError, IndexError, ValueError):
+                pass
+            todo += kids.get(q, [])
+        return tot, seen
+    except OSError:
+        return None
+
+
+def stalled(c, running, now=None):
+    """stuck jobs (see STALL_S) → failed with STALL_MSG, their processes ended"""
+    import signal
+    now = now or time.monotonic()
+    for rid, p in list(running.items()):
+        if not p.is_alive() or KIND_OF.get(rid) == "blocks":
+            _STALL.pop(rid, None)
+            continue
+        got = _tree_ticks(p.pid)
+        if got is None:
+            continue
+        ticks, pids = got
+        last = _STALL.get(rid)
+        if last is None or ticks != last[0]:
+            _STALL[rid] = (ticks, now)
+            continue
+        if now - last[1] < STALL_S:
+            continue
+        print(f"job {rid} stuck: no CPU for {round(now - last[1])} s — ended", flush=True)
+        c.execute("UPDATE bt_runs SET status = 'failed', message = %s, ended_at = now() WHERE id = %s AND status = 'running'", (STALL_MSG, rid))
+        for q in sorted(pids, reverse=True):
+            try:
+                os.kill(q, signal.SIGKILL)
+            except OSError:
+                pass
+        _STALL.pop(rid, None)
+
+
 def reap(c, running, tries):
     """jobs whose process ended: a job the kernel killed (out of memory) still says 'running' — it is started again once, then stopped
     with a plain message, never left 'running' for ever"""
@@ -901,6 +966,9 @@ def main():
                         print(f"lot sizes not refreshed: {e}", flush=True)
                     lots_day = date.today()
                 reap(c, running, tries)
+                if time.monotonic() - _STALL.get("_at", (0, 0))[1] >= 30:     # the stuck-job guard, every 30 s
+                    _STALL["_at"] = (0, time.monotonic())
+                    stalled(c, {k: v for k, v in running.items() if k != "_at"})
                 workers, _ = speed(c)                          # backtests at once (the admin's setting, read every turn)
                 free = workers - len(running)
                 # one search at a time: it takes the search cores and its share of the memory; the others wait (with two workers
@@ -923,6 +991,7 @@ def main():
                         p = fork.Process(target=execute, args=(r["id"], r["kind"]), name=f"job-{r['id']}")
                         p.start()
                         running[r["id"]] = p
+                        KIND_OF[r["id"]] = r["kind"]
         except Exception:                                     # noqa: BLE001
             traceback.print_exc()
         time.sleep(1 if running else 2)
