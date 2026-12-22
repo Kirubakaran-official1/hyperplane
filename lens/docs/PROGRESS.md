@@ -30,6 +30,7 @@ _Last updated: 2026-12-22_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-22 "Most lots per live quant" is an admin setting (Hyperplane admin → Lens → Live feeds), default 1,000, per live quant.
 - 2026-12-22 Compounding: no lot ceiling in the backtest, Profit-funded "Use of the profit" %, Edit a copy of Safe / Balanced / Aggressive /
   Profit-funded, "My amount per lot" in the Lots table (used by every compounding). Live still 1,000 lots a deployment.
 - 2026-12-21 Day candle = yesterday only (Quantman parity): Lens no longer saves a day candle older than yesterday, "Two-day change %" removed,

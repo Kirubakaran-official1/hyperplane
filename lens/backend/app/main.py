@@ -405,6 +405,26 @@ def admin_live_primary(body: PrimaryIn, _=Depends(hp_admin)):
     return {"primary": body.primary}
 
 
+class LiveLimitsIn(Model):
+    max_lots: int = Field(ge=1, le=1_000_000)
+
+
+@app.get("/internal/admin/live/limits")
+def admin_live_limits(_=Depends(hp_admin)):
+    """owner 2026-12-22: the most lots one live quant may hold — 1,000 by default; the largest live quant now, to see how close it is"""
+    with pool.connection() as c:
+        r = c.execute("SELECT live_max_lots, updated_by, updated_at FROM lens_limits WHERE id = 1").fetchone() or {}
+        top = c.execute("SELECT id, name, lot_mult FROM live_deployments WHERE status IN ('running', 'paused') ORDER BY lot_mult DESC LIMIT 1").fetchone()
+    return {"max_lots": int(r.get("live_max_lots") or 1000), "updated_by": r.get("updated_by"), "updated_at": r.get("updated_at"), "largest": top}
+
+
+@app.post("/internal/admin/live/limits")
+def admin_live_limits_set(body: LiveLimitsIn, who=Depends(hp_admin)):
+    with pool.connection() as c:
+        c.execute("UPDATE lens_limits SET live_max_lots = %s, updated_by = %s, updated_at = now() WHERE id = 1", (body.max_lots, who))
+    return {"max_lots": body.max_lots}
+
+
 @app.get("/internal/admin/live/health")
 def admin_live_health(_=Depends(hp_admin)):
     out = _live("/health")
@@ -486,12 +506,30 @@ def _phase(r, idx):
     return "running", "Running"
 
 
+LOTS_HARD = 1_000_000                                            # a typing guard only — the real limit is the admin's live_max_lots
+
+
+def live_max_lots(c):
+    """the most lots (× the quant's own lots) one live quant may hold — the admin's setting (Hyperplane ⚙ Admin → Lens → Live), 1,000 by default"""
+    try:
+        r = c.execute("SELECT live_max_lots FROM lens_limits WHERE id = 1").fetchone()
+        return int(r["live_max_lots"]) if r and r.get("live_max_lots") else 1000
+    except Exception:                                            # noqa: BLE001 — before the column exists
+        return 1000
+
+
+def _lots_ok(c, n):
+    mx = live_max_lots(c)
+    if int(n or 1) > mx:
+        raise HTTPException(422, f"At most {mx:,} lots for one live quant — the admin's limit (Hyperplane admin → Lens → Live). Lower the lots, or ask the admin to raise it.")
+
+
 class DeployIn(Model):
     quant_id: int
     name: str | None = Field(None, max_length=80)               # 2026-12-12: one quant, many live copies — each its own name
     mode: str = Field("paper", pattern="^(paper|live)$")
     account_id: int | None = None
-    lot_mult: int = Field(1, ge=1, le=1000)                     # (2026-12-17: 100 → 1,000 — orders are sliced at the freeze quantity)
+    lot_mult: int = Field(1, ge=1, le=LOTS_HARD)                # the admin's "most lots per live quant" is checked on top (live_max_lots, 1,000)
     settings: dict = Field(default_factory=dict)
 
 
@@ -564,7 +602,7 @@ class LiveEditIn(Model):
     strategy: dict | None = None
     mode: str | None = Field(None, pattern="^(paper|live)$")
     account_id: int | None = None
-    lot_mult: int | None = Field(None, ge=1, le=1000)
+    lot_mult: int | None = Field(None, ge=1, le=LOTS_HARD)
     settings: dict | None = None
     note: str = Field("", max_length=200)
 
@@ -665,6 +703,7 @@ def _live_diff(old, new):
 def _live_check(c, u, new):
     """a live quant's content as it would be deployed: the strategy valid for live, the settings in range, the account the person's"""
     from .live import paper as _paper
+    _lots_ok(c, new.get("lot_mult"))
     try:
         s = _strat.normalize(new["strategy"])
     except _strat.Invalid as e:
@@ -811,7 +850,7 @@ def live_backtest(did: int, body: LiveBtIn, u=Depends(current)):
 
 class LivePfSet(Model):
     settings: dict
-    lot_mult: int | None = Field(None, ge=1, le=1000)
+    lot_mult: int | None = Field(None, ge=1, le=LOTS_HARD)
     note: str = Field("", max_length=200)
 
 
@@ -876,6 +915,7 @@ def _deploy_one(c, u, body, portfolio_id=None, live_pf_id=None):
         q = c.execute("SELECT id, name, strategy FROM lens_quants WHERE id = %s AND user_id = %s", (body.quant_id, u["id"])).fetchone()
         if not q:
             raise HTTPException(404, "Quant not found")
+        _lots_ok(c, body.lot_mult)
         try:
             s = _strat.normalize(q["strategy"])
         except _strat.Invalid as e:

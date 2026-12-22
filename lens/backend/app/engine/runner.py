@@ -69,6 +69,9 @@ ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS dl_at_once INT NOT NULL DEFAULT
 ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS engine_workers INT NOT NULL DEFAULT 2;
 ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS search_cores INT NOT NULL DEFAULT 1;
 ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS machine JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- the most lots one live quant may hold (owner 2026-12-22: "an admin setting, 1,000 by default, I can extend it") — a multiple of the quant's
+-- own lots, per live quant (deployment); the deploy / edit checks and live auto-compound read it
+ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS live_max_lots INT NOT NULL DEFAULT 1000;
 -- the admin's one-click choice (owner 2026-11-24: "a toggle — local vs server: the server is free and small, the laptop is for research")
 ALTER TABLE lens_limits ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'server';
 CREATE TABLE IF NOT EXISTS lot_sizes (

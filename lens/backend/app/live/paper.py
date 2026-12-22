@@ -46,6 +46,10 @@ CREATE INDEX IF NOT EXISTS live_events_dep ON live_events (dep_id, id DESC);
 # owner 2026-12-14 ("a square off button for each leg … no zombie triggers"): what the page asks the live service to do now — one row per
 # request, done once by lens-live within ~2 s (commands()), its answer in words; a request not picked up in 2 minutes expires (never acted on late)
 COMMANDS_SCHEMA = """
+-- 2026-12-22 the limit is the admin's setting (lens_limits.live_max_lots, 1,000 by default) — the table only guards against nonsense
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'live_deployments_lot_mult_check' AND pg_get_constraintdef(oid) NOT LIKE '%1000000)%') THEN
+  ALTER TABLE live_deployments DROP CONSTRAINT live_deployments_lot_mult_check;
+  ALTER TABLE live_deployments ADD CONSTRAINT live_deployments_lot_mult_check CHECK (lot_mult BETWEEN 1 AND 1000000); END IF; END $$;
 CREATE TABLE IF NOT EXISTS live_commands (
   id bigserial PRIMARY KEY, dep_id bigint NOT NULL REFERENCES live_deployments(id) ON DELETE CASCADE, kind text NOT NULL,
   detail jsonb NOT NULL DEFAULT '{}'::jsonb, status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'working', 'done', 'failed')),

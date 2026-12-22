@@ -5095,3 +5095,10 @@ reproduced (Q804's own run, a 3,000 and a 10-lakh preparation in a test containe
   · Tests: comp22_unit 20 (Rust = Python at 80 %; the share presets = the modes exactly), comp22_api 10, comp22_live 8 (Paper, user 286),
     comp22_ui 12 of 14 (the 2 left: the hover-only text and the laptop's pre-existing 401 / live-health console lines); pfcomp_unit 29,
     pfcomp_custom_unit 23, pfcomp_rust_unit 55 of 56 (its version check still says 30; the core is 31).
+
+- **Most lots per live quant = an admin setting** (2026-12-22, owner: "the 1,000 could be a setting in the admin app … I can extend it"):
+  `lens_limits.live_max_lots` (default 1,000; runner.SCHEMA). It caps a deployment's `lot_mult` — the multiplier of each leg's own lots — PER LIVE
+  QUANT (not per portfolio, not per broker account). `main.live_max_lots` / `_lots_ok` in `_deploy_one` (Deploy + Move to live) and `_live_check`
+  (edit / restore / copy / Edit settings for all); pfwatch `max_lots` holds auto-compound at it (Inbox says "held at the admin's limit"). The
+  table's CHECK became 1 – 1,000,000 (paper.COMMANDS_SCHEMA, runs at API start). Admin: Hyperplane ⚙ Admin → Lens → Live feeds → "Most lots
+  per live quant" (`GET/POST /api/admin/lens/live/limits` → `/internal/admin/live/limits`, shows the largest live quant now). Test: maxlots_test 7.

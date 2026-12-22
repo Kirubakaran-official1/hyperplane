@@ -1717,6 +1717,21 @@ def lens_live_primary(body: LensPrimaryIn, user=Depends(admin_user)):
     return _lens("/internal/admin/live/primary", "POST", {"primary": body.primary}, who=user["name"])
 
 
+class LensLiveLimitsIn(BaseModel):
+    max_lots: int = Field(ge=1, le=1_000_000)
+
+
+@app.get("/api/admin/lens/live/limits")
+def lens_live_limits(user=Depends(admin_user)):
+    """owner 2026-12-22: the most lots one live quant may hold (1,000 by default, the admin can raise it)"""
+    return _lens("/internal/admin/live/limits")
+
+
+@app.post("/api/admin/lens/live/limits")
+def lens_live_limits_set(body: LensLiveLimitsIn, user=Depends(admin_user)):
+    return _lens("/internal/admin/live/limits", "POST", {"max_lots": body.max_lots}, who=user["name"])
+
+
 @app.get("/api/admin/lens/logins")
 def lens_logins(result: str = Query("all", pattern="^(all|ok|failed)$"), user_id: int | None = None, limit: int = Query(300, ge=1, le=1000),
                 user=Depends(admin_user)):

@@ -771,7 +771,7 @@ function Grow({ res: res0, pid, lots, onSaved }) {
   return (<div className="card c-pad" id="pm-grow">
     <div className="pm-sh"><h4>Grow the size — compounding</h4><Info>Scaling and compounding are one question — when and how much to add. Every way here grows the lots out of profit only,
       keeps a protected floor under your money (the size is capped so that a bad 3 months{C ? `, ${rs(C.U)} at 1×,` : ""} can not take the account below it, and at the floor it stops),
-      never uses more money than the account. No top on the size in this backtest (live, one deployment still holds at most 1,000 lots). The size is always whole lots of each
+      never uses more money than the account. No top on the size in this backtest (live, one live quant holds at most the admin's limit, 1,000 lots by default). The size is always whole lots of each
       quant's own lot size — rounded down, at least 1 lot of each quant while it trades.{C && C.own1 ? ` One 1× costs your own money per lot × the lots: ${rs(C.own1)}.` : ""} The same rules run live (“Auto-compound” when you deploy).</Info>
       <span className="pm-seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
         onClick={() => setTab(k)}>{l}</button>)}</span></div>

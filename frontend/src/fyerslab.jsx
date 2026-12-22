@@ -1107,6 +1107,29 @@ function FyersFill({ st, busy, run }) {
 
 // Lens Live — the two vendors' live feeds side by side (2026-12-10, owner: "two data sources is most trustable … compare the reliability,
 // trust and speed"): today's state of each feed and the last 30 days, with a plain verdict.
+// owner 2026-12-22: "the 1,000 lots could be a setting in the admin app — 1,000 by default, I can extend it": the most lots ONE live quant may hold
+// (× the quant's own lots in each leg), checked on deploy / edit and by live auto-compound. Not per portfolio, not per broker.
+function LiveLimits({ api, notify }) {
+  const [d, setD] = useState(null), [v, setV] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const load = () => api("/api/admin/lens/live/limits").then(r => { setD(r); setV(String(r.max_lots)); setErr(""); }).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const save = async () => { setBusy(true); setErr("");
+    try { await api("/api/admin/lens/live/limits", { method: "POST", json: { max_lots: +v } }); notify && notify(`Live quants may now hold up to ${(+v).toLocaleString("en-IN")} lots`); await load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const n = +v, changed = d && n !== d.max_lots;
+  return (<div className="fl-card" id="lf-limits"><h3>Most lots per live quant</h3>
+    <div className="fl-row"><input id="lf-maxlots" inputMode="numeric" value={v} onChange={e => setV(e.target.value.replace(/\D/g, ""))} style={{ width: 120 }} aria-label="Most lots per live quant"/>
+      <span>lots</span>
+      <button type="button" className="ln-btn go" id="lf-maxlots-save" disabled={busy || !changed || !(n >= 1 && n <= 1000000)} onClick={save}>Save</button></div>
+    <p>The largest “Lots” one live quant may run with — it multiplies each leg's own lots (a leg of 2 lots at 1,000 trades 2,000 lots). It is per live
+      quant — not per portfolio and not for the whole broker account: a portfolio of 5 quants can run 5 quants each up to this. Deploying or editing
+      above it is refused, and auto-compound stops growing a quant at it. Every order is still split below the exchange's freeze quantity and sent at
+      most 10 a second. Default 1,000.</p>
+    {d && <p style={{ color: "var(--t3)" }} id="lf-maxlots-now">Largest live quant now: {d.largest ? `L${d.largest.id} ${d.largest.name} · ${d.largest.lot_mult.toLocaleString("en-IN")} lots` : "none running"}
+</p>}
+    {err && <div className="fl-warn">{err}</div>}</div>);
+}
+
 export function LiveFeeds({ api, notify }) {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [ask, setAsk] = useState(null);
   const setPrim = async v => { setAsk(null); setBusy(true); try { await api("/api/admin/lens/live/primary", { method: "POST", json: { primary: v } });
@@ -1114,7 +1137,7 @@ export function LiveFeeds({ api, notify }) {
   const load = () => api("/api/admin/lens/live/health").then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); const h = setInterval(load, 5000); return () => clearInterval(h); }, []);
   if (err && !d) return <div className="fl"><style>{CSS}</style><div className="ln-empty" id="lf-err">{err}</div>
-    <FeedReliability api={api}/></div>;                                    // (the record stays readable while the live service is down)
+    <LiveLimits api={api} notify={notify}/><FeedReliability api={api}/></div>;                                    // (the record stays readable while the live service is down)
   if (!d) return <div className="ln-empty">Loading…</div>;
   const f = d.feeds || {}, ms = v => v == null ? "—" : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`;
   const tile = v => { const s = f[v] || {}; const ok = s.status === "connected";
@@ -1163,6 +1186,7 @@ export function LiveFeeds({ api, notify }) {
         {!up && <div className="fl-warn" id="lf-prim-warn">{nm(to)} is not connected right now. Until it is, Lens keeps going on {other ? `${nm(from)}'s prices (the backup)` : "no live prices"} — switch only if you are sure.</div>}
         <p style={{ color: "var(--t3)" }}>Bars already closed today stay as they were; only the minutes from the switch on use the new prices.</p>
       </Modal>; })()}
+    <LiveLimits api={api} notify={notify}/>
     <FeedReliability api={api}/>
     <div className="fl-card" id="lf-days"><h3>Reliability by day</h3>
       <table className="ln-t"><thead><tr><th>Day</th><th>Fyers delay</th><th>Dhan delay</th><th>Fyers gaps</th><th>Dhan gaps</th><th>Reconnects F · D</th><th>Verdict</th></tr></thead><tbody>

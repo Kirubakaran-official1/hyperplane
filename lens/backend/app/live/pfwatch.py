@@ -163,6 +163,15 @@ def check_portfolio(c, pid, market, today, rng=None):
 # close of the portfolio's last market: each closed day's live profit steps the state; the size gives each deployment's lots; a lot change is
 # written only to a deployment that holds nothing overnight (lens-live rebuilds it from the next session) — one that holds a positional
 # trade keeps its lots until it is flat. At the floor: every deployment paused, an alert that rings. ──
+def max_lots(c):
+    """the admin's most lots per live quant (lens_limits.live_max_lots, 1,000 by default — owner 2026-12-22)"""
+    try:
+        r = c.execute("SELECT live_max_lots FROM lens_limits WHERE id = 1").fetchone()
+        return int(r["live_max_lots"]) if r and r.get("live_max_lots") else 1000
+    except Exception:                                            # noqa: BLE001
+        return 1000
+
+
 def compound(c, p, deps, market, today):
     from ..engine import pfcomp as PC
     cmp_ = (p["settings"] or {}).get("compound") or {}
@@ -225,7 +234,7 @@ def compound(c, p, deps, market, today):
     ids = [int(x) for x in (cmp_.get("ids") or [])]
     rung = cu.lots()[0] if cu is not None and isinstance(cu, PC.Funded) else None
     n = 0
-    moved, waiting = [], []
+    moved, waiting, capped = [], [], []
     for d in deps:
         q = d.get("quant_id")
         if q not in lots1:
@@ -240,9 +249,15 @@ def compound(c, p, deps, market, today):
         if carry:
             waiting.append(d["name"])
             continue
-        c.execute("UPDATE live_deployments SET lot_mult = %s, updated_at = now() WHERE id = %s", (min(1000, want), d["dep"]))
+        mx = max_lots(c)                                          # the admin's most lots per live quant (1,000 by default)
+        if int(d.get("lot_mult") or 1) >= mx and want > mx:
+            capped.append(d["name"])
+            continue
+        c.execute("UPDATE live_deployments SET lot_mult = %s, updated_at = now() WHERE id = %s", (min(mx, want), d["dep"]))
         c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'lots', %s::jsonb)",
-                  (d["dep"], today, json.dumps({"from": int(d.get("lot_mult") or 1), "to": min(1000, want), "by": "auto-compound", "size": f})))
+                  (d["dep"], today, json.dumps({"from": int(d.get("lot_mult") or 1), "to": min(mx, want), "by": "auto-compound", "size": f})))
+        if want > mx:
+            capped.append(d["name"])
         moved.append(f"{d['name']} {int(d.get('lot_mult') or 1)} → {want}")
     uid = p["user_id"]
     if bool(st["stopped"][0]):
@@ -259,7 +274,8 @@ def compound(c, p, deps, market, today):
         n += int(ib.post(c, uid, "live", "pf_comp", f"Auto-compound: “{p['name']}” to {f:g}× — {why}",
                          {"text": f"Account {_rs(round(float(st['eq'][0])))} (high {_rs(round(float(st['high'][0])))}). New lots from the next session: "
                                   + ("; ".join(moved) if moved else "no change yet")
-                                  + (f". Waiting until flat (holding overnight): {', '.join(waiting)}." if waiting else "")},
+                                  + (f". Waiting until flat (holding overnight): {', '.join(waiting)}." if waiting else "")
+                                  + (f". Held at the admin's limit of {max_lots(c):,} lots: {', '.join(capped)}." if capped else "")},
                          {"pm": p["id"]}, key=f"pf-comp-{p['id']}-{today}", sev="info") is not None)
     elif waiting:
         pass
@@ -316,6 +332,7 @@ def view(c, p, lid):
         st = cu.st
     else:
         st = PC.start(1, prm)
+    mx = max_lots(c)
 
     def lots_of(f, before):
         """the lots the live step leaves (compound() above): the size's whole lots — never under 1 (a want under 1 keeps the lots it had)"""
@@ -324,7 +341,7 @@ def view(c, p, lid):
             want = {q: int(rung[ids.index(q)]) if q in ids else int(lots1[q]) for q in qs}
         else:
             want = {q: int(PC.lots_at(np.array([lots1[q]]), np.array([f]), np.array([capq.get(q, 1e9)]))[0][0]) for q in qs}
-        return {q: (min(1000, w) if w >= 1 else before[q]) for q, w in want.items()}
+        return {q: (min(mx, w) if w >= 1 else before[q]) for q, w in want.items()}
 
     f_prev = float(st["f"][0])
     lots_prev = lots_of(f_prev, {q: int(lots1[q]) for q in qs})
