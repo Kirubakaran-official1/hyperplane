@@ -3936,7 +3936,8 @@ def _pm_compound(c, pid, uid, mode, capital):
     L = float(p["settings"]["limit"])
     U = _pc.unit_risk(P @ vec)
     capv_ = _pc.fill(_np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float), len(ids))
-    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_, P), float((K @ vec).max()), vec)
+    own1 = _pc.own_money1(p["settings"], ids, P, K, vec)          # your money per lot (owner 2026-12-22), else the automatic money
+    prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_, P), float(own1) if own1 else float((K @ vec).max()), vec)
     strat = None
     if mode in ("custom", "funded"):                             # your compound strategy (saved on this portfolio) / the profit-funded one
         strat = _pc.FUNDED_STD if mode == "funded" else (p["settings"] or {}).get("compound_rules")
@@ -3947,7 +3948,7 @@ def _pm_compound(c, pid, uid, mode, capital):
         if strat.get("kind") == "funded":                        # along its ladder of lots (every quant grows equally), up to its top
             lad = _pc.ladder_of(vec, capv_, P)
             fmax_ = min(_pc.F_MAX, float(lad[0][-1]))
-        prm = _pc.custom_params(strat, C0, L, U, fmax_, prm["money1"], vec, lad, _pc.dd_money(P, vec, U))
+        prm = _pc.custom_params(strat, C0, L, U, fmax_, prm["money1"], vec, lad, _pc.dd_money(P, vec, U), own1)
         st = _pc.compounder(strat, prm, 1).st
     else:
         st = _pc.start(1, prm)
@@ -3960,7 +3961,7 @@ def _pm_compound(c, pid, uid, mode, capital):
             days_ = res["matrix"]["days"]
             ym_ = [int(d_[:4]) * 12 + int(d_[5:7]) for d_ in days_]
             capv = _np.array([q_.get("capacity_med") if q_.get("capacity_med") is not None else 1e15 for q_ in res["quants"]], float)
-            exp_ = _pc.run_custom(P, vec, days_, _np.array([m_ - ym_[0] for m_ in ym_]), C0, L, capv, K, strat)["boot"]["dd95"]
+            exp_ = _pc.run_custom(P, vec, days_, _np.array([m_ - ym_[0] for m_ in ym_]), C0, L, capv, K, strat, own1=own1)["boot"]["dd95"]
         else:
             exp_ = next((m_["boot"]["dd95"] for m_ in (res.get("compound") or {}).get("modes", []) if m_["key"] == mode), None)
     except Exception:                                            # noqa: BLE001 — the yardstick is a help, never a reason to refuse
@@ -4150,6 +4151,9 @@ def pm_comp_research(pid: int, body: PmResIn, u=Depends(current)):
             hit = next((x for x in lst if x["id"] == (body.sid or act)), None)
             if not hit:
                 raise HTTPException(409, "Save a compound strategy first — “Improve” starts from a saved one")
+            if (hit["strategy"] or {}).get("kind") == "share":
+                raise HTTPException(422, "The research improves condition and profit-funded strategies — an edited Safe / Balanced / Aggressive can be tested "
+                                         "and used, not researched. Choose another saved strategy.")
             job["seed_strategy"], job["seed_name"] = hit["strategy"], hit["name"]
         rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('compres', %s, %s, %s) RETURNING id",
                         (f"{p['name']} · compound research", json.dumps(job), u["id"])).fetchone()["id"]
@@ -4213,9 +4217,10 @@ def pm_comp_test(pid: int, body: PmStratIn, u=Depends(current)):
         except _pc.Bad as e:
             raise HTTPException(422, str(e))
         b = _pc.book_of(res)
-        row = _pc.run_custom(b["P"], b["lots1"], b["days"], b["mon"], b["C0"], b["L"], b["cap"], b["K"], S, threads=2)
+        own1 = _pc.own_money1(p["settings"], [q_["id"] for q_ in res["quants"]], b["P"], b["K"], b["lots1"])
+        row = _pc.run_custom(b["P"], b["lots1"], b["days"], b["mon"], b["C0"], b["L"], b["cap"], b["K"], S, threads=2, own1=own1)
         from .engine import pfresearch as _pr
-        _pr.assess(b["P"], b["lots1"], b["cap"], b["K"], b["C0"], b["L"], S, b["days"], row, threads=2)
+        _pr.assess(b["P"], b["lots1"], b["cap"], b["K"], b["C0"], b["L"], S, b["days"], row, threads=2, own1=own1)
         row["fp"] = b["fp"]
         if body.save:                                            # into the list, and the one "My strategy" uses
             lst, act = _saved_list(p)
@@ -4287,6 +4292,26 @@ class PmLotsIn(Model):
     lots: dict[str, int]
 
 
+class PmMoneyIn(Model):
+    mode: str = Field(pattern="^(auto|mine)$")
+    per_lot: dict[str, float] = {}                               # quant id → your money for 1 lot (₹, drawdown included)
+
+
+@app.post("/api/portfolios/{pid}/money")
+def pm_money(pid: int, body: PmMoneyIn, u=Depends(current)):
+    """owner 2026-12-22: "an option to bring the manual amount per lot — that amount includes the drawdown — just multiply by the lots; keep the
+    automatic amount as the default". Saved on the portfolio; "Money you need" and every compounding (the ways, your strategy, live) use it"""
+    if len(body.per_lot) > 200 or any((not k.isdigit()) or not (0 <= v <= 1e10) for k, v in body.per_lot.items()):
+        raise HTTPException(422, "An amount per lot is ₹0 – ₹1,000 Cr for a quant of this portfolio")
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        ids = {str(q_["id"]) for q_ in (p["quants"] or [])}
+        pl = {k: round(float(v), 2) for k, v in body.per_lot.items() if k in ids and v > 0}
+        c.execute("UPDATE lens_portfolios SET settings = settings || %s::jsonb, updated_at = now() WHERE id = %s AND user_id = %s",
+                  (json.dumps({"money_mode": body.mode, "per_lot": pl}), pid, u["id"]))
+    return {"ok": True, "money_mode": body.mode, "per_lot": pl}
+
+
 @app.post("/api/portfolios/{pid}/compound/lots")
 def pm_comp_lots(pid: int, body: PmLotsIn, u=Depends(current)):
     """owner 2026-12-18: "the Lots by quant table … based on the base lot size do the compound … if I change the lot size, re-analyse the
@@ -4314,7 +4339,8 @@ def pm_comp_lots(pid: int, body: PmLotsIn, u=Depends(current)):
         st = res.get("settings") or p["settings"] or {}
         comp = _pf.compound_for(_np.array(res["matrix"]["pnl"], float), lots, days, _np.array([m_ - ym[0] for m_ in ym], _np.int32),
                                 float(st["capital"]), float(st["limit"]), cap, _np.array(res["matrix"]["money"], float),
-                                {"compound_rules": (p["settings"] or {}).get("compound_rules")}, res["quants"], 2, "table")
+                                {"compound_rules": (p["settings"] or {}).get("compound_rules"), "money_mode": (p["settings"] or {}).get("money_mode"),
+                                 "per_lot": (p["settings"] or {}).get("per_lot")}, res["quants"], 2, "table")
         if not comp:
             raise HTTPException(422, "No lots to compound")
         c.execute("UPDATE bt_runs SET result = jsonb_set(result, '{compound}', %s::jsonb) WHERE id = %s AND user_id = %s",

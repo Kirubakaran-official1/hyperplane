@@ -301,7 +301,8 @@ def view(c, p, lid):
     mode = cmp_.get("mode")
     strat = cmp_.get("strategy")
     cu, rec = None, {}
-    if mode in ("custom", "funded"):
+    share = (strat or {}).get("kind") == "share"                   # an edited Safe / Balanced / Aggressive: the modes' own step with its numbers
+    if mode in ("custom", "funded") and not share:
         if prm.get("ladder") is not None:
             prm = {**prm, "ladder": tuple(np.asarray(a, float) for a in prm["ladder"])}
         cu = PC.compounder(strat, prm, 1)
@@ -344,7 +345,7 @@ def view(c, p, lid):
                 w = cu.why
                 why = ("the spare profit pays for a bigger size" + (" and its conditions held" if strat.get("up") else "")) if up else                       (f"the fall from the high reached {strat['dd_at']:g} % of your limit (or {strat['dd_more']:g} % more)" if bool(w["trig"][0]) else
                        "a de-compound condition was met" if bool(w["dn"][0]) else "the cushion above your protected floor got smaller")
-            elif mode == "custom":
+            elif mode == "custom" and not share:
                 why = "every compound condition was met" if up and not bool(s["braked"][0]) else                       "a de-compound condition was met" if bool(s["braked"][0]) else "the cushion above your protected floor got smaller"
             else:
                 why = "a new high — the profit reinvested, one step up" if up else                       f"the brake — the fall from the high reached {100 * float(prm['brake']):g} % of your limit" if bool(s["braked"][0]) else                       "the cushion above your protected floor got smaller"
@@ -363,10 +364,11 @@ def view(c, p, lid):
     if cu is None:
         t = float(PC.target(s, prm)[0][0])
         since = int(s["day"] - s["last_up"][0])
+        wait = int(prm.get("wait", PC.WAIT))
         checks_up = [
             {"name": "The account is at a new high", "now": round(eq, 2), "need": f"≥ {_rs(hi)}", "unit": "rs", "ok": eq >= hi - 1e-9},
-            {"name": f"At least {PC.WAIT} trading days since the last step up", "now": since if since < 10 ** 5 else None, "need": f"≥ {PC.WAIT}",
-             "unit": "days", "ok": since >= PC.WAIT},
+            {"name": f"At least {wait} trading days since the last step up", "now": since if since < 10 ** 5 else None, "need": f"≥ {wait}",
+             "unit": "days", "ok": since >= wait},
             {"name": "The profit pays for a bigger size", "now": t, "need": f"> {f:g}×", "unit": "x", "ok": t > f + 1e-9},
             {"name": "Above the protected floor", "now": round(eq, 2), "need": f"> {_rs(floor)}", "unit": "rs", "ok": eq > floor}]
         checks_dn = [
@@ -374,7 +376,7 @@ def view(c, p, lid):
              "need": f"≥ {_rs(float(prm['brake']) * Lt)}", "unit": "rs", "ok": fall >= float(prm["brake"]) * Lt},
             {"name": "The cushion above the floor no longer holds a bad 3 months at this size", "now": round((eq - floor) / U, 2), "need": f"< {f:g}×",
              "unit": "x", "ok": (eq - floor) / U < f}]
-        rule = PC.MODES[mode]["say"] if mode in PC.MODES else ""
+        rule = PC.strategy_words(strat) if share else PC.MODES[mode]["say"] if mode in PC.MODES else ""
     else:
         lines = PC.strategy_lines(strat)
         tgt = cu.cond if isinstance(cu, PC.Funded) else cu
@@ -390,7 +392,7 @@ def view(c, p, lid):
         checks_up.append({"name": f"At least {every} trading days since the last size change", "now": int(dnow - last), "need": f"≥ {every}", "unit": "days",
                           "ok": dnow - last >= every})
         if isinstance(cu, PC.Funded):
-            aff = eq / float(prm["N1"])
+            aff = float(np.atleast_1d(PC.funded_aff(np.array([eq]), prm, strat))[0])
             checks_up.append({"name": "The spare profit pays for a bigger size", "now": round(aff, 2), "need": f"> {f:g}×", "unit": "x", "ok": aff > f + 1e-9})
             if strat.get("down_on"):
                 checks_dn.append({"name": f"The fall from the high reaches {strat['dd_at']:g} % of your limit", "now": round(fall, 2),

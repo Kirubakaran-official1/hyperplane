@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-21_
+_Last updated: 2026-12-22_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -30,6 +30,8 @@ _Last updated: 2026-12-21_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-22 Compounding: no lot ceiling in the backtest, Profit-funded "Use of the profit" %, Edit a copy of Safe / Balanced / Aggressive /
+  Profit-funded, "My amount per lot" in the Lots table (used by every compounding). Live still 1,000 lots a deployment.
 - 2026-12-21 Day candle = yesterday only (Quantman parity): Lens no longer saves a day candle older than yesterday, "Two-day change %" removed,
   the Qubit plan uses yesterday's with a NOTES line instead of stopping. Running quants / live unchanged.
 - 2026-12-21 **Stuck-job guard**: a search with no CPU for 20 minutes ends itself (failed, plain message); O2080 (Q804) was stuck on memory and stopped by hand; the Rust refusal now names its value.

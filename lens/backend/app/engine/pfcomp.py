@@ -28,7 +28,8 @@ MODES = {
     "aggressive": {"name": "Aggressive", "reinvest": 1.0, "brake": 0.5, "floor": 1.0,
                    "say": "Reinvests all the profit, halves after half your limit, may use the whole limit — still never below it."},
 }
-STEP, WAIT, F_MAX = 0.25, 5, 1000.0          # F_MAX: no 20× top any more (owner 2026-12-18) — 1,000 lots of a quant a deployment is the limit
+STEP, WAIT, F_MAX = 0.25, 5, 1_000_000.0     # owner 2026-12-22 ("no ceiling"): the backtest's compounding has no size top (was 1,000 lots a quant)
+LOTS_MAX = 1_000_000.0                       # lots of one quant the backtest may reach — in effect none (live still holds 1,000 a deployment)
 YEAR, PATHS, BLOCK = 252, 1000, 10
 
 
@@ -54,7 +55,7 @@ def fmax_of(lots1, cap=None, P=None):
     on = l1 > 0
     if not on.any():
         return 1.0
-    top = min(F_MAX, 1000.0 / float(l1[on].max()))
+    top = min(F_MAX, LOTS_MAX / float(l1[on].max()))
     capv = fill(cap, len(l1))
     strict = float((capv[on] / l1[on]).min())
     if P is None or strict >= top:
@@ -163,10 +164,10 @@ def step(st, pnl, P):
     stopped = st["stopped"] | (eq <= floor)
     f0 = st["f"]
     at_high = eq >= high - 1e-9
-    can_up = at_high & (day - st["last_up"] >= WAIT) & ~stopped
+    can_up = at_high & (day - st["last_up"] >= P.get("wait", WAIT)) & ~stopped
     up = (t > f0 + 1e-9) & can_up
     f = np.where(t < f0 - 1e-9, t, f0)                          # down at once
-    f = np.where(up, np.minimum(t, f0 + STEP), f)               # up: one step, at a new high, every 5 days at most
+    f = np.where(up, np.minimum(t, f0 + P.get("up", STEP)), f)  # up: one step, at a new high, every 5 days at most (an edited copy: its own)
     f = np.where(stopped, 0.0, f)
     last_up = np.where(up, day, st["last_up"])
     return {"eq": eq, "high": high, "f": f, "last_up": last_up, "stopped": stopped, "braked": braked, "day": day}
@@ -179,7 +180,7 @@ def lots_at(lots1, f, cap=None):
     n = np.where((f[:, None] > 0) & (np.asarray(lots1)[None, :] > 0), np.maximum(n, 1.0), n)
     if cap is not None:
         n = np.minimum(n, cap[None, :])
-    return np.minimum(n, 1000)
+    return np.minimum(n, LOTS_MAX)
 
 
 def simulate(P_days, lots1, prm, cap=None, f_fixed=None, naive=False):
@@ -306,7 +307,7 @@ def params(mode, C0, L, U, fmax, money1, lots1=None):
 # it compounds only at a new high of the account with the P&L above its 20-day EMA, and only to the size the spare profit pays for
 FUNDED_STD = {"name": "Profit-funded", "kind": "funded", "src": "pnl", "buffer": 10, "dd_at": 20, "dd_more": 10, "cut": 50,
               "up": [{"left": "new_high", "op": ">=", "right": 1}, {"left": "curve", "op": ">", "right": "ema:20"}], "down": [],
-              "down_on": True, "every": 5, "min": 0.25, "max": F_MAX, "protect": "aggressive"}
+              "down_on": True, "every": 5, "min": 0.25, "max": F_MAX, "protect": "aggressive", "use": 100}
 # the floor = capital − your whole drawdown limit (the owner's "drawdown money"): with the Balanced floor the cushion above it barely held one bad
 # 3 months at 1×, so an early dip took the size to 0 and a third of the made-up years ended under the start (portfolio 60: 32 % → 2.8 %)
 
@@ -326,7 +327,7 @@ def _mode_tx(days, pnl, fs, eqs, lots1, cap, C0, kind):
     return out
 
 
-def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
+def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None, own1=None):
     """every mode on the real history and on 1,000 made-up years (and a rougher market) → the report's `compound`"""
     lots1 = np.asarray(lots1, float)
     if not (lots1 > 0).any():
@@ -338,7 +339,9 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
     # stops at F_MAX and where the biggest quant reaches 1,000 lots
     fmax = fmax_of(lots1, cap, P_days)
     money1 = float((money_days @ lots1).max()) if money_days is not None else 0.0
-    out = {"v": 4, "C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
+    if own1:                                                       # your own money per lot × the lots (owner 2026-12-22) — drawdown included
+        money1 = float(own1)
+    out = {"v": 4, "own1": round(float(own1), 0) if own1 else None, "C0": C0, "L": L, "U": round(U, 0), "fmax": round(fmax, 2), "money1": round(money1, 0), "modes": []}
     curves = {}
     for key, name, kind in [("fixed", "No compounding", "fixed"), ("naive", "Compound everything (no protection)", "naive")] + \
             [(k, MODES[k]["name"], "rule") for k in MODES]:
@@ -356,10 +359,11 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None):
                              "start_f": float(start(1, prm)["f"][0]) if kind == "rule" else 1.0, "curve": curves[key],
                              "months": months_of(days, pnl), "lots": lots_line(lots1, cap, fs), "tx": _mode_tx(days, pnl, fs, eqs, lots1, cap, C0, kind)})
     try:                                                           # the profit-funded row (owner 2026-12-18) on the same engine as a strategy
-        fr = run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, FUNDED_STD)
+        fr = run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, FUNDED_STD, own1=own1)
         fr.update(key="funded", name="Profit-funded", say=("At a new high with the P&L above its 20-day EMA, it moves to the size the account pays for "
-                  "(account ÷ the money one 1× needs: in trades + drawdown money + a 10 % buffer); cuts the size when a fall passes 20 % of your limit, "
-                  "again every 10 % more; never below your capital less your limit."))
+                  + ("(account ÷ your money for one 1×: your amount per lot × the lots)" if own1 else
+                     "(account ÷ the money one 1× needs: in trades + drawdown money + a 10 % buffer)")
+                  + "; cuts the size when a fall passes 20 % of your limit, again every 10 % more; never below your capital less your limit."))
         out["modes"].append(fr)
     except Bad:
         pass
@@ -445,6 +449,13 @@ PRESETS = {
 }
 
 PRESETS["funded"] = {**FUNDED_STD, "name": "Profit-funded — grow from spare profit"}   # the analysis's profit-funded row, to edit
+# Safe / Balanced / Aggressive as strategies (owner 2026-12-22: "the quant behind the default compound … an edit button to tamper it slightly — the
+# original stays"): kind "share" = the modes' own rule (reinvest a share of the profit, the brake, the protected floor, one step up at a new high)
+# with its numbers editable; a copy is saved as your own compound strategy
+for _k, _m in MODES.items():
+    PRESETS[_k] = {"name": f"{_m['name']} — share of the profit", "kind": "share", "reinvest": _m["reinvest"] * 100, "brake": _m["brake"] * 100,
+                   "floor": _m["floor"] * 100, "every": WAIT, "up_by": STEP, "down_by": STEP, "min": 0.25, "max": F_MAX, "up": [], "down": [],
+                   "protect": _k, "src": "pnl"}
 
 
 class Bad(ValueError):
@@ -544,7 +555,19 @@ def check_strategy(S):
                 raise Bad(f"Unknown comparison “{(r or {}).get('op') if isinstance(r, dict) else r}”")
             clean.append({"left": opnd_text(r.get("left")), "op": r["op"], "right": opnd_text(r.get("right"))})
         out[side] = clean
-    out["kind"] = "funded" if S.get("kind") == "funded" else "steps"
+    out["kind"] = S.get("kind") if S.get("kind") in ("funded", "share") else "steps"
+    if out["kind"] == "share":                                    # an edited Safe / Balanced / Aggressive (owner 2026-12-22) — its own numbers
+        for k, lo, hi, msg in (("reinvest", 10, 100, "The share of the profit reinvested is 10 – 100 %"),
+                               ("brake", 10, 100, "The brake comes at a fall of 10 – 100 % of your limit"),
+                               ("floor", 10, 100, "The protected floor uses 10 – 100 % of your limit")):
+            try:
+                v = float(S.get(k, PRESETS["balanced"][k]))
+            except (TypeError, ValueError):
+                raise Bad(msg)
+            if not lo <= v <= hi:
+                raise Bad(msg)
+            out[k] = v
+        out["up"], out["down"] = [], []
     if not out["up"] and out["kind"] == "steps":
         raise Bad("Give at least one condition to step up")
     if out["kind"] == "funded":                                   # profit-funded (owner 2026-12-18) — its own numbers
@@ -558,6 +581,12 @@ def check_strategy(S):
                            "dd_more": "Each further step comes after 5 – 100 % more of the limit", "cut": "Each de-compounding cuts 5 – 75 % of the size"}[k])
             out[k] = v
         out["down_on"] = bool(S.get("down_on", True))
+        try:                                                      # how much of the profit it may use (owner 2026-12-22: "whole profit or 80 %")
+            out["use"] = float(S.get("use", 100))
+        except (TypeError, ValueError):
+            raise Bad("The share of the profit to use is 10 – 100 %")
+        if not 10 <= out["use"] <= 100:
+            raise Bad("The share of the profit to use is 10 – 100 %")
     for k, lo, hi in (("up_by", 0.25, 2.0), ("down_by", 0.25, 2.0), ("max", 0.5, F_MAX), ("min", 0.25, 1.0)):
         try:
             v = float(S.get(k, PRESETS["trend"][k]))
@@ -611,9 +640,14 @@ def strategy_words(S, lines=False):
         return {"up": [one(r) for r in S["up"]], "down": [one(r) for r in S["down"]]}
     up = " and ".join(one(r) for r in S["up"])
     dn = " or ".join(one(r) for r in S["down"])
+    if S.get("kind") == "share":
+        return (f"Reinvests {S['reinvest']:g} % of the profit: one step of {S['up_by']:g}× up at a new high, at most every {S['every']} trading days; "
+                f"halves the size after a fall of {S['brake']:g} % of your limit; protects all but {S['floor']:g} % of your limit (a bad 3 months can "
+                f"not cross it, at it the portfolio stops); size {S['min']:g}× – {S['max']:g}×.")
     if S.get("kind") == "funded":
+        use = float(S.get("use", 100))
         return ("Profit-funded: compounds to the size the account pays for (account ÷ the money one 1× needs: in trades + drawdown money + a "
-                f"{S['buffer']:g} % buffer), at most every {S['every']} trading days" + (f", when {up}" if up else "") + "; "
+                f"{S['buffer']:g} % buffer" + (f"; only {use:g} % of the profit counts" if use < 100 else "") + f"), at most every {S['every']} trading days" + (f", when {up}" if up else "") + "; "
                 + (f"de-compounds at {S['dd_at']:g} % of your drawdown limit and every {S['dd_more']:g} % more, by at least {S['cut']:g} %"
                    if S["down_on"] else "never de-compounds") + (f", or when {dn}" if dn else "")
                 + f"; size {S['min']:g}× – {S['max']:g}×, {MODES[S['protect']]['name']} floor.")
@@ -1033,13 +1067,47 @@ def dd_money(P_days, lots1, U):
     return max(float(U), worst)
 
 
-def custom_params(S, C0, L, U, fmax, money1, lots1, ladder=None, dm=None):
-    prm = params(S["protect"], C0, L, U, min(fmax, S["max"]), money1, lots1)
+def own_money1(settings, ids, P, K, lots1):
+    """your money for one 1× (owner 2026-12-22: "a manual amount per lot — it includes the drawdown — just multiply by the lots"): Σ lots × your
+    amount per lot of each quant, a quant without one at its automatic amount (its busiest day's money + its own worst fall, at 1 lot — the
+    page's "Money · worst fall" ÷ its lots). None when the portfolio uses the automatic money"""
+    st = settings or {}
+    if st.get("money_mode") != "mine":
+        return None
+    pl = {str(k): v for k, v in (st.get("per_lot") or {}).items()}
+    P, K, l1 = np.asarray(P, float), np.asarray(K, float), np.asarray(lots1, float)
+    tot = 0.0
+    for i, q in enumerate(ids):
+        if l1[i] <= 0:
+            continue
+        try:
+            a = float(pl.get(str(q)) or 0)
+        except (TypeError, ValueError):
+            a = 0.0
+        if a <= 0:
+            a = auto_per_lot(P[:, i], K[:, i])
+        tot += a * float(l1[i])
+    return tot if tot > 0 else None
+
+
+def auto_per_lot(p, k):
+    """one quant's automatic money for 1 lot: its busiest day's money + the deepest fall of its own curve (pm.jsx LotsTable, at 1 lot)"""
+    s = np.cumsum(np.asarray(p, float))
+    dd = float((np.maximum.accumulate(np.concatenate([[0.0], s])) - np.concatenate([[0.0], s])).max()) if len(s) else 0.0
+    return float(np.max(k)) + dd if len(k) else dd
+
+
+def custom_params(S, C0, L, U, fmax, money1, lots1, ladder=None, dm=None, own1=None):
+    prm = params(S["protect"], C0, L, U, min(fmax, S["max"]), float(own1) if own1 else money1, lots1)
+    if S.get("kind") == "share":                                  # an edited Safe / Balanced / Aggressive: its own numbers
+        prm.update(reinvest=S["reinvest"] / 100.0, brake=S["brake"] / 100.0, floor=S["floor"] / 100.0, up=float(S["up_by"]), wait=int(S["every"]))
     if S.get("kind") == "funded":
         # the money ONE 1× of the book needs = the page's "Money you need": in trades + the drawdown money + the buffer (owner 2026-12-18: "my
         # portfolio needs ₹12 Cr — capital + DD + buffer — and I have ₹1 Cr more: when the condition is met, use that ₹1 Cr for a few points")
         prm["N1"] = float(money1 + (U if dm is None else dm) + S["buffer"] / 100.0 * money1)
         prm["DM"] = float(U if dm is None else dm)
+        if own1:                                                  # your own money per lot × the lots — drawdown included, nothing added
+            prm["N1"], prm["DM"], prm["own"] = float(own1), 0.0, True
         if ladder is None:
             raise ValueError("a profit-funded strategy needs its ladder (ladder_of)")
         prm["ladder"] = ladder
@@ -1078,7 +1146,7 @@ def ladder_of(lots1, cap, P, fmin=0.25):
     d1 = float(n1 @ sig) / math.sqrt(v1) if v1 > 0 else 0.0
     glim = max(GCAP, g1) + 0.03
     on = l1 > 0
-    top = min(F_MAX, 1000.0 / float(l1[on].max())) if on.any() else 1.0
+    top = min(F_MAX, LOTS_MAX / float(l1[on].max())) if on.any() else 1.0
     fs, rows = [], []
     f = fmin
     while f <= 1.0 + 1e-9:
@@ -1118,6 +1186,34 @@ def ladder_of(lots1, cap, P, fmin=0.25):
     Lr = np.array(rows, float)
     e = np.array([float((r[on] / l1[on]).max()) if on.any() else 0.0 for r in Lr])
     return np.array(fs, float), Lr, e
+
+
+def funded_aff(c, P, S):
+    """the size the account pays for: account ÷ the money one 1× needs; with a share of the profit (owner 2026-12-22: "how much of the profit I
+    use — whole or 80 %"), only that share of the profit above the capital counts (comp.rs FAcct::day, the same sum)"""
+    use = float(S.get("use", 100))
+    if use >= 100:
+        return c / P["N1"]
+    C0 = float(P["C0"])
+    return np.where(c > C0, C0 + use / 100.0 * (c - C0), c) / P["N1"]
+
+
+class Share:
+    """an edited Safe / Balanced / Aggressive over n accounts (kind "share"): the modes' own start / step with its numbers (custom_params)"""
+    def __init__(self, S, prm, n):
+        self.S, self.P, self.n = S, prm, n
+        self.st = {**start(n, prm), "moved": np.zeros(n, bool)}
+        self.st["f"] = np.minimum(self.st["f"], S["max"])
+
+    def lots(self, lots1=None, cap=None):
+        return lots_at(np.asarray(lots1, float), self.st["f"], cap)
+
+    def day(self, pnl, pnl1=None):
+        s = step({k: v for k, v in self.st.items() if k != "moved"}, np.asarray(pnl, float), self.P)
+        s["f"] = np.minimum(s["f"], self.S["max"])
+        s["moved"] = s["f"] != self.st["f"]
+        self.st = s
+        return s
 
 
 class Funded:
@@ -1190,7 +1286,7 @@ class Funded:
         fall = high - c
         newhi = c >= high - 1e-9
         dmark = np.where(newhi, 0.0, self.dmark)
-        aff = c / P["N1"]                                         # the size the account pays for = account ÷ the money one 1× needs
+        aff = funded_aff(c, P, S)                                 # the size the account pays for = account ÷ the money one 1× needs
         k_aff = np.searchsorted(self.fs, aff + 1e-9, side="right") - 1
         k = self.k.copy()
         if S["down_on"]:
@@ -1222,7 +1318,7 @@ class Funded:
 
 def compounder(S, prm, n):
     """the account for a strategy: the steps (Custom) or profit-funded (Funded)"""
-    return Funded(S, prm, n) if S.get("kind") == "funded" else Custom(S, prm, n)
+    return Funded(S, prm, n) if S.get("kind") == "funded" else Share(S, prm, n) if S.get("kind") == "share" else Custom(S, prm, n)
 
 
 def lots_q(lots1, f, cap):
@@ -1311,7 +1407,7 @@ def encode(S, conds=None):
             a += [float(l_), float(op), float(r_)]
     a += [S["up_by"], S["down_by"], float(S["every"]), S["min"], S["max"]]
     if S.get("kind") == "funded":                                 # the profit-funded block (comp.rs decode)
-        a += [1.0, float(S["buffer"]), float(S["dd_at"]), float(S["dd_more"]), float(S["cut"]), 1.0 if S["down_on"] else 0.0]
+        a += [1.0, float(S["buffer"]), float(S["dd_at"]), float(S["dd_more"]), float(S["cut"]), 1.0 if S["down_on"] else 0.0, float(S.get("use", 100))]
     return np.array(a, float)
 
 
@@ -1332,7 +1428,7 @@ def evaluate(Ss, prms, P, lots1, cap, ix, rough=1.0, curve=False, threads=1, eng
     lots1 = np.ascontiguousarray(lots1, float)
     cap = np.ascontiguousarray(fill(cap, len(lots1)), float)
     ix = np.ascontiguousarray(ix, np.int64)
-    core = _rust() if engine != "python" else None
+    core = _rust() if engine != "python" and not any(S.get("kind") == "share" for S in Ss) else None   # "share": the modes' Python step
     if core is not None:
         f0 = np.array([float(compounder(S, prm, 1).st["f"][0]) for S, prm in zip(Ss, prms)], float)
         lad = next((prm.get("ladder") for S, prm in zip(Ss, prms) if S.get("kind") == "funded"), None)
@@ -1409,6 +1505,7 @@ def transactions(S, prm, P_days, lots1, cap, days):
     lots1 = np.asarray(lots1, float)
     cu = compounder(S, prm, 1)
     funded = isinstance(cu, Funded)
+    share = isinstance(cu, Share)
     out = []
     for d in range(len(days)):
         L0 = cu.lots(lots1, cap)[0]
@@ -1426,9 +1523,11 @@ def transactions(S, prm, P_days, lots1, cap, days):
             if bool(st["stopped"][0]):
                 why = "the protected floor was reached — stopped"
             elif f1 > f0:
-                why = (("your compound conditions held and " if S["up"] else "") + f"the account {rs_(eq)} pays for {w['aff']:.2f}× "
-                       f"({rs_(prm['N1'])} for each 1×: in trades + drawdown money + buffer) — "
-                       + (f"capped at the largest size {min(float(S['max']), float(prm['fmax'])):g}× (1,000 lots of the largest quant)" if f1 >= min(float(S["max"]), float(prm["fmax"])) - 0.05 else "")).rstrip(" —")
+                use = float(S.get("use", 100))
+                why = (("your compound conditions held and " if S["up"] else "") + (f"your capital + {use:g} % of the profit" if use < 100 else f"the account {rs_(eq)}")
+                       + f" pays for {w['aff']:.2f}× ({rs_(prm['N1'])} for each 1×: "
+                       + ("your amount per lot × the lots" if prm.get("own") else "in trades + drawdown money + buffer") + ") — "
+                       + (f"capped at its largest size {min(float(S['max']), float(prm['fmax'])):g}×" if f1 >= min(float(S["max"]), float(prm["fmax"])) - 0.05 else "")).rstrip(" —")
             elif w["trig"]:
                 why = f"a fall of {rs_(w['fall'])} from the high = {100 * w['fall'] / w['Lt']:.0f} % of your limit — de-compounding by at least {S['cut']:g} %"
             elif w["dn"]:
@@ -1436,6 +1535,12 @@ def transactions(S, prm, P_days, lots1, cap, days):
             else:
                 why = "the safety rail: the cushion above your floor or the money in the account no longer covers this size"
             extra = {"aff": round(float(w["aff"]), 2), "need": round(float(prm["N1"]) * f1, 0), "spare": round(eq - float(prm["N1"]) * f0, 0)}
+        elif share:
+            why = ("the protected floor was reached — stopped" if bool(st["stopped"][0]) else
+                   f"a new high — {S['reinvest']:g} % of the profit reinvested, one step" if f1 > f0 else
+                   f"the brake: a fall of {S['brake']:g} % of your limit — size halved" if bool(st["braked"][0]) else
+                   "the cushion above your protected floor got smaller")
+            extra = None
         else:
             why = ("your compound conditions held" if f1 > f0 else "your de-compound conditions held, or the safety rail") if S.get("kind") != "funded" else ""
             extra = None
@@ -1450,7 +1555,7 @@ def rs_(v):
     return ("−₹" if v < 0 else "₹") + t
 
 
-def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, threads=1, engine=None):
+def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, threads=1, engine=None, own1=None):
     """a compound strategy on the real history and on 1,000 made-up years → a row like the modes'"""
     S = check_strategy(S)
     lots1 = np.asarray(lots1, float)
@@ -1459,7 +1564,9 @@ def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, thre
     lad = ladder_of(lots1, capv, P_days) if S.get("kind") == "funded" else None
     if lad is not None:
         fmax = min(F_MAX, float(lad[0][-1]))
-    prm = custom_params(S, C0, L, U, fmax, money1, lots1, lad, dd_money(P_days, lots1, U))
+    prm = custom_params(S, C0, L, U, fmax, money1, lots1, lad, dd_money(P_days, lots1, U), own1)
+    if own1:
+        money1 = float(own1)
     D = len(P_days)
     h_ = evaluate([S], [prm], P_days, lots1, capv, np.arange(D)[None, :], curve=True, threads=threads, engine=engine)[0]
     pnl, fs, eqs = h_["curve"]
@@ -1469,14 +1576,16 @@ def run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, S, seed=7, thre
     b = boot_stats(r1, r2, C0)
     th = max(1, math.ceil(len(days) / 300))
     _tx = transactions(S, prm, P_days, lots1, capv, days)
-    top_ = min(float(S["max"]), float(prm["fmax"]))                 # the largest size it can reach (its max, 1,000 lots of the largest quant)
-    return {"key": "custom", "name": S["name"], "say": f"Your rules, with the {MODES[S['protect']]['name']} floor and the cushion cap always on.", "strategy": S,
-            "words": strategy_words(S), "hist": h, "boot": b, "safe": is_safe(b), "floor": round(C0 - MODES[S["protect"]]["floor"] * L, 0),
+    top_ = min(float(S["max"]), float(prm["fmax"]))                 # the largest size it can reach (its max, the book's spread rules)
+    return {"key": "custom", "name": S["name"], "say": (strategy_words(S) if S.get("kind") == "share" else
+                                                       f"Your rules, with the {MODES[S['protect']]['name']} floor and the cushion cap always on."), "strategy": S,
+            "words": strategy_words(S), "hist": h, "boot": b, "safe": is_safe(b), "floor": round(C0 - float(prm["floor"]) * L, 0), "own1": round(float(own1), 0) if own1 else None,
             "start_f": float(compounder(S, prm, 1).st["f"][0]), "months": months_of(days, pnl), "lots": lots_line(lots1, capv, fs, lad),
             "tx": _tx, "lines": strategy_lines(S),
             **({"fund": {"N1": round(float(prm["N1"]), 0), "money1": round(float(money1), 0), "U": round(float(U), 0), "DM": round(float(prm["DM"]), 0),
                          "L": float(L), "top": round(top_, 2), "ceiling_at": next((t["d"] for t in _tx if t["to"] >= top_ - 0.05), None),
-                         "buffer": round(float(S["buffer"]) / 100.0 * float(money1), 0), "C0": float(C0)}} if S.get("kind") == "funded" else {}),
+                         "buffer": 0.0 if own1 else round(float(S["buffer"]) / 100.0 * float(money1), 0), "C0": float(C0), "use": float(S.get("use", 100)),
+                         "own": bool(own1)}} if S.get("kind") == "funded" else {}),
             "curve": [[days[i], round(float(eqs[i]), 0), round(float(fs[i]), 2)] for i in range(0, len(days), th)] + [[days[-1], round(float(eqs[-1]), 0), round(float(fs[-1]), 2)]],
             "U": round(U, 0)}
 

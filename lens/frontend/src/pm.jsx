@@ -355,7 +355,7 @@ function Report({ res, p, stale, onSave, onAdd, onRemove, onSettings, busy: page
     {S2 && <div className="card c-pad" id="pm-stats"><div className="pm-sh"><h4>Statistics</h4><Info>The quant page's numbers for all the trades together at {label}.</Info></div>
       <Metrics m={S2.metrics}/></div>}
 
-    <LotsTable onRemove={onRemove} res={resP} g={g} cfg={cfg} setCfg={setCfg} lots={lots} setLots={v => { setCustom(v); setSaved(""); }} custom={!!custom} x={x} onReset={() => setCustom(null)}
+    <LotsTable p={p} onReload={onReload} onRemove={onRemove} res={resP} g={g} cfg={cfg} setCfg={setCfg} lots={lots} setLots={v => { setCustom(v); setSaved(""); }} custom={!!custom} x={x} onReset={() => setCustom(null)}
       onLive={() => setLive(true)} saved={saved} busy={busy} onSave={async () => {
         setBusy(true);
         try { if (await onSave(Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])), custom || !g ? "now" : g.key)) setSaved(`Saved: these are now your lots${g && !custom ? ` · ${g.name} opens first` : ""}.`); }
@@ -398,14 +398,33 @@ function bad3m(s) {
   return falls[Math.floor(0.99 * (falls.length - 1))];
 }
 
-function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy, onLive, cfg, setCfg, onRemove }) {
+function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, busy, onLive, cfg, setCfg, onRemove, p: pf, onReload }) {
   const P = res.matrix.pnl, Mn = res.matrix.money, nb = res.engine.histories ? (res.engine.histories - 2) / 2 : 0, capital = res.settings.capital;
   const [buf, setBuf] = useState("10");
+  // owner 2026-12-22: "an option to bring the manual amount per lot (it includes the drawdown) — just multiply by the lots; keep the auto amount as the default"
+  const st0 = (pf && pf.settings) || {};
+  const [mm, setMm] = useState(st0.money_mode === "mine" ? "mine" : "auto");
+  const [amt, setAmt] = useState(() => Object.fromEntries(Object.entries(st0.per_lot || {}).map(([k, v]) => [k, String(v)])));
+  const [ms, setMs] = useState({ busy: false, msg: "", err: "" });
   const rows = res.quants.map((q, i) => {
-    let p = 0, cum = 0, peak = 0, dd = 0, mon = 0;
-    for (let t = 0; t < P.length; t++) { const v = P[t][i] * lots[i]; p += v; cum += v; if (cum > peak) peak = cum; if (peak - cum > dd) dd = peak - cum; mon = Math.max(mon, (Mn[t][i] || 0) * lots[i]); }
-    return { q, i, alone: p, dd, money: mon };
+    let p = 0, cum = 0, peak = 0, dd = 0, mon = 0, c1 = 0, pk1 = 0, dd1 = 0, m1 = 0;
+    for (let t = 0; t < P.length; t++) { const v = P[t][i] * lots[i]; p += v; cum += v; if (cum > peak) peak = cum; if (peak - cum > dd) dd = peak - cum; mon = Math.max(mon, (Mn[t][i] || 0) * lots[i]);
+      c1 += P[t][i]; if (c1 > pk1) pk1 = c1; if (pk1 - c1 > dd1) dd1 = pk1 - c1; m1 = Math.max(m1, Mn[t][i] || 0); }
+    const auto1 = m1 + dd1, own = +(amt[q.id] || 0);                 // the automatic money for 1 lot = engine/pfcomp.auto_per_lot
+    return { q, i, alone: p, dd, money: mon, auto1, per: own > 0 ? own : auto1, own: own > 0 };
   });
+  const mineTot = rows.reduce((a, r) => a + (lots[r.i] ? r.per * lots[r.i] : 0), 0);
+  const changed = mm !== (st0.money_mode === "mine" ? "mine" : "auto") || JSON.stringify(Object.fromEntries(Object.entries(amt).filter(([, v]) => +v > 0).map(([k, v]) => [k, +v])))
+    !== JSON.stringify(Object.fromEntries(Object.entries(st0.per_lot || {}).map(([k, v]) => [k, +v])));
+  const saveMoney = async () => {
+    setMs({ busy: true, msg: "", err: "" });
+    try {
+      await api(`/api/portfolios/${pf.id}/money`, { method: "POST", json: { mode: mm, per_lot: Object.fromEntries(Object.entries(amt).filter(([, v]) => +v > 0).map(([k, v]) => [k, +v])) } });
+      if (lots.some(v => v > 0)) await api(`/api/portfolios/${pf.id}/compound/lots`, { method: "POST", json: { lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i] || 0])) } });
+      setMs({ busy: false, msg: mm === "mine" ? "Saved — compounding now uses your money per lot." : "Saved — back to the automatic money.", err: "" });
+      onReload && onReload();
+    } catch (e) { setMs({ busy: false, msg: "", err: e.message }); }
+  };
   const need = useMemo(() => {
     const s = P.map(r => r.reduce((a, v, i) => a + v * (lots[i] || 0), 0));
     const b3 = bad3m(s), ddm = Math.max(x.dd, b3), bf = x.money * (+buf || 0) / 100, tot = x.money + ddm + bf;
@@ -422,14 +441,23 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
       <button type="button" className="primary sm" id="pm-golive" disabled={!lots.some(v => v > 0)}
         onClick={onLive}>Deploy these lots</button></span></div>
     {saved && <p className="up" id="pm-saved">{saved}</p>}
+    {pf && <div className="pm-money" id="pm-money"><span className="pm-lab">Money per lot</span>
+      <div className="pm-seg sm" id="pm-money-mode" role="radiogroup">{[["auto", "Automatic"], ["mine", "My amount per lot"]].map(([k, l]) =>
+        <button key={k} type="button" role="radio" aria-checked={mm === k} className={mm === k ? "on" : ""} data-mm={k} onClick={() => setMm(k)}>{l}</button>)}</div>
+      <Info>Automatic: Lens works out the money from the backtest (in trades + drawdown money + buffer, below). My amount per lot: type the money you keep for 1 lot of each
+        quant, drawdown included — Lens just multiplies it by the lots. An empty box uses the automatic amount for 1 lot (its busiest day's money + its own worst fall). Saved on
+        the portfolio; Profit-funded and every compounding then grow only when the profit pays for your amount.</Info>
+      {(changed || ms.busy) && <button type="button" className="primary sm" id="pm-money-save" disabled={ms.busy} onClick={saveMoney}>{ms.busy ? "Saving…" : "Save"}</button>}
+      {ms.msg && <small className="up" id="pm-money-msg">{ms.msg}</small>}{ms.err && <small className="err">{ms.err}</small>}</div>}
     <div className="tw pm-tw"><table className="t pm-t" id="pm-lots-t"><thead><tr><th>Quant</th><th className="num">Lots</th>
-      <th className="num">Money · worst fall <Info>This quant alone at these lots: the premium and margin of its trades on its busiest day, and under it the deepest fall of its own
-        profit curve in the history.</Info></th>
+      <th className="num">{mm === "mine" ? <>Your money per lot <Info>For 1 lot, drawdown included. × the lots = this quant's money. Empty = the automatic amount (its busiest day's
+        money + its own worst fall, at 1 lot).</Info></> : <>Money · worst fall <Info>This quant alone at these lots: the premium and margin of its trades on its busiest day, and under it the deepest fall of its own
+        profit curve in the history.</Info></>}</th>
       <th className="num">Slippage <Info>This quant's own slippage %; empty = the portfolio's ({cfg.slip === "" ? "each backtest's own" : `${cfg.slip} %`}). Its backtest's own is under it.
         It replaces, never adds.</Info></th><th className="num">Share of risk</th><th className="num">Profit at these lots</th>
       <th>What Lens knows <Info><b>Kept in</b>: in how many of the made-up histories it got lots. <b>Luck check</b>: the chance its edge is real after all the quants you tried.
         <b>Fading</b>: its last 20 / 100 trades against its earlier ones. <b>Earns most · loses most</b>: the market days (its index rising / falling / sideways, calm or wild).</Info></th></tr></thead>
-      <tbody>{rows.map(({ q, i, alone, dd, money }) => { const [lc, lt] = luck(q.dsr), d = DECAY[q.decay.state] || DECAY.short, over = q.capacity_med != null && lots[i] > q.capacity_med;
+      <tbody>{rows.map(({ q, i, alone, dd, money, auto1, per }) => { const [lc, lt] = luck(q.dsr), d = DECAY[q.decay.state] || DECAY.short, over = q.capacity_med != null && lots[i] > q.capacity_med;
         return <tr key={q.id} data-q={q.id} className={lots[i] ? "" : "pm-out"}>
           <td><a href={`/quants/${q.id}`} onClick={e => { e.preventDefault(); go(`/quants/${q.id}`); }}><b>Q{q.id}</b> {q.name}</a><span className="pm-what">{q.what}</span>
             {onRemove && res.quants.length > 1 && <button type="button" className="sm pm-rm" style={{ marginTop: 6 }} data-rm={q.id} disabled={busy} title="Take this quant out of the portfolio (asked first)" onClick={() => onRemove(q)}>Remove from portfolio</button>}</td>
@@ -437,7 +465,10 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
             onChange={e => setLots(lots.map((v, k) => (k === i ? Math.max(0, Math.round(+e.target.value || 0)) : v)))}/>
             <small className={`pm-what ${over ? "down" : ""}`}>{Array.isArray(q.lots) && q.lots.length && lots[i] > 0 ? `${q.lots.map(l => n0(l * lots[i])).join(" + ")} lots` : ""}
               {q.capacity_med != null ? `${lots[i] > 0 ? " · " : ""}market ${n0(q.capacity_med)}` : ""}</small></td>
-          <td className="num">{lots[i] ? <>{rs(money)}<small className="pm-what down">fall {rs(dd)}</small></> : "—"}</td>
+          <td className="num">{mm === "mine" ? <><input className="pm-slipq pm-perlot" inputMode="decimal" aria-label={`Money per lot of Q${q.id}`} data-perlot={q.id} value={amt[q.id] ?? ""}
+              placeholder={String(Math.round(auto1))} onChange={e => setAmt({ ...amt, [q.id]: e.target.value.replace(/[^\d.]/g, "") })}/>
+              <small className="pm-what">{lots[i] ? `× ${lots[i]} = ${rs(per * lots[i])}` : "not in the portfolio"}</small></>
+            : lots[i] ? <>{rs(money)}<small className="pm-what down">fall {rs(dd)}</small></> : "—"}</td>
           <td className="num"><input className="pm-slipq" inputMode="decimal" aria-label={`Slippage of Q${q.id}`} data-slipq={q.id} value={cfg.slipQ[q.id] ?? ""}
             placeholder={cfg.slip === "" ? String((res.s0 || [])[i] ?? "") : cfg.slip} onChange={e => setCfg({ ...cfg, slipQ: { ...cfg.slipQ, [q.id]: e.target.value.replace(/[^\d.]/g, "") } })}/>
             <small className="pm-what">backtest {(res.s0 || [])[i] ?? 0} %</small></td>
@@ -446,7 +477,13 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
           <td className="pm-know"><span className={lc}>{lt}{q.dsr != null ? ` · ${pc(100 * q.dsr, 0)}` : ""}</span>
             <span className={d[0]}>{d[1]}{q.decay.pace != null ? ` · pace ${Math.round(100 * q.decay.pace)} %` : ""}</span>
             {(q.best_cell || q.worst_cell) && <small>{q.best_cell ? <span className="up">{cellTxt(q.best_cell)}</span> : null}{q.worst_cell ? <> · <span className="down">{cellTxt(q.worst_cell)}</span></> : ""}</small>}</td></tr>; })}</tbody></table></div>
-    <div className="pm-need" id="pm-need">
+    {mm === "mine" ? <div className="pm-need" id="pm-need">
+      <div><span>Your money per lot × lots <Info>Each quant: your amount for 1 lot (drawdown included) × its lots, added up. Nothing is added on top.</Info></span>
+        <small>{rows.filter(r => lots[r.i]).map(r => `Q${r.q.id} ${rs(r.per)} × ${lots[r.i]}`).join(" · ")}</small></div>
+      <span className="pm-op">=</span>
+      <div className={capital - mineTot >= 0 ? "ok" : "no"}><span>Money you need</span><b>{rs(mineTot)}</b>
+        <small>{capital - mineTot >= 0 ? `${rs(capital - mineTot)} of your ${rs(capital)} stays free` : `${rs(mineTot - capital)} more than your ${rs(capital)}`}</small></div>
+    </div> : <div className="pm-need" id="pm-need">
       <div><span>In trades <Info>All the quants together on their busiest day — {cfg.share ? "long and short sharing one capital (the larger side)" : "every quant's money added up"}.
         Each quant alone adds up to {rs(need.alone)}; together they never needed more than this.</Info></span><b>{rs(x.money)}</b></div>
       <span className="pm-op">+</span>
@@ -458,7 +495,7 @@ function LotsTable({ res, g, lots, setLots, custom, x, onReset, onSave, saved, b
       <span className="pm-op">=</span>
       <div className={need.free >= 0 ? "ok" : "no"}><span>Money you need</span><b>{rs(need.tot)}</b>
         <small>{need.free >= 0 ? `${rs(need.free)} of your ${rs(capital)} stays free` : `${rs(-need.free)} more than your ${rs(capital)}`}</small></div>
-    </div>
+    </div>}
   </div>);
 }
 
@@ -729,11 +766,13 @@ function Grow({ res: res0, pid, lots, onSaved }) {
     catch (e) { setRe({ busy: false, err: e.message }); }
   };
   const tabs = [["compare", "Compare"], ["research", "Research"], ["build", "Build your own"], ...(S && S.states ? [["when", "Better moment?"]] : [])];
+  // owner 2026-12-22: "the quant behind the default compound … an edit button to tamper it slightly — the original stays": a copy opens in Build your own
+  const onEdit = key => { setLoad({ key, n: Date.now() }); setTab("build"); };
   return (<div className="card c-pad" id="pm-grow">
     <div className="pm-sh"><h4>Grow the size — compounding</h4><Info>Scaling and compounding are one question — when and how much to add. Every way here grows the lots out of profit only,
       keeps a protected floor under your money (the size is capped so that a bad 3 months{C ? `, ${rs(C.U)} at 1×,` : ""} can not take the account below it, and at the floor it stops),
-      never uses more money than the account and never more than 1,000 lots of a quant. The size is always whole lots of each quant's own lot size — rounded down, at least 1 lot of
-      each quant while it trades, at most 1,000. The same rules run live (“Auto-compound” when you deploy).</Info>
+      never uses more money than the account. No top on the size in this backtest (live, one deployment still holds at most 1,000 lots). The size is always whole lots of each
+      quant's own lot size — rounded down, at least 1 lot of each quant while it trades.{C && C.own1 ? ` One 1× costs your own money per lot × the lots: ${rs(C.own1)}.` : ""} The same rules run live (“Auto-compound” when you deploy).</Info>
       <span className="pm-seg" id="pm-grow-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k}
         onClick={() => setTab(k)}>{l}</button>)}</span></div>
     {!C && <p className="muted" id="pm-grow-old">This analysis was made before compounding — press “Analyse again” to see how each way would have gone.</p>}
@@ -751,7 +790,7 @@ function Grow({ res: res0, pid, lots, onSaved }) {
       {re.err && <span className="err">{re.err}</span>}</div>}
     {win && <SavedWindow pid={pid} onClose={() => setWin(false)} onOpen={x => { setLoad({ s: x.strategy, sid: x.id, n: Date.now() }); setTab("build"); setWin(false); }}
       onActive={r => { setMine(r); onSaved && onSaved(); }}/>}
-    {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab}/></div>}
+    {C && <div hidden={tab !== "compare"}><Compare res={res} mine={mine} found={found} onTab={setTab} onEdit={onEdit}/></div>}
     {C && C.market_bound && C.bound_by && tab === "research" && <p className="pm-say warn" id="pm-cres-bound">This mix can not grow past 1× (see above), so every compound strategy ends the same as no
       compounding here — give it room first, then research.</p>}
     {C && <div hidden={tab !== "research"}><CompResearch res={res} pid={pid} active={tab === "research"} onFound={setFound} onUse={s => { setLoad({ s, n: Date.now() }); setTab("build"); }}
@@ -769,7 +808,7 @@ function Grow({ res: res0, pid, lots, onSaved }) {
 const WAY_NOTE = { fixed: "nothing reinvested", naive: "no protection", safe: "½ of the profit", balanced: "¾ of the profit", aggressive: "all the profit",
   funded: "conditions + the account pays", custom: "your strategy" };
 const nTx = (x, a) => (x.tx ? x.tx.filter(t => (a === "up" ? t.act === "compound" : t.act !== "compound")).length : a === "up" ? (x.hist.ups || 0) : (x.hist.downs || 0));
-function Compare({ res, mine, found, onTab }) {
+function Compare({ res, mine, found, onTab, onEdit }) {
   const C = res.compound, S = res.scale;
   const ways = [...C.modes, ...(mine ? [{ ...mine, key: "custom", name: mine.name || "My strategy" }] : []), ...((found && found.v >= 3 && found.rows) || []).slice(0, 3)];
   const [sel, setSel] = useState(C.recommended), [view, setView] = useState("cards"), [det, setDet] = useState(null);
@@ -791,7 +830,7 @@ function Compare({ res, mine, found, onTab }) {
           <span className={`pm-safe ${x.safe ? "ok" : "no"}`}>{x.safe ? "safe" : "not safe"}</span></span></>}
     </button>)}</div>
     {view === "table" ? <CompareTable res={res} ways={ways} w={w} setSel={k => { setSel(k); setView("cards"); }} onDet={setDet}/>
-      : (!cant(w) && <WayResult w={w} res={res} fixed={fixed}/>)}
+      : (!cant(w) && <WayResult w={w} res={res} fixed={fixed} onEdit={onEdit}/>)}
     {det && <WayDetails w={det} res={res} onClose={() => setDet(null)}/>}
     {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
       {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join these cards.</p>}
@@ -799,7 +838,7 @@ function Compare({ res, mine, found, onTab }) {
 }
 
 // the chosen way: its key numbers, one chart against no compounding (▲ / ▼ = every compound / de-compound), then tabs
-function WayResult({ w, res, fixed }) {
+function WayResult({ w, res, fixed, onEdit }) {
   const C = res.compound, h = w.hist, b = w.boot, f0 = fixed.hist;
   const [tab, setTab] = useState("tx");
   useEffect(() => setTab(w.key === "fixed" ? "how" : "tx"), [w.key]);
@@ -810,7 +849,7 @@ function WayResult({ w, res, fixed }) {
     text: `${fmtD(t.d)} · ${t.act === "compound" ? "compound" : "de-compound"} ${t.from}× → ${t.to}× · ${t.why}` }; });
   const dd = useMemo(() => { let hi = -Infinity; return w.curve.map(c => { hi = Math.max(hi, c[1]); return [c[0], c[1] - hi]; }); }, [w]);
   const months = (w.months || []).map(([k, v]) => ({ key: k, pnl: v }));
-  const lotsAt = f => (C.lots1 || []).map(l => (l > 0 && f > 0 ? Math.min(1000, Math.max(1, Math.floor(f * l + 1e-9))) : 0));
+  const lotsAt = f => (C.lots1 || []).map(l => (l > 0 && f > 0 ? Math.max(1, Math.floor(f * l + 1e-9)) : 0));
   const L_ = w.lots || { start: { f: w.start_f, lots: lotsAt(w.start_f) }, max: { f: h.f_max, lots: lotsAt(h.f_max) }, end: { f: h.f_end, lots: lotsAt(h.f_end) } };
   const years = ((new Date(days[days.length - 1]) - new Date(days[0])) / (365.25 * 864e5)).toFixed(1);   // (the curve is thinned — not days ÷ 252)
   const tabs = [["tx", `Transactions · ${(w.tx || []).length}`], ["how", "How it works"], ["lots", "Lots of each quant"], ["months", "By month"], ["falls", "Falls"], ...(w.proof ? [["proof", `Proof ${w.proof.passed}/${w.proof.of}`]] : [])];
@@ -821,11 +860,13 @@ function WayResult({ w, res, fixed }) {
         <small>profit {rs(h.profit)} · {(h.end / C.C0).toFixed(1)}× your money{w.key !== "fixed" ? ` · ${h.end - f0.end >= 0 ? "+" : "−"}${rs(Math.abs(h.end - f0.end))} vs no compounding` : ""}</small></div>
       <div className="pm-hero-k"><small>No compounding</small><b>{rs(f0.end)}</b><small>{rs(C.C0)} + the quants' own profit {rs(f0.profit)} at the starting lots, nothing reinvested</small></div>
       <div className="pm-hero-k"><small>Compounded · de-compounded</small><b><span className="up">▲ {nTx(w, "up")}</span> · <span className="down">▼ {nTx(w, "down")}</span></b>
-        <small>size {w.start_f}× → up to {h.f_max}× · ends {h.f_end}×{w.fund && w.fund.ceiling_at ? ` · at the largest size (1,000 lots) from ${fmtD(w.fund.ceiling_at)}` : ""}</small></div>
+        <small>size {w.start_f}× → up to {h.f_max}× · ends {h.f_end}×{w.fund && w.fund.ceiling_at ? ` · at its largest size from ${fmtD(w.fund.ceiling_at)}` : ""}</small></div>
       <div className="pm-hero-k"><small>Worst fall</small><b className="down">{h.dd_pct} %</b><small>{rs(h.dd)} · no compounding {f0.dd_pct} %</small></div>
       <div className="pm-hero-k"><small>Safe?</small><b className={w.safe ? "up" : "down"}>{w.safe ? "✓ yes" : "✗ no"}</b><small>{b.p_loss} % of 1,000 made-up years end below the start · bad year −{b.dd95} %</small></div>
       {h.kelly != null && <div className="pm-hero-k"><small>Kelly (out of 5)</small><b>{h.kelly}</b><small>no compounding {f0.kelly != null ? f0.kelly : "—"}</small></div>}
     </div>
+    {onEdit && MODE_KEYS[w.key] && <div className="pm-way-acts" id="pm-way-edit"><button type="button" className="sm" data-edit={w.key} onClick={() => onEdit(w.key)}>Edit a copy</button>
+      <small className="muted">Opens its rules in “Build your own” with every number editable. The original {w.name} stays as it is; your copy is saved as your own compound strategy.</small></div>}
     <CompChart days={days} series={series} sel={w.key} onSel={() => {}} base={C.C0} marks={marks}/>
     <div className="pm-seg pm-way-tabs" id="pm-way-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k} onClick={() => setTab(k)}>{l}</button>)}</div>
     <div className="pm-way-body">
@@ -910,14 +951,16 @@ function WayRules({ w, res, kpis = false }) {
         (a bad 3 months at the new size must not cross the floor) and never more money than the account.</p>
         <h5 className="pm-h5">How it de-compounds</h5><p>The brake: a fall from the high of {m[1]} of your limit halves the lots until a new high. The size also shrinks when the cushion above the floor gets
         smaller. The floor: it never lets the account go below the starting money less {m[2]} ({rs(w.floor)}) — there it stops. No indicators are used.</p></>}
-      {S && <>
+      {S && S.kind === "share" && <><h5 className="pm-h5">How it compounds and de-compounds</h5><p>{w.words}</p>
+        <p className="muted">The same rule as Safe / Balanced / Aggressive with your numbers. Floor {rs(w.floor)}.</p></>}
+      {S && S.kind !== "share" && <>
         <p className="muted">{S.kind === "funded" ? "Profit-funded" : "By conditions"} · {S.src === "account" ? "the indicators read the compounded account" : "the indicators read your P&L at the starting lots"} · size {S.min}× – {S.max}× · floor {rs(w.floor)}</p>
         {S.kind === "funded" ? <FundedHow w={w} res={res}/> : <p>Each compound adds ×{S.up_by} to the size, each de-compound takes ×{S.down_by} away.</p>}
         <h5 className="pm-h5">Compound when — all of these</h5><Lines join="and" xs={[
           ...((w.lines || {}).up || []),
-          ...(S.kind === "funded" && w.fund ? [`the account pays for a bigger size: account ÷ ${rs(w.fund.N1)} reaches the next step`] : []),
+          ...(S.kind === "funded" && w.fund ? [`the account pays for a bigger size: ${S.use != null && S.use < 100 ? `(capital + ${S.use} % of the profit)` : "account"} ÷ ${rs(w.fund.N1)} reaches the next step`] : []),
           ...(S.every > 1 ? [`at least ${S.every} trading days since the last size change`] : []),
-          `the size is below the largest it can be (${w.fund && w.fund.top != null ? w.fund.top : S.max}× — 1,000 lots of the largest quant)`, "the account is above its floor"]}/>
+          `the size is below the largest it can be (${w.fund && w.fund.top != null ? w.fund.top : S.max}×)`, "the account is above its floor"]}/>
         <h5 className="pm-h5">De-compound when — any of these</h5><Lines join="or" xs={[
           ...(S.kind === "funded" && S.down_on !== false && w.fund ? [`the fall from the high reaches ${S.dd_at} % of your limit (${rs(S.dd_at / 100 * w.fund.L)}), then again every ${S.dd_more} % more (${rs(S.dd_more / 100 * w.fund.L)})`] : []),
           ...((w.lines || {}).down || []),
@@ -933,9 +976,11 @@ function FundedHow({ w, res }) {
   const F = w.fund, S = w.strategy || {};
   return (<div className="pm-how" id="pm-fund-how"><h5 className="pm-h5">How the size is worked out</h5>
     <ol>
-      <li><b>One 1× of this book needs {rs(F.N1)}</b> — the page's “Money you need”: in trades {rs(F.money1)} + drawdown money {rs(F.DM != null ? F.DM : F.U)} + buffer {rs(F.buffer)}{S.buffer != null ? ` (${S.buffer} % of in trades)` : ""}.</li>
-      <li><b>The size the account pays for = the account ÷ {rs(F.N1)}</b>. E.g. an account of {rs(F.N1 * 1.08)} pays for 1.08× — the extra {rs(F.N1 * 0.08)} adds 8 points, not a doubling.</li>
-      <li>On a day the compound conditions below hold, it moves to that size (whole lots of every quant, in steps of 0.05×), up to {F.top != null ? F.top : S.max}× — where the largest quant reaches 1,000 lots, the most one deployment can hold{F.ceiling_at ? ` (reached on ${fmtD(F.ceiling_at)})` : ""}.</li>
+      <li><b>One 1× of this book needs {rs(F.N1)}</b> — {F.own ? "your own money per lot × the lots (drawdown included, nothing added)" : <>the page's “Money you need”: in trades {rs(F.money1)} + drawdown money {rs(F.DM != null ? F.DM : F.U)} + buffer {rs(F.buffer)}{S.buffer != null ? ` (${S.buffer} % of in trades)` : ""}</>}.</li>
+      {F.use != null && F.use < 100 ? <li><b>The size the money pays for = (your capital {rs(F.C0)} + {F.use} % of the profit) ÷ {rs(F.N1)}</b> — the other {100 - F.use} % of the profit is never put back into trades.
+        E.g. a profit of {rs(F.N1)} adds {F.use} % of it: {((F.C0 + F.use / 100 * F.N1) / F.N1).toFixed(2)}×.</li>
+        : <li><b>The size the account pays for = the account ÷ {rs(F.N1)}</b>. E.g. an account of {rs(F.N1 * 1.08)} pays for 1.08× — the extra {rs(F.N1 * 0.08)} adds 8 points, not a doubling.</li>}
+      <li>On a day the compound conditions below hold, it checks the money there and moves to the size it pays for (whole lots of every quant, in steps of 0.05×), up to {F.top != null ? F.top : S.max}×{F.ceiling_at ? ` (reached on ${fmtD(F.ceiling_at)})` : ""}.</li>
     </ol></div>);
 }
 
@@ -1131,7 +1176,9 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
   const [meta, setMeta] = useState(null), [S, setS] = useState(null), [row, setRow] = useState(res.compound.custom || null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState("");
   useEffect(() => { api("/api/portfolios/compound/meta").then(m => { setMeta(m); setS((res.compound.custom && res.compound.custom.strategy) || m.presets.trend); }).catch(e => setErr(e.message)); }, []);
   const [sid, setSid] = useState(null);
-  useEffect(() => { if (load) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setSid(load.sid || null); setRow(null); setSaved(""); } }, [load && load.n]);
+  useEffect(() => { if (load && load.s) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setSid(load.sid || null); setRow(null); setSaved(""); } }, [load && load.n]);
+  useEffect(() => { if (load && load.key && meta && meta.presets[load.key]) { const p0 = meta.presets[load.key];   // "Edit a copy" of a default way
+    setS({ ...p0, name: `My ${p0.name.split(" — ")[0]}` }); setSid(null); setRow(null); setSaved(""); } }, [load && load.n, !!meta]);
   if (!meta || !S) return err ? <div className="err">{err}</div> : null;
   const setRule = (side, i, r) => setS({ ...S, [side]: S[side].map((x, k) => (k === i ? r : x)) });
   const rules = side => (<div className="pm-rules">{S[side].map((r, i) => <div key={i} className="pm-rule" data-rule={`${side}-${i}`}>
@@ -1141,7 +1188,7 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
     <Operand meta={meta} v={r.right} allowNum onChange={v => setRule(side, i, { ...r, right: v })}/>
     <button type="button" className="lnk" aria-label="Remove" onClick={() => setS({ ...S, [side]: S[side].filter((_, k) => k !== i) })}>Remove</button></div>)}
     {S[side].length < 6 && <button type="button" className="lnk" onClick={() => setS({ ...S, [side]: [...S[side], { left: "equity", op: ">", right: "ema:20" }] })}>+ Add a condition</button>}</div>);
-  const kind = S.kind === "funded" ? "funded" : "steps";
+  const kind = S.kind === "funded" ? "funded" : S.kind === "share" ? "share" : "steps";
   const fnum = k => e => setS({ ...S, [k]: e.target.value.replace(/[^\d.]/g, "") });
   const num = (k, lab) => <label className="pm-opt">{lab}<input className="pm-n2" inputMode="decimal" value={S[k]} onChange={e => setS({ ...S, [k]: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/></label>;
   const go_ = async save => {
@@ -1163,11 +1210,27 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
           research can test it by the crore). The compounded account: the first version's way, kept for strategies saved before. “The curve” in a condition is
           the line the indicators read.</Info></label></div>
     <div className="pm-kind" id="pm-strat-kind" role="radiogroup">{[["steps", "Compound by conditions", "Compound or de-compound by a fixed step when your conditions hold."],
-      ["funded", "Profit-funded", "Every quant grows equally to the size the account pays for — a little extra money, a few points. Cuts the size after a fall."]].map(([k, t, sub]) =>
+      ["funded", "Profit-funded", "Every quant grows equally to the size the account pays for — a little extra money, a few points. Cuts the size after a fall."],
+      ["share", "Share of the profit", "Safe / Balanced / Aggressive's rule with your numbers: reinvest a share of the profit, a brake after a fall, a protected floor."]].map(([k, t, sub]) =>
       <button key={k} type="button" role="radio" aria-checked={kind === k} className={`pm-choice ${kind === k ? "on" : ""}`} data-kind={k}
-        onClick={() => setS({ ...S, kind: k, ...(k === "funded" ? { buffer: S.buffer ?? 10, dd_at: S.dd_at ?? 20, dd_more: S.dd_more ?? 10, cut: S.cut ?? 50, down_on: S.down_on ?? true } : {}) })}>{t}<small>{sub}</small></button>)}</div>
-    {kind === "funded" ? <>
+        onClick={() => setS({ ...S, kind: k, ...(k === "funded" ? { buffer: S.buffer ?? 10, dd_at: S.dd_at ?? 20, dd_more: S.dd_more ?? 10, cut: S.cut ?? 50, down_on: S.down_on ?? true, use: S.use ?? 100 } : {}),
+          ...(k === "share" ? { reinvest: S.reinvest ?? 75, brake: S.brake ?? 40, floor: S.floor ?? 75, up_by: 0.25, every: S.every || 5 } : {}) })}>{t}<small>{sub}</small></button>)}</div>
+    {kind === "share" ? <div className="pm-fund" id="pm-strat-share">
+        <label className="pm-field"><span className="pm-lab">Reinvest</span><span><input className="pm-n2" inputMode="decimal" data-f="reinvest" value={S.reinvest} onChange={fnum("reinvest")}/> % of the profit</span>
+          <small>Safe 50 · Balanced 75 · Aggressive 100 (10 – 100 %).</small></label>
+        <label className="pm-field"><span className="pm-lab">Step up</span><span><input className="pm-n2" inputMode="decimal" data-f="up_by" value={S.up_by} onChange={e => setS({ ...S, up_by: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/> × at a new high</span>
+          <small>One step each time (¼ to 2, in ¼s).</small></label>
+        <label className="pm-field"><span className="pm-lab">At most every</span><span><input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> trading days</span>
+          <small>The defaults wait 5.</small></label>
+        <label className="pm-field"><span className="pm-lab">Brake</span><span><input className="pm-n2" inputMode="decimal" data-f="brake" value={S.brake} onChange={fnum("brake")}/> % of your limit</span>
+          <small>A fall this big from the high halves the size until a new high (Safe 30 · Balanced 40 · Aggressive 50).</small></label>
+        <label className="pm-field"><span className="pm-lab">Protected floor</span><span><input className="pm-n2" inputMode="decimal" data-f="floor" value={S.floor} onChange={fnum("floor")}/> % of your limit</span>
+          <small>Never below your capital less this share of your limit; at it the portfolio stops (Safe 50 · Balanced 75 · Aggressive 100).</small></label>
+      </div>
+    : kind === "funded" ? <>
       <div className="pm-fund" id="pm-strat-fund">
+        <label className="pm-field"><span className="pm-lab">Use of the profit</span><span><input className="pm-n2" inputMode="decimal" data-f="use" value={S.use ?? 100} onChange={fnum("use")}/> %</span>
+          <small>100 = the whole profit. E.g. 80: when the conditions hold it checks the money there and grows only by what your capital + 80 % of the profit pays for (10 – 100 %).</small></label>
         <label className="pm-field"><span className="pm-lab">Buffer</span><span><input className="pm-n2" inputMode="decimal" data-f="buffer" value={S.buffer} onChange={fnum("buffer")}/> %</span>
           <small>Kept aside on top of the money in trades and a bad 3 months before any profit counts as spare (0 – 50 %).</small></label>
         <label className="pm-field"><span className="pm-lab">Grow at most every</span><span><input className="pm-n2" inputMode="numeric" value={S.every} onChange={e => setS({ ...S, every: +e.target.value.replace(/\D/g, "") || 1 })}/> trading days</span>
@@ -1193,8 +1256,8 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
       <div><h5 className="pm-h5">De-compound when — any of these</h5>{rules("down")}<div className="pm-row">{num("down_by", "by ×")}</div></div>
     </div>}
     <div className="pm-row">{num("min", "Size from ×")}{num("max", "to ×")}
-      <label className="pm-opt">Protected floor <select value={S.protect} onChange={e => setS({ ...S, protect: e.target.value })}>{Object.entries(meta.modes).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-        <Info>Always on, whatever your rules say: at the floor it stops; the size is capped so a bad 3 months can not cross it; never more money than the account.</Info></label>
+      {kind !== "share" && <label className="pm-opt">Protected floor <select value={S.protect} onChange={e => setS({ ...S, protect: e.target.value })}>{Object.entries(meta.modes).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        <Info>Always on, whatever your rules say: at the floor it stops; the size is capped so a bad 3 months can not cross it; never more money than the account.</Info></label>}
       <button type="button" className="sm" id="pm-strat-test" disabled={busy} onClick={() => go_(false)}>{busy ? "Testing…" : "Test on the history"}</button>
       {sid ? <><button type="button" className="primary sm" id="pm-strat-save" disabled={busy} onClick={() => go_("over")}>Save changes</button>
         <button type="button" className="sm" id="pm-strat-savenew" disabled={busy} onClick={() => go_("new")}>Save as new</button></>

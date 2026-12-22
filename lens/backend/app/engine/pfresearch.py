@@ -190,8 +190,9 @@ class Bench:
 
     def prm_of(self, S):
         if S.get("kind") == "funded":                              # profit-funded: along the ladder, up to its top (= genes())
-            return C.custom_params(S, self.C0, self.L, self.U, min(C.F_MAX, float(self.lad[0][-1])), self.money1, self.lots1, self.lad, self.DM)
-        return C.custom_params(S, self.C0, self.L, self.U, self.fmax, self.money1, self.lots1)
+            return C.custom_params(S, self.C0, self.L, self.U, min(C.F_MAX, float(self.lad[0][-1])), self.money1, self.lots1, self.lad, self.DM,
+                                   getattr(self, "own1", None))
+        return C.custom_params(S, self.C0, self.L, self.U, self.fmax, self.money1, self.lots1, own1=getattr(self, "own1", None))
 
     def paths(self, name, n=NA):
         """a set of paths — the first 70 % of the real days (one path), or n normal + n rough (1.5×) made-up years cut from them — and the
@@ -805,10 +806,11 @@ def proof(row, fixed):
     return {"lines": [{"text": t, "ok": bool(ok), "say": s} for t, ok, s in lines], "passed": int(sum(ok for _, ok, _ in lines)), "of": len(lines)}
 
 
-def assess(P, lots1, cap, K, C0, L, S, days, row, threads=1):
+def assess(P, lots1, cap, K, C0, L, S, days, row, threads=1, own1=None):
     """your own compound strategy put through the same proof as the research's picks (the analysis and the builder's Test): the whole history and
     the made-up years against no compounding, the last 30 % of the real days, 4 periods, and whether its edge is fading lately"""
     B = Bench(P, lots1, cap, K, C0, L, 7, threads, None)
+    B.own1 = own1                                                  # your money per lot (owner 2026-12-22) — the same 1× money as its test
     S = C.check_strategy(S)
     fixed = fixed_row(B, days, _months(days))
     row["unseen"] = unseen(B, S, days)

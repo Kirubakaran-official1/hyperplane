@@ -9,7 +9,8 @@ use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STEP: f64 = 0.25;
-const F_MAX: f64 = 1000.0;                 // = pfcomp.F_MAX (owner 2026-12-18: no 20× top — 1,000 lots a deployment is the limit)
+const F_MAX: f64 = 1_000_000.0;            // = pfcomp.F_MAX (owner 2026-12-22: no ceiling in the backtest's compounding)
+const LOTS_MAX: f64 = 1_000_000.0;         // = pfcomp.LOTS_MAX
 
 #[inline]
 fn npmax(a: f64, b: f64) -> f64 {
@@ -476,6 +477,7 @@ struct Steps {
     dd_more: f64,
     cut: f64,
     down_on: bool,
+    use_: f64,                              // the share of the profit it may use, % (pfcomp.funded_aff; 100 = all)
 }
 
 const NBASE: usize = 7;                                           // equity, profit, fall, since_step, days_since, new_high, curve
@@ -540,7 +542,7 @@ fn decode(a: &[f64], max_conds: usize) -> Option<Strat> {
     }
     let (up_by, down_by, every, smin, smax) = (take()?, take()?, take()?, take()?, take()?);
     // the profit-funded block (optional, pfcomp.encode): kind, buffer, dd_at, dd_more, cut, down_on
-    let mut st = Steps { up_by, down_by, every, smin, smax, funded: false, dd_at: 0.0, dd_more: 0.0, cut: 0.0, down_on: false };
+    let mut st = Steps { up_by, down_by, every, smin, smax, funded: false, dd_at: 0.0, dd_more: 0.0, cut: 0.0, down_on: false, use_: 100.0 };
     if let Some(kind) = take() {
         if kind as i64 == 1 {
             let _buffer = take()?;
@@ -549,6 +551,9 @@ fn decode(a: &[f64], max_conds: usize) -> Option<Strat> {
             st.dd_more = take()?;
             st.cut = take()?;
             st.down_on = take()? as i64 == 1;
+            if let Some(u) = take() {
+                st.use_ = u;
+            }
         }
     }
     let [up, down] = sides;
@@ -637,7 +642,7 @@ impl Lots {
                     n = npmax(n, 1.0);
                 }
                 n = npmin(n, b.cap[q]);
-                self.n[q] = npmin(n, 1000.0);
+                self.n[q] = npmin(n, LOTS_MAX);
             }
             self.f = f;
         }
@@ -866,7 +871,8 @@ impl FAcct {
         let fall = high - c;
         let newhi = c >= high - 1e-9;
         let mut dmark = if newhi { 0.0 } else { self.dmark };
-        let aff = c / self.n1;                          // the account ÷ the money one 1× needs (owner 2026-12-18: "utilize the extra for a few points")
+        // the account ÷ the money one 1× needs (owner 2026-12-18: "utilize the extra for a few points"); only a share of the profit (2026-12-22)
+        let aff = if st.use_ >= 100.0 { c / self.n1 } else { (if c > self.c0 { self.c0 + st.use_ / 100.0 * (c - self.c0) } else { c }) / self.n1 };
         let k_aff = rungs_le(lad.fs, aff + 1e-9) - 1;
         let mut k = self.k;
         let trig = st.down_on && fall >= st.dd_at / 100.0 * lt && fall >= dmark + if dmark > 0.0 { st.dd_more / 100.0 * lt } else { 0.0 } && !newhi;
@@ -1235,7 +1241,7 @@ pub unsafe extern "C" fn lc_comp_gen(bits: *const u64, k: usize, npath: usize, n
                     let (gi, pi) = (t / npath, t % npath);
                     let gr = &gen[gi * GL..(gi + 1) * GL];
                     let st = Steps { up_by: gr[9], down_by: gr[10], every: gr[11], smin: gr[12], smax: gr[13], funded: gr[15] as i64 == 1, dd_at: gr[16],
-                                     dd_more: gr[17], cut: gr[18], down_on: gr[19] as i64 == 1 };
+                                     dd_more: gr[17], cut: gr[18], down_on: gr[19] as i64 == 1, use_: 100.0 };
                     let ups: Vec<usize> = gr[0..3].iter().filter(|&&x| x >= 0.0).map(|&x| x as usize).collect();
                     let dns: Vec<usize> = gr[3..5].iter().filter(|&&x| x >= 0.0).map(|&x| x as usize).collect();
                     let (uk, uv, dk, dv) = (gr[5] as i64, gr[6], gr[7] as i64, gr[8]);

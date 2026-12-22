@@ -809,15 +809,16 @@ def compound_for(P, base_lots, days, mon, capital, limit, cap, KM, settings, qua
     """the report's `compound` for 1× = base_lots: every way to grow (pfcomp.run), your compound strategy with its proof, why the mix may stop
     growing. The analysis calls it with the goal's lots; the page again with the lots of its table (owner 2026-12-18: "based on the base lot
     size do the compound … if I change the lot size, re-analyse the compound for the new lots")"""
-    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM)
+    own1 = pfcomp.own_money1(settings, [q["id"] for q in quants], P, KM, base_lots)   # your money per lot (owner 2026-12-22), else None
+    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM, own1=own1)
     if comp:
         comp["base"] = base
         comp["lots1"] = [int(x) for x in base_lots]
         if settings.get("compound_rules"):                                     # your compound strategy (owner 2026-12-18), tested the same way
             try:
-                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"], threads=threads)
+                comp["custom"] = pfcomp.run_custom(P, base_lots, days, mon, capital, limit, cap, KM, settings["compound_rules"], threads=threads, own1=own1)
                 from . import pfresearch                                   # the same proof as the research, and whether it fades lately
-                pfresearch.assess(P, base_lots, cap, KM, capital, limit, settings["compound_rules"], days, comp["custom"], threads=threads)
+                pfresearch.assess(P, base_lots, cap, KM, capital, limit, settings["compound_rules"], days, comp["custom"], threads=threads, own1=own1)
             except pfcomp.Bad as e:
                 comp["custom_error"] = str(e)
         comp["market_bound"] = bool(comp["fmax"] <= 1.0)              # the book can not grow without its risk bending (see pfcomp.fmax_of)

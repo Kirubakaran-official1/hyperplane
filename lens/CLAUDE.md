@@ -5076,3 +5076,22 @@ reproduced (Q804's own run, a 3,000 and a 10-lakh preparation in a test containe
   1,200 s) → marked failed with `STALL_MSG` (plain words, "please start it again"), every process of the tree killed; not started again.
   `KIND_OF` = each running job's kind. Tests: scratchpad `stall_unit.py` (5: a stuck job and its helper ended and marked, a busy job and a
   sleeping blocks build untouched), `reap_unit.py` again.
+
+- **Compounding round 2026-12-22** (owner: "manual amount per lot … the quant behind the default compound … edit button … profit-funded stops
+  after 2023 … how much of the profit to use"):
+  · **No ceiling** (owner chose "No ceiling", backtest only): `pfcomp.F_MAX` 1,000 → 1,000,000, `LOTS_MAX` 1,000,000 replaces every 1,000-lot
+    cap (lots_at, fmax_of, ladder_of; comp.rs `F_MAX` / `LOTS_MAX`). Why: on portfolio 126 (₹25 L) profit-funded reached "1,000 lots of the
+    largest quant" in 2023 and never grew again. Live still holds 1,000 lots a deployment (`lot_mult` le=1000, pfwatch `min(1000, …)`).
+  · **Profit-funded "Use of the profit"** `S["use"]` 10 – 100 (default 100 = before, bit for bit): size paid for = (C0 + use % × profit) ÷ N1
+    (`pfcomp.funded_aff`; comp.rs `Steps.use_`, read as an optional 7th number of the funded block — the research genome keeps 100).
+  · **Safe / Balanced / Aggressive as strategies**: kind `"share"` (reinvest / brake / floor % of the limit, `up_by` step, `every` wait) =
+    the modes' own `start` / `step` with its numbers (`pfcomp.Share`, `custom_params`, `step` reads `prm["up"]` / `prm["wait"]`); PRESETS
+    safe / balanced / aggressive; runs on the Python reference only (`evaluate` skips Rust for it); research refuses to improve one (422).
+    Page: every default way's result has **Edit a copy** → Build your own with its numbers (third kind "Share of the profit"); the original stays.
+  · **Your money per lot** (`POST /api/portfolios/{id}/money` {mode auto|mine, per_lot}): settings `money_mode` / `per_lot`; the Lots table
+    has Automatic | My amount per lot (an empty box = the automatic amount for 1 lot = its busiest day's money + its own worst fall,
+    `pfcomp.auto_per_lot`); Money you need = Σ amount × lots. `pfcomp.own_money1` → `own1` replaces money1 and profit-funded's N1 (DM 0, no
+    buffer) in `run`, `run_custom`, `assess`, `_pm_compound`, `compound_for` and the test endpoint; saving re-analyses the compounding.
+  · Tests: comp22_unit 20 (Rust = Python at 80 %; the share presets = the modes exactly), comp22_api 10, comp22_live 8 (Paper, user 286),
+    comp22_ui 12 of 14 (the 2 left: the hover-only text and the laptop's pre-existing 401 / live-health console lines); pfcomp_unit 29,
+    pfcomp_custom_unit 23, pfcomp_rust_unit 55 of 56 (its version check still says 30; the core is 31).
