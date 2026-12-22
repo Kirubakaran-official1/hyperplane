@@ -774,7 +774,7 @@ function Grow({ res: res0, pid, lots, onSaved }) {
   };
   const tabs = [["compare", "Compare"], ["research", "Research"], ["build", "Build your own"], ...(S && S.states ? [["when", "Better moment?"]] : [])];
   // owner 2026-12-22: "the quant behind the default compound … an edit button to tamper it slightly — the original stays": a copy opens in Build your own
-  const onEdit = key => { setLoad({ key, n: Date.now() }); setTab("build"); };
+  const onEdit = key => { setLoad({ key, n: Date.now(), use: key === "funded" ? useOf(C.modes.find(x => x.key === "funded")) : null }); setTab("build"); };
   return (<div className="card c-pad" id="pm-grow">
     <div className="pm-sh"><h4>Grow the size — compounding</h4><Info>Scaling and compounding are one question — when and how much to add. Every way here grows the lots out of profit only,
       keeps a protected floor under your money (the size is capped so that a bad 3 months{C ? `, ${rs(C.U)} at 1×,` : ""} can not take the account below it, and at the floor it stops),
@@ -816,15 +816,8 @@ function Grow({ res: res0, pid, lots, onSaved }) {
 const WAY_NOTE = { fixed: "nothing reinvested", naive: "no protection", safe: "½ of the profit", balanced: "¾ of the profit", aggressive: "all the profit",
   funded: "conditions + the account pays", custom: "your strategy" };
 const nTx = (x, a) => (x.tx ? x.tx.filter(t => (a === "up" ? t.act === "compound" : t.act !== "compound")).length : a === "up" ? (x.hist.ups || 0) : (x.hist.downs || 0));
-// each way's default rule in one line, on its card (owner 2026-12-23: "I need to see the default strategy of Safe, Balanced, Aggressive and Profit-funded")
+// Profit-funded's share of the profit (owner 2026-12-23: "only bring the % of the profit use" — on the Compare screen)
 const useOf = x => (x && (x.use ?? (x.fund && x.fund.use) ?? (x.strategy && x.strategy.use))) ?? 100;
-function ruleOf(x) {
-  const m = MODE_RULE[x.key];
-  if (x.key === "fixed") return "The starting lots all the way.";
-  if (m) return `Reinvests ${m[0]} at a new high · halves after a fall of ${m[1]} of your limit · never below your capital less ${m[2]}.`;
-  if (x.key === "funded") return `At a new high with the P&L above its 20-day EMA: grows to what your capital + ${useOf(x)} % of the profit pays for · cuts after a fall of 20 % of your limit.`;
-  return x.key === "custom" ? "Your own compound strategy." : "Found by the research.";
-}
 const USE_CHIPS = [100, 90, 80, 70];
 function UsePick({ w, onUse }) {
   const cur = useOf(w), [v, setV] = useState(String(cur)), [st, setSt] = useState({ busy: false, err: "" });
@@ -857,7 +850,6 @@ function Compare({ res, mine, found, onTab, onEdit, onUse }) {
     <div className="pm-ways" id="pm-ways" role="radiogroup">{cards.map(x => <button key={x.key} type="button" role="radio" aria-checked={w.key === x.key} data-way={x.key}
       className={`pm-wcard ${w.key === x.key ? "on" : ""} ${cant(x) ? "dim" : ""}`} onClick={() => setSel(x.key)}>
       <span className="pm-wc-t"><i className="pm-dot" style={{ background: WAY_COL[x.key] || "var(--t3)" }}/><b>{x.name}</b>{x.key === C.recommended && <span className="pm-best">★ best</span>}</span>
-      <small className="pm-wc-rule">{ruleOf(x)}</small>
       {cant(x) ? <small className="down">can't start at these lots</small> : <>
         <span className="pm-wc-end">{rs(x.hist.end)}</span>
         <small className="muted">{(x.hist.end / C.C0).toFixed(1)}× your money · fall {x.hist.dd_pct} %</small>
@@ -866,12 +858,7 @@ function Compare({ res, mine, found, onTab, onEdit, onUse }) {
     </button>)}</div>
     {onUse && C.modes.some(x => x.key === "funded") && <UsePick w={C.modes.find(x => x.key === "funded")} onUse={onUse}/>}
     {view === "table" ? <CompareTable res={res} ways={ways} w={w} setSel={k => { setSel(k); setView("cards"); }} onDet={setDet}/>
-      : cant(w) ? <div className="pm-way" id="pm-way-cant" data-way={w.key}>
-          <p className="pm-say warn">{w.name} can't start at these lots: even one lot of each quant risks more than its cushion ({rs(C.C0 - (w.floor || 0))} above its floor) — lower the lots,
-            raise your limit or use a bolder way. Its rules:</p>
-          <div className="pm-way-rules"><WayRules w={w} res={res}/></div>
-          {onEdit && <div className="pm-way-acts"><button type="button" className="sm" data-edit={w.key} onClick={() => onEdit(w.key)}>Edit a copy</button></div>}</div>
-      : <WayResult w={w} res={res} fixed={fixed} onEdit={onEdit}/>}
+      : (!cant(w) && <WayResult w={w} res={res} fixed={fixed} onEdit={onEdit}/>)}
     {det && <WayDetails w={det} res={res} onClose={() => setDet(null)}/>}
     {!mine && !found && <p className="muted pm-cmp-hint">Add your own rules in <button type="button" className="lnk" onClick={() => onTab("build")}>Build your own</button> or let Lens find them in
       {" "}<button type="button" className="lnk" onClick={() => onTab("research")}>Research</button> — they join these cards.</p>}
@@ -882,7 +869,7 @@ function Compare({ res, mine, found, onTab, onEdit, onUse }) {
 function WayResult({ w, res, fixed, onEdit }) {
   const C = res.compound, h = w.hist, b = w.boot, f0 = fixed.hist;
   const [tab, setTab] = useState("tx");
-  useEffect(() => setTab(w.key === "fixed" ? "lots" : "tx"), [w.key]);
+  useEffect(() => setTab(w.key === "fixed" ? "how" : "tx"), [w.key]);
   const days = fixed.curve.map(c => c[0]);
   const series = (w.key === "fixed" ? [fixed] : [fixed, w]).map(x => ({ key: x.key, name: x.name, color: WAY_COL[x.key] || "var(--t3)", dash: x.key === "fixed" ? "6 4" : "",
     pts: x.curve.map((c, i) => [i, c[1], c[2]]) }));
@@ -893,7 +880,7 @@ function WayResult({ w, res, fixed, onEdit }) {
   const lotsAt = f => (C.lots1 || []).map(l => (l > 0 && f > 0 ? Math.max(1, Math.floor(f * l + 1e-9)) : 0));
   const L_ = w.lots || { start: { f: w.start_f, lots: lotsAt(w.start_f) }, max: { f: h.f_max, lots: lotsAt(h.f_max) }, end: { f: h.f_end, lots: lotsAt(h.f_end) } };
   const years = ((new Date(days[days.length - 1]) - new Date(days[0])) / (365.25 * 864e5)).toFixed(1);   // (the curve is thinned — not days ÷ 252)
-  const tabs = [...(w.key === "fixed" ? [] : [["tx", `Transactions · ${(w.tx || []).length}`]]), ["lots", "Lots of each quant"], ["months", "By month"], ["falls", "Falls"], ...(w.proof ? [["proof", `Proof ${w.proof.passed}/${w.proof.of}`]] : [])];
+  const tabs = [["tx", `Transactions · ${(w.tx || []).length}`], ["how", "How it works"], ["lots", "Lots of each quant"], ["months", "By month"], ["falls", "Falls"], ...(w.proof ? [["proof", `Proof ${w.proof.passed}/${w.proof.of}`]] : [])];
   return (<div className="pm-way" id="pm-way" data-way={w.key}>
     <div className="pm-hero" id="pm-way-kpis">
       <div className="pm-hero-main"><small>{w.name} · {fmtD(days[0])} → {fmtD(days[days.length - 1])} ({years} years)</small>
@@ -908,12 +895,11 @@ function WayResult({ w, res, fixed, onEdit }) {
     </div>
     {onEdit && MODE_KEYS[w.key] && <div className="pm-way-acts" id="pm-way-edit"><button type="button" className="sm" data-edit={w.key} onClick={() => onEdit(w.key)}>Edit a copy</button>
       <small className="muted">Opens its rules in “Build your own” with every number editable. The original {w.name} stays as it is; your copy is saved as your own compound strategy.</small></div>}
-    <details className="pm-way-rules" id="pm-way-rules-top" open><summary>{w.key === "fixed" ? "How it works" : `${w.name}'s rules — how it compounds and de-compounds`}</summary>
-      <WayRules w={w} res={res}/></details>
     <CompChart days={days} series={series} sel={w.key} onSel={() => {}} base={C.C0} marks={marks}/>
     <div className="pm-seg pm-way-tabs" id="pm-way-tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} data-tab={k} onClick={() => setTab(k)}>{l}</button>)}</div>
     <div className="pm-way-body">
       {tab === "tx" && (w.tx ? <TxTable w={w} res={res}/> : <p className="muted">Its size changes appear after “Re-analyse for these lots” or “Analyse again”.</p>)}
+      {tab === "how" && <WayRules w={w} res={res}/>}
       {tab === "lots" && <div className="pm-lots" id="pm-way-lots"><div className="tw"><table className="t"><thead><tr><th>Quant</th>{[["start", "At the start"], ["max", "At the largest size"], ["end", "At the end"]].map(([k, l]) => <th key={k} className="num">{l} · {L_[k].f}×</th>)}</tr></thead>
         <tbody>{res.quants.map((q, i) => (C.lots1[i] > 0 ? <tr key={q.id}><td>Q{q.id} <span className="muted">{q.name}</span></td>
           {["start", "max", "end"].map(k => <td key={k} className="num">{L_[k].lots[i]} lot{L_[k].lots[i] === 1 ? "" : "s"}</td>)}</tr> : null))}</tbody></table></div></div>}
@@ -1218,9 +1204,15 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
   const [meta, setMeta] = useState(null), [S, setS] = useState(null), [row, setRow] = useState(res.compound.custom || null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState("");
   useEffect(() => { api("/api/portfolios/compound/meta").then(m => { setMeta(m); setS((res.compound.custom && res.compound.custom.strategy) || m.presets.trend); }).catch(e => setErr(e.message)); }, []);
   const [sid, setSid] = useState(null);
-  useEffect(() => { if (load && load.s) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setSid(load.sid || null); setRow(null); setSaved(""); } }, [load && load.n]);
-  useEffect(() => { if (load && load.key && meta && meta.presets[load.key]) { const p0 = meta.presets[load.key];   // "Edit a copy" of a default way
-    setS({ ...p0, name: `My ${p0.name.split(" — ")[0]}` }); setSid(null); setRow(null); setSaved(""); } }, [load && load.n, !!meta]);
+  useEffect(() => { if (load && load.s) { setS({ ...load.s, name: load.s.name && load.s.name.startsWith("Research") ? `My ${load.s.name.toLowerCase()}` : load.s.name }); setSid(load.sid || null); setRow(null); setSaved(""); setFrom(null); } }, [load && load.n]);
+  // "Edit a copy" of a default way (owner 2026-12-23: "click edit on the default one → the manual one, and I want to see its exact plan"): its exact
+  // rules (Profit-funded with this portfolio's use of the profit), tested at once so its numbers show — they equal the Compare card's
+  const [from, setFrom] = useState(null);
+  useEffect(() => { if (load && load.key && meta && meta.presets[load.key]) {
+    const p0 = meta.presets[load.key], s0 = { ...p0, ...(load.key === "funded" && load.use != null ? { use: load.use } : {}), name: `My ${p0.name.split(" — ")[0]}` };
+    setS(s0); setSid(null); setRow(null); setSaved(""); setFrom({ key: load.key, name: p0.name.split(" — ")[0], use: s0.use });
+    document.getElementById("pm-strat")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    go_(false, s0); } }, [load && load.n, !!meta]);
   if (!meta || !S) return err ? <div className="err">{err}</div> : null;
   const setRule = (side, i, r) => setS({ ...S, [side]: S[side].map((x, k) => (k === i ? r : x)) });
   const rules = side => (<div className="pm-rules">{S[side].map((r, i) => <div key={i} className="pm-rule" data-rule={`${side}-${i}`}>
@@ -1233,14 +1225,16 @@ function StrategyBuilder({ res, pid, load, onRow, onSaved, onShow }) {
   const kind = S.kind === "funded" ? "funded" : S.kind === "share" ? "share" : "steps";
   const fnum = k => e => setS({ ...S, [k]: e.target.value.replace(/[^\d.]/g, "") });
   const num = (k, lab) => <label className="pm-opt">{lab}<input className="pm-n2" inputMode="decimal" value={S[k]} onChange={e => setS({ ...S, [k]: +e.target.value.replace(/[^\d.]/g, "") || 0 })}/></label>;
-  const go_ = async save => {
+  async function go_(save, strat) {
     setErr(""); setBusy(true); setSaved("");
     try {
-      const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: S, save: !!save, ...(save === "over" && sid ? { sid } : {}) } }); setRow(r); onRow(r);
+      const r = await api(`/api/portfolios/${pid}/compound/test`, { method: "POST", json: { strategy: strat || S, save: !!save, ...(save === "over" && sid ? { sid } : {}) } }); setRow(r); onRow(r);
       if (save) { setSid(r.sid || sid); setSaved(`Saved${save === "over" ? " over “" + S.name + "”" : " as a new strategy"} — it is now “My strategy” for the deploy dialog and the Live portfolio card. All of them: “My compound strategies”.`); onSaved && onSaved(); }
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
+  }
   return (<div className="pm-strat" id="pm-strat">
+    {from && <p className="pm-say" id="pm-strat-from">A copy of the default <b>{from.name}</b>{from.key === "funded" ? ` (uses ${from.use} % of the profit)` : ""}, exactly as the Compare
+      tab runs it — every rule and number below{busy ? " — testing it now" : ", tested: its result is the default's"}. Change anything and Test; the original stays as it is.</p>}
     <p className="muted pm-res-say">Your own rules, like a quant on your P&L: any indicator, one indicator against another, Math, and values N days ago. Test it — it gets the same proof
       as the research's picks and joins the Compare tab.</p>
     <div className="pm-row"><label className="pm-opt">Start from <select id="pm-strat-preset" value="" onChange={e => e.target.value && setS({ ...meta.presets[e.target.value] })}>

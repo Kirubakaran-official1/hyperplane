@@ -5193,22 +5193,20 @@ importing Lens's data by themselves; optimizations are copied as they are, marke
   buttons, Export = gzip, Copy portfolio text, paste → preview → Import → strip + Runs here soon → backtests start by themselves, a file with
   an optimization → `#opt-origin`, Nothing new, garbage refused, phone width). Laptop only; not on the server yet.
 
-## 2026-12-23: Grow the size → Compare shows each way's rules; Profit-funded's "use of the profit" on the main screen
-Owner: "outside Profit-funded I need to see the default strategy of Safe, Balanced, Aggressive and Profit-funded … in the main itself give the
-option of the utilization — only use 70 or 80 % — I informed this before but you never built" (it was only inside Build your own).
-- **Rules on the cards** (`pm.jsx ruleOf`, `.pm-wc-rule`): every card says its default in one line — Safe / Balanced / Aggressive: reinvests ½ / ¾ /
-  all the profit at a new high, halves after a fall of 30 / 40 / 50 % of your limit, never below capital less ½ / ¾ / the whole limit; Profit-funded:
-  at a new high with the P&L above its 20-day EMA grows to what capital + N % of the profit pays for, cuts after a fall of 20 % of your limit.
-  Shown also on a card that "can't start at these lots".
-- **The chosen way's full rules above the chart** (`#pm-way-rules-top`, open `<details>`, `WayRules`); the "How it works" tab is gone (it was
-  hidden there). A way that can't start opens `#pm-way-cant`: why, its rules, Edit a copy.
+## 2026-12-23: Profit-funded's "use of the profit" on the Compare screen; Edit a copy = its exact plan
+Owner: "in the main itself give the option … only use 70 or 80 %" (it was only inside Build your own); then "I only asked to bring the % of the
+profit use … remove the conditions from the cards … the rules in the tab as before … click Edit on the default one → the manual one, and I want to
+see its exact plan". (A first version also put each way's rule on its card and the rules above the chart — REMOVED on the owner's word; the rules
+stay in the way's "How it works" tab.)
 - **Profit-funded uses 100 / 90 / 80 / 70 % or your own** (`UsePick`, `#pm-use`, `[data-use]`, `#pm-use-n` 10 – 100) under the cards →
   `POST /api/portfolios/{pid}/compound/use {use}` → `lens_portfolios.settings.funded_use` and the compounding worked out again for the lots it is
   on (`pm_comp_lots`, seconds). Read by: `pfcomp.run(…, use=)` (the analysis's Profit-funded row, via `pf.compound_for` settings — lens-engine),
-  Re-analyse for these lots, live auto-compound mode funded (`_pm_compound`: `{**FUNDED_STD, "use": …}`), `pfcomp.funded_use()` clamps
-  (anything outside 10 – 100 = 100). The row carries `use`; its "How the size is worked out" already explains capital + N % (`FundedHow`).
-  `PmSettings.funded_use` (None = keep): a page save keeps the stored one; Lens-to-Lens copy keeps it. Safe / Balanced / Aggressive are
-  unchanged (their own share is ½ / ¾ / all).
-- Test (scratchpad): `use_ui.py` (13, test account 286 portfolio 40: card rules, rules panel, 80 % saved + card re-worked (₹7.86 L → ₹8.69 L),
-  stored row use 80, own 75 %, 5 % refused, reload, phone, console; restores the settings and the compounding). Not tested in the browser: a
-  card that can't start (portfolio 40 has none) and live auto-compound with a funded_use (code only).
+  Re-analyse for these lots, live auto-compound mode funded (`_pm_compound`: `{**FUNDED_STD, "use": …}`); `pfcomp.funded_use()` clamps (outside
+  10 – 100 = 100). The row carries `use`; "How it works" → "How the size is worked out" explains capital + N % (`FundedHow`).
+  `PmSettings.funded_use` (None = keep): a page save keeps the stored one; a Lens-to-Lens copy keeps it. Safe / Balanced / Aggressive unchanged.
+- **Edit a copy** (`Grow.onEdit` → `load {key, use}` → `StrategyBuilder`): Build your own gets the default's exact rules (Profit-funded with this
+  portfolio's %), scrolls to it, says so (`#pm-strat-from`) and tests it at once (`go_(false, s0)`) — its result = the Compare card (it joins
+  the cards as "My Profit-funded"; nothing is saved until Save).
+- Tests (scratchpad): `use_ui.py` (the % control: saved, re-worked ₹7.86 L → ₹8.69 L at 80 %, own 75 %, 5 % refused, reload; its card / panel
+  checks are from the removed first version), `edit_ui.py` (11: no card rules / panel, rules in How it works, the % stays, Edit a copy → the
+  80 % plan tested = the default ₹8.69 L, console). Live auto-compound with a funded_use: code only.
