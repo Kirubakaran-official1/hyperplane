@@ -512,7 +512,7 @@ def _row_of(d):
 # opens a leg + the adjustments that only close that leg; its family from the leg it opens against your main leg (the first option leg).
 # A close-only adjustment of your own legs is a quick exit when it reads their profit / minutes, a straddle repair when it reads a side's
 # stop loss, else it is your own exit — never changed by the research.
-UNIT_FAMS = {**FAMS, "exit": "Your exit", "other": "Other adjustment"}
+UNIT_FAMS = {**FAMS, "quick": "Quick / second exit", "exit": "Your exit", "other": "Other adjustment"}
 QUICK_FIELDS = ("since_entry", "profit_pct", "loss_pct", "profit_amount", "loss_amount", "profit_pts", "loss_pts", "ltp", "sl_trails")
 
 
@@ -641,14 +641,36 @@ def units(s, ci=0):
         words += [f"{nm(j)} closes it when {_cond_txt(s, adjs[j].get('when'))}" for j in grp[1:]]
         out.append({"fam": fam, "adjs": sorted(grp), "open": k, "legs": sorted(nos), "after": bool(m) and _after(a, m),
                     "name": " + ".join(nm(j) for j in sorted(grp)), "words": words})
+    # 2026-12-22 (owner: "it was not sensing the existing manually added quick exit or secondary exit … even added by me, the system must
+    # identify it"; Q736 → Q737: "Adjustment 1" closes leg 1 on Math RSI / MACD while the case has its own Exit when — it was "your exit",
+    # so the research stacked a second "Quick exit" beside it). An adjustment that only closes your legs is your quick / second exit when
+    # it reads the legs' profit / time in, OR reads indicators / Signals while the case already has its own exit conditions (or a first
+    # such adjustment already stands for the exit). Only a time-only square-off — and, with no Exit when, the first indicator one (Q193:
+    # "Signal Ex OR 15:14" is the quant's exit) — stays "your exit", left alone.
+    own_exit = bool(((c.get("exit") or {}).get("terms")))
     for k, a in enumerate(adjs):
         if k in taken:
             continue
         closes = [x.get("leg") for x in a.get("actions") or [] if x.get("do") == "close"]
-        reads = [lf for t in (a.get("when") or {}).get("terms") or [] for o in (t.get("left"), t.get("right")) for lf in _leg_refs(o, [])]
+        terms = (a.get("when") or {}).get("terms") or []
+        reads = [lf for t in terms for o in (t.get("left"), t.get("right")) for lf in _leg_refs(o, [])]
         if closes and all(isinstance(n, int) and n <= nb for n in closes):
-            fam = "repair" if pair and any(f in ("exited", "exited_loss") and n <= nb for n, f in reads) else \
-                "quick" if any(f in QUICK_FIELDS and n <= nb for n, f in reads) else "exit"
+            # (a side closed — "exited is true" — is the repair's trigger; a quick exit's "exited is false" = "still open" is not)
+            side_out = any((t.get("left") or {}).get("leg") is not None and (t.get("left") or {}).get("leg") <= nb
+                           and (t.get("left") or {}).get("field") in ("exited", "exited_loss") and t.get("op") == "is_true" for t in terms)
+            clock_only = bool(terms) and all("clock" in (t.get("left") or {}) or "clock" in (t.get("right") or {}) for t in terms)
+            linked = bool(terms) and all(_flag(t) for t in terms)          # (only another leg's in / out: "close leg 2 when leg 1 exits")
+            if pair and side_out:
+                fam = "repair"
+            elif any(f in QUICK_FIELDS and n <= nb for n, f in reads):
+                fam = "quick"
+            elif linked:
+                fam = "exit"
+            elif clock_only or not own_exit:
+                fam = "exit"
+                own_exit = own_exit or not clock_only
+            else:
+                fam = "quick"
         else:
             fam = "other"
         out.append({"fam": fam, "adjs": [k], "open": None, "legs": [], "after": False, "name": nm(k),

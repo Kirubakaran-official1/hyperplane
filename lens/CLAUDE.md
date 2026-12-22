@@ -5102,3 +5102,21 @@ reproduced (Q804's own run, a 3,000 and a 10-lakh preparation in a test containe
   (edit / restore / copy / Edit settings for all); pfwatch `max_lots` holds auto-compound at it (Inbox says "held at the admin's limit"). The
   table's CHECK became 1 – 1,000,000 (paper.COMMANDS_SCHEMA, runs at API start). Admin: Hyperplane ⚙ Admin → Lens → Live feeds → "Most lots
   per live quant" (`GET/POST /api/admin/lens/live/limits` → `/internal/admin/live/limits`, shows the largest live quant now). Test: maxlots_test 7.
+
+## 2026-12-22: the adjustment research senses your own second exit (no more a "Quick exit" stacked beside yours)
+Owner: "it was not sensing the existing manually added quick exit or secondary exit … even added by me, the system must identify it"
+(Q737 = run 1933 / 1934 on Q736: Q736's "Adjustment 1" closes leg 1 on Math RSI / MACD while the case has its own Exit when; `units()` called
+it "your exit", left alone, so the ready-made "Quick exit" was added beside it).
+- `adjres.units`: an adjustment that only closes your legs = **quick** ("Quick / second exit", `UNIT_FAMS`) when it reads the legs' profit /
+  time in (as before) OR reads indicators / Signals while the case has its own Exit when (or an earlier such adjustment already stands for the
+  exit). **exit** (left alone) only for a time-only square-off ("Square off 15:14"), a linked close that reads only legs' in / out flags
+  ("close leg 2 when leg 1 exits"), and — with no Exit when — the first indicator one (Q193 "Signal Ex OR 15:14" stays your exit). **repair**
+  now needs a side closed (`exited` / `exited_loss` is true); a straddle's quick exit ("leg 1 exited is false …", Q729) was called repair.
+- Owner's 266 quants: 99 adjustments exit → quick, 1 repair → quick, nothing else changed. Q736 quick / ready: "Your own (Adjustment 1)"
+  tuned and kept, the ready-made one only "instead of yours" (not better) — no second quick exit. Test: scratchpad `adj3_struct.py` (FAILS
+  none), `units_diff.py` (old vs new on every quant), `adj3_run.py` QID=736 FOCUS=quick (run on the lens-engine service: lens-api's memory
+  limit kills a Market load silently).
+- Found, not changed yet (owner's other two points, asked first): the ready-made / mutation results act on few trades — the PE quant
+  (Q792 – Q795) trades 152 times in 5 years (26 AND entry terms), so a quick exit touched ~7 – 19 trades and the mutation stacked up to 13
+  conditions for them (2045: 6 conditions; 2052: scaling +₹2 L but worst fall ₹2,721 → ₹4,548); the mutation's genes are 160 of ~300
+  drawn at random per run, each at fixed settings (RSI 7 / 14 / 21 × 1 / 5 / 15 min, CPR wide / narrow + the formula library).
