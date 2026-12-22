@@ -89,6 +89,62 @@ def side_genes():
     return out
 
 
+def _wide_raw():
+    """2026-12-22 (owner: "the mutation must try different things — all the indicators, different types of those settings, even the CPR"):
+    the adjustment mutation's extra raw genes — the same indicators at more periods and intervals (1 · 3 · 5 · 15 · 30 · 60 min), only types
+    Qubit fills by itself (the Stochastic here has %K smoothing 1, as Qubit's has none). None repeats a _raw_genes() one"""
+    have = {k for k, *_ in _raw_genes()}
+    out = []
+    for n in (5, 7, 9, 14, 21, 28):
+        for tf in (1, 3, 5, 15, 30, 60):
+            out.append((f"rsi{n}_{tf}", f"RSI {n} ({tf} min)", "rsi", {"period": n}, tf, "value", "Momentum"))
+    for tf in (1, 3, 5, 15, 30, 60):
+        out += [(f"adx14_{tf}", f"ADX 14 ({tf} min)", "adx", {"di_length": 14, "adx_smoothing": 14}, tf, "adx", "Trend strength"),
+                (f"cci20_{tf}", f"CCI 20 ({tf} min)", "cci", {"period": 20}, tf, "value", "Momentum"),
+                (f"stk14s1_{tf}", f"Stochastic %K 14 ({tf} min)", "stochastic", {"k_period": 14, "k_smooth": 1, "d_period": 3}, tf, "k", "Momentum"),
+                (f"wr14_{tf}", f"Williams %R 14 ({tf} min)", "williams_r", {"period": 14}, tf, "value", "Momentum")]
+    for tf in (1, 5, 15):
+        out += [(f"adx7_{tf}", f"ADX 7 ({tf} min)", "adx", {"di_length": 7, "adx_smoothing": 7}, tf, "adx", "Trend strength"),
+                (f"cci14_{tf}", f"CCI 14 ({tf} min)", "cci", {"period": 14}, tf, "value", "Momentum"),
+                (f"cci50_{tf}", f"CCI 50 ({tf} min)", "cci", {"period": 50}, tf, "value", "Momentum")]
+    for n in (14, 25):
+        for tf in (5, 15, 30):
+            out.append((f"aroonosc{n}_{tf}", f"Aroon oscillator {n} ({tf} min)", "aroon", {"period": n}, tf, "oscillator", "Trend strength"))
+    return [x for x in out if x[0] not in have]
+
+
+def _wide_lib():
+    """the adjustment mutation's extra Math genes (2026-12-22): the Super Trend side at more settings, the slow averages, the day's CPR by
+    Fibonacci and Camarilla levels, R2 / S2 (Qubit has every CPR category) — built only from types Qubit fills by itself"""
+    p, out = FX.PRICE, []
+    for per, mul in ((7, 3), (14, 3), (10, 1.5)):
+        for tf in (1, 3, 5, 15, 30):
+            out.append(FX._f(f"stside{per}{str(mul).replace('.', '')}_{tf}w", f"Close − Super Trend {per} {mul} ({tf} min)", "Trend side",
+                             "Above 0 = the price above the Super Trend line (its up side).", "pts",
+                             {"s": ("supertrend", {"period": per, "multiplier": mul}, tf), "c": p}, "c.close - s.value"))
+    for a, b in ((9, 21), (20, 50), (50, 200)):
+        for tf in (1, 5, 15):
+            out.append(FX._f(f"ema{a}_{b}_{tf}w", f"EMA {a} − EMA {b} % ({tf} min)", "Trend side", f"How far the EMA {a} is above the EMA {b}, in %.", "%",
+                             {"a": ("ema", {"period": a}, tf), "b": ("ema", {"period": b}, tf)}, "( a.value - b.value ) / b.value * 100"))
+    for n in (50, 200):
+        for tf in (5, 15):
+            out.append(FX._f(f"px_ema{n}_{tf}w", f"Price vs EMA {n} % ({tf} min)", "Trend side", f"The price against the EMA {n}, in %.", "%",
+                             {"e": ("ema", {"period": n}, tf), "c": p}, "( c.close - e.value ) / e.value * 100"))
+    for cat, lo, hi, nm in (("fibonacci", "s1", "r1", "Fibonacci S1 – R1"), ("fibonacci", "s2", "r2", "Fibonacci S2 – R2"),
+                            ("camarilla", "s3", "r3", "Camarilla S3 – R3"), ("camarilla", "s4", "r4", "Camarilla S4 – R4")):
+        cpr = ("cpr", {"basis": "day", "category": cat, "narrow": 0.2, "wide": 0.5})
+        out.append(FX._f(f"cpr_{cat}_{lo}{hi}_pos", f"Position between {nm} (day)", "Bands & levels",
+                         f"Where the price is between today's {nm} levels (0 = the lower, 1 = the upper).", "0-1",
+                         {"r": cpr, "c": p}, f"( c.close - r.{lo} ) / ( r.{hi} - r.{lo} )"))
+    for basis in ("day", "week"):
+        cpr = ("cpr", {"basis": basis, "category": "classic", "narrow": 0.2, "wide": 0.5})
+        out += [FX._f(f"to_r2_{basis}w", f"Room to R2 ({basis}) %", "Bands & levels", f"How far the {basis}'s R2 is above the price, in %.", "%",
+                      {"r": cpr, "c": p}, "( r.r2 - c.close ) / c.close * 100"),
+                FX._f(f"to_s2_{basis}w", f"Room to S2 ({basis}) %", "Bands & levels", f"How far the price is above the {basis}'s S2, in %.", "%",
+                      {"r": cpr, "c": p}, "( c.close - r.s2 ) / c.close * 100")]
+    return out
+
+
 def same_tf(genes, tf):
     """the genes whose indicators are all on interval tf (or have none — day-based, formulas), renumbered in order (Gene.i = its place)"""
     keep = [g for g in genes if all(int(x.get("tf") or tf) == tf or x.get("type") in DAILY or x.get("type") in ("math", "prev", "signal")
@@ -135,7 +191,7 @@ def levels_of(v):
 SEC_DAY = ("day_change", "day_move", "gap_pct")    # the second script's day: where it stands against yesterday's close and today's open
 
 
-def gene_pool(base, ses, vol, math=True, second=None):
+def gene_pool(base, ses, vol, math=True, second=None, wide=False):
     """every gene for this quant's market: the raw outputs + the ready-made formulas (those needing volume only when the script has it),
     each with its own ids (g<i>_…) — the same gene always brings the same items, so a gene in two quants is worked out once.
     math=False (the owner's "Add indicators with Math" unticked): the raw outputs only.
@@ -143,19 +199,21 @@ def gene_pool(base, ses, vol, math=True, second=None):
     from yesterday's close, move since today's open, the gap), on its price line (spot / futures), named "<script> · …", flagged sec; no
     volume ones (an index's spot has none), never in the formula bank (gmplan._bank_pick: a built formula never mixes the two scripts)"""
     out = _pool(base, ses, vol, math)
+    if wide:                                                       # (the adjustment mutation, 2026-12-22: more settings — after the usual
+        out += _pool(base, ses, vol, math, start=len(out), taken={x["id"] for g in out for x in g.items}, wide=True)   # genes: their ids unchanged)
     for src in (second.get("sources") or ["spot"]) if second else ():     # (each ticked price line: "NIFTY · …" spot, "NIFTY futures · …")
         out += _pool(base, ses, False, math, {**second, "source": src}, start=len(out), taken={x["id"] for g in out for x in g.items})
     return out
 
 
-def _pool(base, ses, vol, math, second=None, start=0, taken=()):
+def _pool(base, ses, vol, math, second=None, start=0, taken=(), wide=False):
     taken = {x["id"] for x in base.get("indicators") or []} | set(taken)
     sc = second["script"] if second else None
     src = second["source"] if second else "spot"
     at = ({"script": sc} if sc else {})
     pre = (f"{sc} · " if src == "spot" else f"{sc} futures · ") if sc else ""
     out = []
-    for key, name, typ, params, tf, o, grp in _raw_genes():
+    for key, name, typ, params, tf, o, grp in (_wide_raw() if wide else _raw_genes()):
         i = start + len(out)
         iid = f"g{i}"
         while iid in taken:
@@ -164,6 +222,8 @@ def _pool(base, ses, vol, math, second=None, start=0, taken=()):
         out.append(Gene(i, pre + key, pre + name, grp, [{"id": iid, "name": pre + name, "type": typ, "tf": tf, "source": src, **at, "params": dict(params)}],
                         {"ind": iid, "out": o}, unit="side" if grp in ("Trend side", "Day type") else "osc", sec=bool(sc)))
     lib = (side_genes() + ([f for f in FX.library(ses) if f["key"] in SEC_DAY] if sc else FX.library(ses))) if math else ()
+    if wide:
+        lib = _wide_lib() if math else ()
     for f in lib:
         if f["vol"] and not vol:
             continue

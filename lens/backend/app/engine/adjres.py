@@ -53,15 +53,22 @@ QUBIT_TYPES = {"candle", "bollinger", "rsi", "cci", "supertrend", "adx", "atr", 
                "candle_at", "keltner", "aroon", "williams_r", "fisher", "ema", "sma", "wma", "hma", "vwap", "stochastic", "stoch_rsi", "psar",
                "halftrend", "donchian", "roc", "mfi", "lastn", "math", "prev", "signal"}
 QUBIT_PV = 5
+# 2026-12-22 (owner: "it should work on Qubit as well"): the types Qubit's fill (quantman.jsx Q_IND) sets up by itself — VWAP, Half Trend, ROC,
+# MFI and Last N Candles are in Qubit's list but become a MANUAL step; Lens's Stochastic with %K smoothing > 1 has no field in Qubit (its
+# numbers differ). The adjustment mutation adds only genes Qubit takes whole (strict)
+QUBIT_AUTO = QUBIT_TYPES - {"vwap", "halftrend", "roc", "mfi", "lastn"}
 
 
-def qubit_ok(items):
-    """True when Qubit can take every item of a gene (its types, at most 5 candles back)"""
+def qubit_ok(items, strict=False):
+    """True when Qubit can take every item of a gene (its types, at most 5 candles back); strict: and fills each by itself, the same numbers"""
     def back(o):
         return isinstance(o, dict) and (int(o.get("ago") or 0) > QUBIT_PV or ("math" in o and (back(o["math"][0]) or back(o["math"][2]))))
     for x in items:
         if x.get("type") not in QUBIT_TYPES or (x.get("type") == "prev" and int(x.get("n") or 1) > QUBIT_PV) \
                 or (x.get("type") == "yesterday" and int((x.get("params") or {}).get("days") or 1) > 1):     # Qubit: yesterday only
+            return False
+        if strict and (x.get("type") not in QUBIT_AUTO
+                       or (x.get("type") == "stochastic" and int((x.get("params") or {}).get("k_smooth") or 1) > 1)):
             return False
         if any(back(o) for o in x.get("expr") or []) or any(back(o) for o in (x.get("left"), x.get("right"))):
             return False
@@ -69,6 +76,12 @@ def qubit_ok(items):
 
 
 MUT_GENES = 160                 # genes the mutation works out once (as many as the memory allows; their levels from the ranked days)
+# quality (owner 2026-12-22: "the output of the reverse trade, quick exit or scaling is not up to the best quality … still giving garbage"):
+# judged on the ranked days only (the unseen days stay the honest report, round 68)
+MIN_ACT, ACT_SHARE = 8, 0.05    # a change must act on at least max(8, 5 % of the ranked days' trades) — fewer is luck, not an edge
+COMPLEX = 0.02                  # each piece the mutation adds must lift its number by 2 % (was 0.004: 13 conditions for 7 trades)
+SCREEN_SHARE = 0.75             # the gene bank: 3 / 4 the genes that best split the trades your adjustment helped from those it hurt, 1 / 4 drawn
+SCREEN_PER = 3                  # at most 3 genes of one kind among the screened ones (RSI at 5 settings is one idea, not five)
 ALTS = 10                       # the other good choices shown
 SL_MIN = 10                     # owner's rule for every automatic search: a stop loss of 10 % or more (memory: lens_live_rules)
 
@@ -1334,7 +1347,7 @@ class AdjMut(AdjSmart):
     every candidate an ordinary backtest on the Rust kernel, on the search's cores, the genes worked out once and shared. Then the final grid
     (the ranking you see) and the check."""
 
-    MAX_O, MAX_C = 6, 4
+    MAX_O, MAX_C = 3, 2         # (2026-12-22, was 6 / 4: more conditions on an adjustment that acts on few trades fit the past, not an edge)
 
     def __init__(self, job, market, lot, progress, seconds, cores, keep, say, fams, seed=11):
         super().__init__(job, market, lot, progress, seconds, cores, keep, say, fams)
@@ -1349,7 +1362,10 @@ class AdjMut(AdjSmart):
         self.second = job.get("second") or None                    # a second script (2026-12-16): its genes, within its share of the conditions
         if self.second and int(self.second.get("pct", 20)) <= 0:
             self.second = None                                     # (0 %: nothing on it)
-        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math, second=self.second) if qubit_ok(g.items)]
+        # 2026-12-22: the wider pool (more periods and intervals, more CPR levels) and only genes Qubit fills by itself (strict)
+        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math, second=self.second, wide=True)
+                      if qubit_ok(g.items, strict=True)]
+        self.screen_info = None
         if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
             self.genes = GM.same_tf(self.genes, self.tf_rule["main"])
         self.hall, self.seen, self.gens, self.bank, self.T, self.R, self.NK = {}, set(), 0, [], [], [], []
@@ -1376,6 +1392,10 @@ class AdjMut(AdjSmart):
         want = int(min(4e9, max(3e8, 0.25 * (self.GM._mem_limit() - A.KEEP_MB))))
         chosen, used = [], 0
         perm = [int(x) for x in self.rng.permutation(len(self.genes))]
+        pref = self._screen(q0)                                    # (2026-12-22: the promising genes first, then the drawn ones)
+        if pref:
+            top = set(pref)
+            perm = pref + [i for i in perm if i not in top]
         if self.second:                                            # (the second script's genes first: up to a fifth of the bank — 2026-12-16)
             sec = [i for i in perm if self.genes[i].sec][:MUT_GENES // 5]
             perm = sec + [i for i in perm if i not in set(sec)]
@@ -1590,7 +1610,7 @@ class AdjMut(AdjSmart):
             f += 0.15 * (float((np.asarray(r[W - 2 * S:W - S]) > 0).mean()) - float((np.asarray(c[W - 2 * S:W - S]) > 0).mean()))
         if self.new_fade(r, self.cur):
             f -= 0.25
-        return float(f - 0.004 * sum(1 for x in gn if x[0] == "a"))
+        return float(f - COMPLEX * sum(1 for x in gn if x[0] == "a"))
 
     def evaluate(self, gs):
         self._collect(self._submit(gs))
@@ -1827,6 +1847,177 @@ class AdjMut(AdjSmart):
                 out.append(f"{k['label'].replace(' …', '')}: {_rnd(k['cur'])} → {_rnd(vals[x[2]])}")
         return out
 
+    def _ranked_trades(self, q):
+        """q's trades on the ranked days (an ordinary backtest; illiquid ones left out) — None when it does not check"""
+        try:
+            n = normalize(q)
+        except Invalid:
+            return None
+        cut = str(self.S.days[self.S.split])
+        return [t for t in Run(n, self.mk, self.lot).run() if not t.get("illiquid") and t.get("pnl") is not None and str(t["day"]) < cut]
+
+    def _events(self, q0):
+        """the moments your adjustments (of the families worked on) acted on the ranked days: [(day index, minute, what it did to that trade
+        against the quant without that adjustment, ₹)] — an opening by the minute its leg opened, a close by the minute it closed"""
+        base_t = self._ranked_trades(q0)
+        if not base_t:
+            return []
+        adjs = q0["cases"][0].get("adjustments") or []
+        dmap = {str(d): i for i, d in enumerate(self.mk.days)}
+        ev = []
+        for u in units(q0):
+            if u["fam"] not in self.fams:
+                continue
+            qw = without_units(q0, u["adjs"])
+            wo = self._ranked_trades(qw) if qw is not None else None
+            if wo is None:
+                continue
+            w = {_tkey(t): float(t["pnl"]) for t in wo}
+            opener = adjs[u["open"]].get("name") if u["open"] is not None else None
+            closers = {adjs[k].get("name") for k in u["adjs"]}
+            for t in base_t:
+                k = _tkey(t)
+                if k not in w or str(t["day"]) not in dmap:
+                    continue
+                if opener:
+                    ms = [L.get("em") for L in t.get("legs") or [] if L.get("adj") == opener]
+                else:
+                    ms = [L.get("xm") for L in t.get("legs") or [] if L.get("reason") in closers]
+                ms = [m for m in ms if isinstance(m, int)]
+                if ms:
+                    ev.append((dmap[str(t["day"])], min(ms), float(t["pnl"]) - w[k]))
+        return ev
+
+    @staticmethod
+    def _split_gain(x, d):
+        """how much of your adjustment's harm a condition "x above / below a level" would have cut, keeping its help, as a share of all it
+        did (0 … 1): the best level, keeping at least a fifth (≥ 3) of the moments and dropping ≥ 2 (a level that keeps almost nothing proves
+        nothing). A moment with no value (warm-up) counts as the condition false"""
+        ok = np.isfinite(x)
+        n_all = len(d)
+        tot = float(np.abs(d).sum())
+        if ok.sum() < 6 or tot <= 0:
+            return 0.0
+        o = np.argsort(x[ok], kind="stable")
+        xs, ds = x[ok][o], d[ok][o]
+        lost = float(d[~ok].sum())                                 # (dropped by any level)
+        n = len(ds)
+        cs = np.cumsum(ds)
+        i = np.arange(1, n)                                        # split between i − 1 and i
+        real = xs[i - 1] < xs[i]
+        keep_min = max(3, int(0.2 * n_all))
+        g_above = np.where(real & (n - i >= keep_min) & (i >= 2), -cs[i - 1] - lost, -np.inf)            # keep the top n − i
+        g_below = np.where(real & (i >= keep_min) & (n - i >= 2), -(cs[-1] - cs[i - 1]) - lost, -np.inf)  # keep the first i
+        best = max(float(g_above.max(initial=-np.inf)), float(g_below.max(initial=-np.inf)), 0.0)
+        return best / tot
+
+    def _screen(self, q0):
+        """2026-12-22 (owner: "the mutation must try different things … all the indicators, different settings, even the CPR"; it drew 160
+        of ~300 genes at random): every gene read at the moments your adjustments acted on the ranked days, scored by how well one level of
+        it splits the trades they helped from those they hurt (_split_gain) → the bank's order: the promising ones (≤ SCREEN_PER of a kind)
+        for SCREEN_SHARE of the bank, the rest drawn as before. [] when the adjustments acted too rarely to read anything (< 6 moments)"""
+        import re
+        t0 = time.monotonic()
+        try:
+            ev = self._events(q0)
+        except Exception as e:                                    # noqa: BLE001 — never fatal: the bank is drawn as before
+            print(f"adjres: screen skipped — {e}", flush=True)
+            return []
+        if len(ev) < 6:
+            return []
+        d = np.array([e[2] for e in ev], float)
+        score = {}
+        idx = None
+        CH = 24
+        cand = [i for i, g in enumerate(self.genes) if not g.sec or self.second]
+        for a in range(0, len(cand), CH):
+            part = cand[a:a + CH]
+            sb = copy.deepcopy(q0)
+            have = {x["id"] for x in sb.get("indicators") or []}
+            terms = []
+            for i in part:
+                g = self.genes[i]
+                sb["indicators"] = list(sb.get("indicators") or []) + [copy.deepcopy(x) for x in g.items if x["id"] not in have]
+                have |= {x["id"] for x in g.items}
+                terms.append({"left": copy.deepcopy(g.operand), "op": "above", "right": {"num": 0}})
+            sb["cases"][0]["entry"] = {"terms": terms, "joins": ["OR"] * (len(terms) - 1)}
+            try:
+                n = normalize(sb)
+                r = Run(n, self.mk, self.lot)
+                if idx is None:
+                    idx = np.array([di * r.N + m for di, m, _ in ev], np.int64)
+                for i, t in zip(part, n["cases"][0]["entry"]["terms"]):
+                    v = np.asarray(r.operand(t["left"]), float)
+                    score[i] = self._split_gain(v[idx], d)
+                del r
+            except (Invalid, IndexError, KeyError, ValueError) as e:
+                print(f"adjres: screen part skipped — {e}", flush=True)
+        kind = lambda g: re.sub(r"[\d_.]+(m\d+|w)?$", "", g.key.split("·")[-1].strip())          # noqa: E731 — rsi14_5 → rsi, kcpos_2_m15 → kcpos
+        per, pref = {}, []
+        for i in sorted(score, key=lambda i: -score[i]):
+            if score[i] <= 0.02 or len(pref) >= int(SCREEN_SHARE * MUT_GENES):
+                break
+            k = kind(self.genes[i])
+            if per.get(k, 0) >= SCREEN_PER:
+                continue
+            per[k] = per.get(k, 0) + 1
+            pref.append(i)
+        self.screen_info = {"pool": len(self.genes), "events": len(ev), "screened": len(score), "promising": len(pref),
+                            "seconds": round(time.monotonic() - t0, 1),
+                            "top": [f"{self.genes[i].name} — {round(100 * score[i])} % of the harm cut" for i in pref[:6]]}
+        return pref
+
+    def _prune(self, g):
+        """backward steps (2026-12-22): a piece of the version (an added condition, a removal, a moved number) goes when the version without it
+        scores as well — each piece must earn its place (COMPLEX per added condition is in the number)"""
+        cur = g
+        for _ in range(16):
+            if cur not in self.hall:
+                self.evaluate([cur])
+            if cur not in self.hall or not cur:
+                return cur
+            f0 = self.hall[cur][0]
+            subs = [self._canon(cur[:i] + cur[i + 1:]) for i in range(len(cur))]
+            self.evaluate(subs)
+            ok = [(self.hall[x][0], -len(x), x) for x in subs if x in self.hall and self.hall[x][0] >= f0 - 1e-9]
+            if not ok:
+                return cur
+            cur = max(ok)[2]
+        return cur
+
+    def _quality(self, fins, q0):
+        """the pick, with its quality (2026-12-22): the best versions in order, each trimmed (_prune), kept only when it acts on enough trades
+        of the ranked days against where the mutation started (MIN_ACT / ACT_SHARE); none → the adjustments as they started"""
+        base_t = self._ranked_trades(q0) or []
+        need = max(MIN_ACT, int(round(ACT_SHARE * len(base_t))))
+        seen, items, pick, acted_pick, cut = set(), [], (), 0, 0
+        for _, g, _ in fins[:12]:
+            g2 = self._prune(g)
+            if g2 in seen:
+                continue
+            seen.add(g2)
+            if not g2:                                             # (trimmed to nothing, or the start itself ranks here: it stays)
+                break
+            cut += sum(1 for x in g if x[0] == "a") - sum(1 for x in g2 if x[0] == "a")
+            nt = self._ranked_trades(self.build(g2))
+            if nt is None:
+                continue
+            c = compare(base_t, nt)
+            acted = c["changed"] + c["new_trades"] + c["gone_trades"]
+            if acted >= need:
+                pick, acted_pick = g2, acted
+                break
+            items.append(f"Left out: {'; '.join(self._words(g2))[:160]} — it changed only {acted} trade{'' if acted == 1 else 's'} of the ranked days")
+            if len(seen) >= 8:
+                break
+        if pick:
+            text = (f"Quality: the mutation's pick changes {acted_pick} trades of the ranked days (at least {need} needed), and every piece it adds "
+                    f"earns its place" + (f" — {cut} condition{'' if cut == 1 else 's'} that added nothing taken out" if cut else ""))
+        else:
+            text = (f"Quality: no version of the mutation changed at least {need} trades of the ranked days with every piece earning its place — "
+                    "the adjustments stay as the mutation found them at the start (fewer trades would be luck, not an edge)")
+        return {"pick": pick, "need": need, "acted": acted_pick, "trimmed": cut, "text": text, "items": items[:6]}
+
     def run_mut(self, base0, q0, start_label, budget):
         """the search on q0's adjustments with `budget` quick tests, then the final grid on the best one → the report"""
         self._setup(q0)
@@ -1863,6 +2054,7 @@ class AdjMut(AdjSmart):
         for g, (f, r) in self.hall.items():
             fins.append(((self.goal_met(r), self.oos_ok(r, self.cur, A.TOL_OOS), not self.fades_in(r), f), g, r))
         fins.sort(key=lambda x: x[0], reverse=True)
+        qual = self._quality(fins, q0) if fins else None
         info = {"generations": self.gens, "epochs": getattr(self, "epochs", 1), "tried": len(self.seen), "tested": self.tested, "genes": len(self.bank),
                 "engine": "rust" if getattr(self, "rplan", None) is not None else "python", "why_python": getattr(self, "rust_why", ""), "exhausted": bool(getattr(self, "exhausted", False)), "hall": []}
         if getattr(self, "rplan", None) is not None:
@@ -1871,6 +2063,9 @@ class AdjMut(AdjSmart):
         if not fins:
             return self.run_adj(base0, q0, start_label, walk=False), {**info, "why": "no version with enough trades"}
         _, gb, rb = fins[0]
+        if qual is not None:
+            gb = qual["pick"]
+            info["quality"] = {k: v for k, v in qual.items() if k != "pick"}
         info["added"] = self._words(gb)
         shapes = set()
         for _, g, r in fins:
@@ -1890,6 +2085,13 @@ class AdjMut(AdjSmart):
                   + ", then the best ones walked step by step", items=info["added"] or ["nothing better than where it started — the adjustments stay as they were"])
         self.adj_rows += [{"part": w.split(" — ")[0], "what": w.split(" — ", 1)[-1], "tag": "added" if " no longer needs" not in w else "removed"}
                           for w in info["added"] if " — " in w]
+        if self.screen_info:
+            si = self.screen_info
+            self.note("screen", f"Gene pool: {si['pool']:,} indicators and formulas Qubit fills by itself, each read at the {si['events']} moments your "
+                      f"adjustments acted on the ranked days — {si['promising']} split the trades they helped from those they hurt; the best of them "
+                      f"went to the search first", items=si["top"])
+        if qual is not None:
+            self.note("quality", qual["text"], items=qual["items"])
         rep = self.run_adj(base0, q1, "The mutation's best", walk=False)
         return rep, info
 
@@ -2050,8 +2252,41 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         if qc is not None:
             cands.append(("all", winners, H.row(*H.counted(lean(qc))), qc))
 
+    # quality (2026-12-22): a ready-made pick must act on enough trades of the ranked days (MIN_ACT / ACT_SHARE) — fewer is luck, not an edge
+    cut_day = str(H.days[H.split])
+
+    def ranked_t(q):
+        try:
+            n_ = normalize(q)
+        except Invalid:
+            return None
+        return [t for t in Run(n_, market, lot).run() if not t.get("illiquid") and t.get("pnl") is not None and str(t["day"]) < cut_day]
+    market.keep(keep)
+    try:
+        base_rt = ranked_t(base) or []
+    finally:
+        market.keep(0)
+    need = max(MIN_ACT, int(round(ACT_SHARE * len(base_rt))))
+    thin, acted_of, thin_final = [], {}, None
+
+    def acts(c):
+        key = id(c[3])
+        if key not in acted_of:
+            nt = ranked_t(c[3]) if c[3] is not None else None
+            cm = compare(base_rt, nt) if nt is not None else None
+            acted_of[key] = (cm["changed"] + cm["new_trades"] + cm["gone_trades"]) if cm else 0
+            if acted_of[key] < need:
+                nm = "all at once" if c[0] == "all" else f"{FAMS[c[0]]} · {c[1][0][1].label}"
+                thin.append(f"{nm} — changed only {acted_of[key]} trade{'' if acted_of[key] == 1 else 's'} of the ranked days")
+        return acted_of[key] >= need
+
     def best_of(cs):
         good = [c for c in cs if c[2] is not None and (H.tags(c[2])[1] or not only)]
+        market.keep(keep)
+        try:
+            good = [c for c in good if acts(c)]
+        finally:
+            market.keep(0)
         if not good:
             return None
         sc = O.score(np.array([c[2][:O.NF] for c in good] + [cur[:O.NF]]), goals, H.tg)
@@ -2106,6 +2341,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
            "sensed": [{"fam": u["fam"], "fam_name": UNIT_FAMS.get(u["fam"], u["fam"]), "name": u["name"], "words": u["words"], "after": u["after"],
                        "worked": u["fam"] in focus} for u in sensed],
            "goals": goals, "budget": B_all, "mode": mode, "used": done_before[0], "ready_found": final is not None, "start": start,
+           "quality": {"need": need, "ranked_trades": len(base_rt), "thin": thin},
            "current": {"ranked": O.dic(cur[:O.NF]), "unseen": O.dic(cur[O.NF:2 * O.NF]), "all": O.dic(cur[2 * O.NF:3 * O.NF])}}
     if mut is not None:
         res["mutation"] = {k: v for k, v in mut.items() if k != "hall"}
@@ -2142,12 +2378,26 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
             nt = Run(normalize(q_fin), market, lot).run()
             bd, nd = _daily(H, bt), _daily(H, nt)
             res["final"] = {"quant": q_fin, "per_adj": adj_stats(bt, nt, q_fin), "cvar_before": cvar(bd), "cvar_after": cvar(nd), **compare(bt, nt)}
+            frt = ranked_t(q_fin)                                  # (2026-12-22) the pick itself must act on enough trades of the ranked days
+            fc = compare(base_rt, frt) if frt is not None else None
+            f_acted = (fc["changed"] + fc["new_trades"] + fc["gone_trades"]) if fc else 0
+            res["quality"]["final_acted"] = f_acted
+            res["quality"]["final_thin"] = f_acted < need
+            if f_acted < need:
+                thin_final = (f"Quality: the best version found changes only {f_acted} trade{'' if f_acted == 1 else 's'} of the ranked days "
+                              f"(at least {need} needed) — too few to tell an edge from luck; keeping your quant as it is is just as good")
     finally:
         market.keep(0)
     if rep is None:                                                # no adjustment number at all to search
         rep = {"summary": {"tested": done_before[0], "best": None, "robust": None}, "top": []}
     if mut is not None:
         rep["genmut"] = {**mut, "formulas": None, "formulas_used": [], "genes_used": [], "removed": []}
+    if thin_final and rep.get("auto"):
+        rep["auto"]["steps"].insert(0, {"step": "quality", "text": thin_final, "items": []})
+    if thin and rep.get("auto"):                                    # (2026-12-22: the ready-made picks left out for acting on too few trades)
+        rep["auto"]["steps"].insert(0, {"step": "quality", "text": f"Quality: a ready-made adjustment had to change at least {need} trades of the "
+                                        f"ranked days ({ACT_SHARE * 100:.0f} % of {len(base_rt)}, at least {MIN_ACT}) — these did not and were left out",
+                                        "items": thin[:6]})
     rep["adjres"] = res
     rep["summary"]["tested_all"] = done_before[0]
     rep["summary"]["adj_secs"] = round(time.monotonic() - t0, 1)

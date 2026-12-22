@@ -5120,3 +5120,35 @@ it "your exit", left alone, so the ready-made "Quick exit" was added beside it).
   (Q792 – Q795) trades 152 times in 5 years (26 AND entry terms), so a quick exit touched ~7 – 19 trades and the mutation stacked up to 13
   conditions for them (2045: 6 conditions; 2052: scaling +₹2 L but worst fall ₹2,721 → ₹4,548); the mutation's genes are 160 of ~300
   drawn at random per run, each at fixed settings (RSI 7 / 14 / 21 × 1 / 5 / 15 min, CPR wide / narrow + the formula library).
+
+## 2026-12-22: the adjustment research — quality checks, a wider gene pool, only what Qubit fills by itself
+Owner: "the output of the reverse trade, quick exit or the scaling is not up to the best quality … still giving the most garbage"; "the
+mutation … gives almost the same output as the original … try all the indicators, different settings, even the CPR"; "it should work on
+Qubit as well". All choices read the ranked days only (HONEST, round 68).
+- **Qubit:** `adjres.QUBIT_AUTO` = `QUBIT_TYPES` minus VWAP / Half Trend / ROC / MFI / Last N (Qubit lists them but they are a MANUAL step);
+  `qubit_ok(items, strict=True)` also refuses a Stochastic with %K smoothing > 1 (Qubit has no such field). The mutation's genes are strict.
+- **Wider pool** (`genmut.gene_pool(..., wide=True)`, only the adjustment mutation asks for it; the usual genes first with their ids
+  unchanged, so genmut's own searches are untouched): `_wide_raw` RSI 5 / 7 / 9 / 14 / 21 / 28, ADX 14, CCI 20, Stochastic 14 (no smoothing),
+  Williams %R 14 × 1 / 3 / 5 / 15 / 30 / 60 min, ADX 7, CCI 14 / 50, Aroon 14 / 25; `_wide_lib` Super Trend side (7·3, 14·3, 10·1.5) × 5
+  intervals, EMA spreads 9/21, 20/50, 50/200, price vs EMA 50 / 200, CPR day Fibonacci S1–R1 / S2–R2 and Camarilla S3–R3 / S4–R4 position,
+  room to R2 / S2 (day, week). Strict pool for BANKNIFTY: 274 → 368 genes.
+- **Screen** (`AdjMut._events`, `_split_gain`, `_screen`): the moments your adjustments acted on the ranked days (an opener at its leg's entry
+  minute, a close at the leg's exit minute; Δ = the trade with − without that adjustment) → every gene read there (24 at a time as entry
+  terms of one Run) → score = the best "above / below a level" split's share of the harm cut (keeps ≥ a fifth of the moments, ≥ 3) → the
+  bank (`MUT_GENES` 160) takes the promising ones first (score > 0.02, ≤ `SCREEN_PER` 3 of a kind, `SCREEN_SHARE` 75 %), the rest drawn.
+  Step note "screen". Fewer than 6 moments → the bank is drawn as before.
+- **Quality** (`MIN_ACT` 8, `ACT_SHARE` 5 %, `COMPLEX` 0.02): `AdjMut.MAX_O, MAX_C` = 3, 2 (was 6 / 4); each added condition costs 2 % of the
+  number (was 0.4 %); `_prune` drops any piece whose removal scores as well; `_quality` walks the best ≤ 8 trimmed versions and keeps the
+  first that changes ≥ max(8, 5 % of the ranked trades) trades vs the start (changed + new + gone), else the start (step note "quality",
+  `mutation.quality`). Ready-made picks go through the same gate in `run.best_of` (`res.quality.thin`, a note at the top of the steps);
+  the final pick too (`res.quality.final_acted / final_thin`, note "the best version found changes only N trades … keeping your quant as it
+  is is just as good" — the ranking is still shown).
+- **Measured** (20,000 budget, mutate, old code vs new): Q794 reverse — old: nothing better than now (its best ₹3,04,924); new: 165 better,
+  pick ₹3,08,531 vs yours ₹3,08,391, 17 trades acted on (the reverse trade acts at only 19 moments of the ranked days — a small change is
+  the honest answer; its whole-period worst fall ₹3,226 vs ₹2,721 comes on the unseen days). Q794 scaling — old ₹3,94,827 (672 better);
+  new ₹4,05,380 (2,274 better), 30 trades acted on. Q794 quick — nothing better either way (your quant stays). Q736 quick — your own
+  Adjustment 1 changes 3 trades → left out; the final pick changes 6 of 243 ranked trades → the "keep your quant" note.
+  Qubit plans of every pick (`qubit_out4.mjs` on the rebuilt `qm_bundle.mjs`): 0 STOP, 0 manual steps (Q794's own smoothed Stochastic gives
+  its usual note). Engine: rust (adjplan) in every run.
+- Tests (scratchpad): `mutq_unit.py` (split score, pool, strict filter — FAILS none), `adj3_struct.py` (FAILS none), `adj4_run.py`
+  (QID / FOCUS / MODE / TAG → `out4/adj4_<tag>.json` with the pick), `oldapp/` = HEAD's code for the before runs.
