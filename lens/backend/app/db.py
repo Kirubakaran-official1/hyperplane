@@ -205,6 +205,9 @@ CREATE TABLE IF NOT EXISTS lens_portfolios (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS lens_portfolios_user ON lens_portfolios (user_id, updated_at DESC);
+-- copied from another Lens (2026-12-23, transfer.py): its backtest runs again here / it is analysed here once its quants' backtests are done
+ALTER TABLE lens_quants ADD COLUMN IF NOT EXISTS rerun_pending BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE lens_portfolios ADD COLUMN IF NOT EXISTS analyse_pending BOOLEAN NOT NULL DEFAULT false;
 """
 
 

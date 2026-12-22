@@ -62,6 +62,7 @@ async def lifespan(_app):
             pass
     import threading
     threading.Thread(target=_warm, daemon=True).start()
+    threading.Thread(target=lambda: _tx_loop(), daemon=True).start()     # copied quants re-run here (2026-12-23, transfer.py)
     try:                                      # the page's requests to the live service (2026-12-14: square off a leg) — lens-live makes it too
         from .live import paper as _p0
         with pool.connection() as c:
@@ -2666,7 +2667,7 @@ def bt_blocks(body: BlocksIn, who=Depends(hp_admin)):
 # ── Quants (saved backtest strategies) in folders, favourites, the dashboard, the account (owner 2026-11-21: "treat the app like Hyperplane —
 # side nav with Dashboard and Quants; folders one level; create quant on top; the builder; the result page"). One quant = one id = one
 # result (owner 2026-11-21): once it has run, its strategy never changes and it never runs again — "Copy and edit" makes a new quant. ──
-QUANT_COLS = ("q.id, q.name, q.folder_id, f.name AS folder, q.favourite, q.created_at, q.updated_at, q.strategy ->> 'index' AS idx, "
+QUANT_COLS = ("q.id, q.name, q.folder_id, f.name AS folder, q.favourite, q.rerun_pending, q.created_at, q.updated_at, q.strategy ->> 'index' AS idx, "
               "q.strategy ->> 'from' AS d_from, q.strategy ->> 'to' AS d_to, r.id AS run_id, r.status, r.progress, r.message, r.ended_at, "
               "r.result -> 'metrics' AS metrics, (SELECT count(*) FROM bt_runs o WHERE o.quant_id = q.id AND o.kind = 'optimise')::int AS optimizations, "
               "(SELECT count(*) FROM bt_runs o WHERE o.quant_id = q.id AND o.kind = 'optimise' AND o.starred)::int AS optimizations_starred, "
@@ -3586,7 +3587,7 @@ def _start_run(c, u, q):
         raise HTTPException(429, "Lens is busy right now — please try again in a minute")
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('backtest', %s, %s, %s, %s) RETURNING id",
                     (q["name"], json.dumps(q["strategy"]), u["id"], q["id"])).fetchone()["id"]
-    c.execute("UPDATE lens_quants SET last_run_id = %s WHERE id = %s", (rid, q["id"]))
+    c.execute("UPDATE lens_quants SET last_run_id = %s, rerun_pending = false WHERE id = %s", (rid, q["id"]))
     return rid, s
 
 
@@ -4431,36 +4432,231 @@ def pm_delete(pid: int, u=Depends(current)):
 @app.post("/api/portfolios/{pid}/analyse")
 def pm_analyse(pid: int, u=Depends(current)):
     with udb(u) as c:
-        p = _pm(c, pid, u["id"])
-        if p["run_status"] in ("queued", "running"):
-            return {"ok": True, "id": p["last_run_id"]}
-        ids = [q["id"] for q in p["quants"]]
-        rows = {r["id"]: r for r in c.execute("SELECT q.id, q.name, q.last_run_id, r.status FROM lens_quants q LEFT JOIN bt_runs r ON r.id = q.last_run_id "
-                                               "WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()}
-        missing = ["Q" + str(i) for i in ids if i not in rows]
-        if missing:
-            raise HTTPException(404, "These quants no longer exist: " + ", ".join(missing) + " — take them out of the portfolio")
-        not_run = [f"Q{i} {rows[i]['name']}" for i in ids if rows[i]["status"] != "done"]
-        if not_run:
-            raise HTTPException(409, "Run these quants' backtests first: " + ", ".join(not_run[:4]))
-        size = {q["id"]: q.get("size", 1) for q in p["quants"]}
-        others = c.execute("SELECT q.id, q.name, q.last_run_id AS run_id FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id "
-                           "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 500",
-                           (u["id"], ids)).fetchall()
-        job = {"portfolio_id": pid, **p["settings"],
-               "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": size[i]} for i in ids],
-               "others": [dict(o) for o in others],
-               # the luck check counts every finished quant of the person (engine/pf.py dsr); the search's evaluations (1 crore; pf.BUDGET)
-               "n_trials": c.execute("SELECT count(*) AS n FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id WHERE q.user_id = %s "
-                                     "AND r.status = 'done'", (u["id"],)).fetchone()["n"]}
-        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
-            raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
-        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
-            raise HTTPException(429, "Lens is busy right now — please try again in a minute")
-        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('portfolio', %s, %s, %s) RETURNING id",
-                        (p["name"], json.dumps(job), u["id"])).fetchone()["id"]
-        c.execute("UPDATE lens_portfolios SET last_run_id = %s, updated_at = now() WHERE id = %s", (rid, pid))
+        return _pm_analyse_start(c, u, pid)
+
+
+def _pm_analyse_start(c, u, pid):
+    """start a portfolio's analysis (the route, and the copy's background loop once its quants' backtests are done)"""
+    p = _pm(c, pid, u["id"])
+    c.execute("UPDATE lens_portfolios SET analyse_pending = false WHERE id = %s AND user_id = %s", (pid, u["id"]))
+    if p["run_status"] in ("queued", "running"):
+        return {"ok": True, "id": p["last_run_id"]}
+    ids = [q["id"] for q in p["quants"]]
+    rows = {r["id"]: r for r in c.execute("SELECT q.id, q.name, q.last_run_id, r.status FROM lens_quants q LEFT JOIN bt_runs r ON r.id = q.last_run_id "
+                                           "WHERE q.user_id = %s AND q.id = ANY(%s)", (u["id"], ids)).fetchall()}
+    missing = ["Q" + str(i) for i in ids if i not in rows]
+    if missing:
+        raise HTTPException(404, "These quants no longer exist: " + ", ".join(missing) + " — take them out of the portfolio")
+    not_run = [f"Q{i} {rows[i]['name']}" for i in ids if rows[i]["status"] != "done"]
+    if not_run:
+        raise HTTPException(409, "Run these quants' backtests first: " + ", ".join(not_run[:4]))
+    size = {q["id"]: q.get("size", 1) for q in p["quants"]}
+    others = c.execute("SELECT q.id, q.name, q.last_run_id AS run_id FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id "
+                       "WHERE q.user_id = %s AND r.status = 'done' AND NOT (q.id = ANY(%s)) ORDER BY q.updated_at DESC LIMIT 500",
+                       (u["id"], ids)).fetchall()
+    job = {"portfolio_id": pid, **p["settings"],
+           "quants": [{"id": i, "run_id": rows[i]["last_run_id"], "name": rows[i]["name"], "size": size[i]} for i in ids],
+           "others": [dict(o) for o in others],
+           # the luck check counts every finished quant of the person (engine/pf.py dsr); the search's evaluations (1 crore; pf.BUDGET)
+           "n_trials": c.execute("SELECT count(*) AS n FROM lens_quants q JOIN bt_runs r ON r.id = q.last_run_id WHERE q.user_id = %s "
+                                 "AND r.status = 'done'", (u["id"],)).fetchone()["n"]}
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
+        raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
+    if c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"] >= ALL_OPEN:
+        raise HTTPException(429, "Lens is busy right now — please try again in a minute")
+    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('portfolio', %s, %s, %s) RETURNING id",
+                    (p["name"], json.dumps(job), u["id"])).fetchone()["id"]
+    c.execute("UPDATE lens_portfolios SET last_run_id = %s, updated_at = now() WHERE id = %s", (rid, pid))
     return {"ok": True, "id": rid}
+
+
+# ── copy between Lenses (owner 2026-12-23: "copy and paste the whole portfolio with the quants and the saved data … all the research of the
+# local to the server … every quant will rerun with the server data"): transfer.py has the package; here the routes, the checks and the
+# loop that re-runs the copied quants' backtests here (two at a time) and analyses a copied portfolio once its quants are done ──
+from . import transfer as _tx                                                    # noqa: E402
+from fastapi.responses import PlainTextResponse, StreamingResponse              # noqa: E402
+
+IMPORT_AT_ONCE = 2                       # copied quants' backtests waiting or running at a time (a person's own runs keep their room)
+
+
+def _tx_check(st):
+    """a copied quant, as this Lens would take it: dates fitted to this Lens's data → (strategy, moved words | None); ValueError = left out"""
+    try:
+        w = date_window(_strat.normalize(st))
+    except _strat.Invalid as e:
+        raise ValueError(f"this Lens cannot run it: {e}")
+    except Exception as e:                                                       # noqa: BLE001 — never stops the whole import
+        raise ValueError(f"this Lens cannot read it ({type(e).__name__})")
+    if w is None:
+        raise ValueError(f"there is no backtest data for {st.get('index')} here yet")
+    st2, moved = dict(st), []
+    if str(st2.get("from", "")) < w[0]:
+        moved.append(f"starts {w[0]} (was {st2.get('from')})")
+        st2["from"] = w[0]
+    if str(st2.get("to", "")) > w[1]:
+        moved.append(f"ends {w[1]} (was {st2.get('to')})")
+        st2["to"] = w[1]
+    if str(st2.get("from", "")) > str(st2.get("to", "")):
+        raise ValueError(f"its dates are outside the data here ({w[0]} to {w[1]})")
+    try:
+        _check_strategy(st2)
+    except HTTPException as e:
+        raise ValueError(str(e.detail))
+    return st2, ("; ".join(moved) + f" — {w[2]}" if moved else None)
+
+
+def _tx_pm(s):
+    """a copied portfolio's settings, checked like a saved one's → the settings to store; ValueError = left out.
+    Kept beside the page's settings (each checked): the saved compound strategies (`compound_saved`, `compound_active`, `compound_rules`)
+    and the money per lot (`money_mode`, `per_lot`). Never copied: `compound` = the live compounder's state (live trading stays here)"""
+    from .engine import pfcomp as _pc
+    s = dict(s or {})
+    s.pop("compound", None)
+    extra = {k: s.pop(k) for k in ("compound_saved", "compound_active", "compound_rules", "money_mode", "per_lot") if k in s}
+    try:
+        m = PmSettings(**s)
+    except Exception as e:                                                       # noqa: BLE001 — pydantic's message is long; one line
+        raise ValueError(f"its settings do not fit this Lens ({str(e).splitlines()[0][:120]})")
+    if m.sure not in (20, 100, 1000) or m.goal not in ("now", "balanced", "kelly", "steady", "lowvol", "leastdd", "diverse", "months") \
+            or m.limit > m.capital or any(not 0 <= v <= 5 for v in m.slippage_q.values()):
+        raise ValueError("its settings do not fit this Lens")
+    out = json.loads(m.model_dump_json())
+    try:
+        if extra.get("compound_rules") is not None:
+            out["compound_rules"] = _pc.check_strategy(extra["compound_rules"])
+        lst = extra.get("compound_saved")
+        if isinstance(lst, list) and lst:
+            keep = []
+            for x in lst[:SAVED_MAX]:
+                if isinstance(x, dict) and isinstance(x.get("id"), int) and isinstance(x.get("strategy"), dict):
+                    keep.append({"id": x["id"], "name": str(x.get("name") or "My compound strategy")[:80], "strategy": _pc.check_strategy(x["strategy"]),
+                                 "saved_at": x.get("saved_at"), "sum": x.get("sum")})
+            if keep:
+                out["compound_saved"] = keep
+                act = extra.get("compound_active")
+                out["compound_active"] = act if any(x["id"] == act for x in keep) else None
+    except Exception as e:                                                       # noqa: BLE001
+        raise ValueError(f"its saved compound strategy does not fit this Lens ({str(e)[:120]})")
+    if extra.get("money_mode") in ("auto", "mine"):
+        out["money_mode"] = extra["money_mode"]
+        pl = extra.get("per_lot") or {}
+        if isinstance(pl, dict) and len(pl) <= 200:
+            out["per_lot"] = {k: round(float(v), 2) for k, v in pl.items() if str(k).isdigit() and isinstance(v, (int, float)) and 0 < v <= 1e10}
+    return out
+
+
+@app.get("/api/export")
+def tx_export(pid: int | None = None, runs: bool = False, u=Depends(current)):
+    """pid = Copy portfolio (the portfolio + its quants, as text for the clipboard); none = Export (every quant, folder and portfolio, and the
+    optimizations when runs=1) as a gzip file"""
+    _rate("export", str(u["id"]), 30, 3600)
+    by = "server" if _runner.host() == "server" else "local"
+    if pid is not None:
+        with udb(u) as c:
+            _pm(c, pid, u["id"])
+            return PlainTextResponse("".join(_tx.export_lines(c, u["id"], by, [pid], runs=False)))
+
+    def gen():
+        with udb(u) as c:
+            yield from _tx.gzip_chunks(_tx.export_lines(c, u["id"], by, None, runs=runs))
+    name = f"lens-{by}-{date.today().isoformat()}.lenspack.gz"
+    return StreamingResponse(gen(), media_type="application/gzip",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"', "Content-Encoding": "identity", "Cache-Control": "no-store"})
+
+
+def _tx_run(u, path, dry):
+    _load_scripts()                                               # the commodity / stock scripts this Lens has
+    try:
+        with udb(u) as c:
+            out = _tx.apply(c, u["id"], _tx.open_lines(path), _tx_check, _tx_pm)
+            if dry:
+                c.rollback()
+    except _tx.Bad as e:
+        raise HTTPException(422, str(e))
+    out["dry"] = dry
+    return out
+
+
+@app.post("/api/import")
+async def tx_import(request: Request, dry: bool = False, u=Depends(current)):
+    """a package (the pasted text or the exported file, as the body) → this person's Lens. dry=1: the same import, rolled back — what would
+    come across (the page sends the package without the optimization reports for this)"""
+    _rate("import", str(u["id"]), 30, 3600)
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".lenspack")
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > _tx.MAX_UPLOAD:
+                    raise HTTPException(413, "The package is too large")
+                f.write(chunk)
+        if not size:
+            raise HTTPException(422, "Paste the copied text or choose the exported file first")
+        return await run_in_threadpool(_tx_run, u, path, dry)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+@app.get("/api/import/status")
+def tx_status(u=Depends(current)):
+    with udb(u) as c:
+        w = c.execute("SELECT count(*) AS n FROM lens_quants WHERE user_id = %s AND rerun_pending", (u["id"],)).fetchone()["n"]
+        r = c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND kind = 'backtest' AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"]
+        p = c.execute("SELECT count(*) AS n FROM lens_portfolios WHERE user_id = %s AND analyse_pending", (u["id"],)).fetchone()["n"]
+    return {"waiting": w, "running": r, "portfolios": p}
+
+
+def _tx_tick():
+    """start the copied quants' backtests (IMPORT_AT_ONCE a person at a time, leaving Lens room) and analyse a copied portfolio once all its
+    quants' backtests are done (one that failed: the portfolio waits for the person — "Analyse again" says which)"""
+    _load_scripts()
+    with pool.connection() as c:
+        if not c.execute("SELECT pg_try_advisory_xact_lock(727303) AS ok").fetchone()["ok"]:
+            return
+        users = [r["user_id"] for r in c.execute("SELECT user_id FROM lens_quants WHERE rerun_pending UNION SELECT user_id FROM lens_portfolios "
+                                                  "WHERE analyse_pending").fetchall()]
+        if not users:
+            return
+        allopen = c.execute("SELECT count(*) AS n FROM bt_runs WHERE status IN ('queued', 'running')").fetchone()["n"]
+        for uid in users:
+            mine = c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (uid,)).fetchone()["n"]
+            room = min(IMPORT_AT_ONCE - mine, ALL_OPEN - 4 - allopen)
+            if room > 0:
+                for q in c.execute("SELECT id, name, strategy FROM lens_quants WHERE user_id = %s AND rerun_pending ORDER BY id LIMIT %s",
+                                   (uid, room)).fetchall():
+                    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('backtest', %s, %s, %s, %s) RETURNING id",
+                                    (q["name"], json.dumps(q["strategy"]), uid, q["id"])).fetchone()["id"]
+                    c.execute("UPDATE lens_quants SET last_run_id = %s, rerun_pending = false WHERE id = %s", (rid, q["id"]))
+                    allopen += 1
+            for p in c.execute("SELECT id, quants FROM lens_portfolios WHERE user_id = %s AND analyse_pending", (uid,)).fetchall():
+                ids = [int(x["id"]) for x in p["quants"]]
+                st = {r["id"]: r for r in c.execute("SELECT q.id, q.rerun_pending, r.status FROM lens_quants q LEFT JOIN bt_runs r ON r.id = q.last_run_id "
+                                                     "WHERE q.user_id = %s AND q.id = ANY(%s)", (uid, ids)).fetchall()}
+                if any(i in st and (st[i]["rerun_pending"] or st[i]["status"] in ("queued", "running")) for i in ids):
+                    continue
+                if not all(i in st and st[i]["status"] == "done" for i in ids):
+                    c.execute("UPDATE lens_portfolios SET analyse_pending = false WHERE id = %s", (p["id"],))
+                    continue
+                try:
+                    with c.transaction():
+                        _pm_analyse_start(c, {"id": uid}, p["id"])
+                except HTTPException as e:
+                    if e.status_code != 429:                              # (429 = busy: the next turn tries again)
+                        c.execute("UPDATE lens_portfolios SET analyse_pending = false WHERE id = %s", (p["id"],))
+
+
+def _tx_loop():
+    while True:
+        try:
+            _tx_tick()
+        except Exception as e:                                                   # noqa: BLE001 — the loop never stops
+            print(f"copy re-runs: {e}", flush=True)
+        time.sleep(15)
 
 
 # ── the optimiser (owner 2026-11-21: "probability testing … brute force … to get the best one"): search a quant's settings. The quant
@@ -4790,7 +4986,7 @@ def _limits(c):
 def quant_optimise_list(qid: int, u=Depends(current)):
     with udb(u) as c:
         _quant(c, qid, u["id"])
-        return c.execute("SELECT id, status, progress, message, created_at, ended_at, ms, starred, strategy -> 'target' AS target, strategy -> 'method' AS method, "
+        return c.execute("SELECT id, status, progress, message, created_at, ended_at, ms, starred, origin, strategy -> 'target' AS target, strategy -> 'method' AS method, "
                          "(SELECT jsonb_agg(k -> 'label') FROM jsonb_array_elements(strategy -> 'knobs') k) AS knobs, strategy -> 'goals' AS goals, "
                          "strategy -> 'corr' -> 'names' AS corr, strategy -> 'adj_mode' AS adj_mode, strategy -> 'budget' AS budget, result -> 'summary' AS summary "
                          "FROM bt_runs WHERE quant_id = %s AND user_id = %s AND kind = 'optimise' ORDER BY id DESC LIMIT 200", (qid, u["id"])).fetchall()
@@ -4799,7 +4995,7 @@ def quant_optimise_list(qid: int, u=Depends(current)):
 @app.get("/api/opt/{rid}")
 def optimise_get(rid: int, u=Depends(current)):
     with udb(u) as c:
-        r = c.execute("SELECT id, status, progress, message, created_at, started_at, ended_at, ms, quant_id, starred, strategy, result, "
+        r = c.execute("SELECT id, status, progress, message, created_at, started_at, ended_at, ms, quant_id, starred, origin, strategy, result, "
                       "(SELECT tested FROM opt_checkpoints k WHERE k.run_id = bt_runs.id) AS resume_from FROM bt_runs "
                       "WHERE id = %s AND kind = 'optimise' AND user_id = %s", (rid, u["id"])).fetchone()
     if not r:

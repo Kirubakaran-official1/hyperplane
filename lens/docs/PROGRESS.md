@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -30,6 +30,7 @@ _Last updated: 2026-12-22_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-23 **Copy between Lenses** (laptop → server): Copy portfolio (text) and Export / Import (a file with every quant, portfolio and the optimizations); the importing Lens re-runs every copied quant's backtest by itself (two at a time) and then analyses the portfolio; optimizations come as they are, marked "Tested on the laptop · copied here"; compound strategies + money per lot kept, nothing live copied. Laptop only, not on the server yet.
 - 2026-12-22 "Most lots per live quant" is an admin setting (Hyperplane admin → Lens → Live feeds), default 1,000, per live quant.
 - 2026-12-22 Compounding: no lot ceiling in the backtest, Profit-funded "Use of the profit" %, Edit a copy of Safe / Balanced / Aggressive /
   Profit-funded, "My amount per lot" in the Lots table (used by every compounding). Live still 1,000 lots a deployment.

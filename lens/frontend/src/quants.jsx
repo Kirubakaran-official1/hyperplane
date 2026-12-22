@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDT, inr, QuantName, StatusChip } from "./ui.jsx";
 import { go } from "./app.jsx";
+import { CopyStatus, ExportModal, ImportModal } from "./transfer.jsx";
 
 function Ask({ title, label, value = "", onOk, onClose, options }) {
   const [v, setV] = useState(value), [err, setErr] = useState("");
@@ -34,7 +35,7 @@ function matchQ(x, q) {
 export function Quants({ market = "nse" }) {
   const mcx = market === "mcx";                                     // round 58: the Quant – Commodity tab lists the commodity quants
   const [qs, setQs] = useState(null), [fs, setFs] = useState([]), [f, setF] = useState("all"), [q, setQ] = useState(""), [msg, setMsg] = useState(""), [ask, setAsk] = useState(null);
-  const [menu, setMenu] = useState(null), [pick, setPick] = useState([]);
+  const [menu, setMenu] = useState(null), [pick, setPick] = useState([]), [tx, setTx] = useState(null), [kick, setKick] = useState(0);
   const toggle = id => setPick(p => (p.includes(id) ? p.filter(x => x !== id) : [...p, id].slice(0, 20)));
   useEffect(() => {
     if (menu == null) return;
@@ -67,7 +68,8 @@ export function Quants({ market = "nse" }) {
         onClick={() => go(`/quants/${x.id}/optimise`)}>{x.optimizations}{x.optimizations_starred ? <span className="opt-st"> ★{x.optimizations_starred}</span> : null}</button> : <span className="muted">0</span>}</td>
       <td>{fmtDT(x.ended_at || x.updated_at)}</td>
       <td onClick={stop}><div className="acts">
-        {!x.run_id && <button type="button" className="primary sm" onClick={() => post(`/api/quants/${x.id}`, { run: true })}>Run</button>}
+        {!x.run_id && (x.rerun_pending ? <span className="q-wait" title="Copied from another Lens — its backtest runs here by itself, two at a time">Runs here soon</span>
+          : <button type="button" className="primary sm" onClick={() => post(`/api/quants/${x.id}`, { run: true })}>Run</button>)}
         <button type="button" className="ghost sm" onClick={() => go(`/quants/new?from=${x.id}`)}>Copy and edit</button>
         <span className="more"><button type="button" className="ghost sm" aria-label="More" aria-haspopup="menu" onClick={() => setMenu(menu === x.id ? null : x.id)}>⋯</button>
           {menu === x.id && <span className="more-m" role="menu">
@@ -81,8 +83,11 @@ export function Quants({ market = "nse" }) {
       <button type="button" className="primary" id="q-create" onClick={() => go(mcx ? "/quants/new?market=mcx" : "/quants/new")}>{mcx ? "+ Create commodity quant" : "+ Create quant"}</button>
       <button type="button" className="ghost" id="q-folder" onClick={() => setAsk({ title: "New folder", label: "Folder name",
         onOk: v => api("/api/folders", { method: "POST", json: { name: v.trim() } }).then(load) })}>+ New folder</button>
+      <button type="button" className="ghost" id="q-import" title="Bring quants, portfolios and optimizations from another Lens" onClick={() => setTx("import")}>Import</button>
+      <button type="button" className="ghost" id="q-export" title="A file with all your quants and portfolios, for another Lens" onClick={() => setTx("export")}>Export</button>
       <input className="q-search" placeholder="Search quants — name or id (Q12, Q45)" value={q} onChange={e => setQ(e.target.value)} id="q-search"/>
     </div>
+    <CopyStatus onChange={load} kick={kick}/>
     <div className="row" id="q-folders">
       {[["all", `All (${qs.length})`], ...fs.map(x => [String(x.id), `📁 ${x.name} (${x.quants})`]), ["none", `No folder (${qs.filter(x => !x.folder_id).length})`]].map(([k, l]) =>
         <button key={k} type="button" className={`fchip ${f === k ? "on" : ""}`} onClick={() => setF(k)}>{l}</button>)}
@@ -105,5 +110,7 @@ export function Quants({ market = "nse" }) {
       <button type="button" className="primary sm" id="q-portfolio" disabled={pick.length < 2} onClick={() => go(`/portfolio?q=${pick.join(",")}`)}>View as portfolio</button>
       <button type="button" className="ghost sm" onClick={() => setPick([])}>Clear</button></div>}
     {ask && <Ask {...ask} onClose={() => setAsk(null)}/>}
+    {tx === "import" && <ImportModal onClose={() => setTx(null)} onDone={() => { load(); setKick(k => k + 1); }}/>}
+    {tx === "export" && <ExportModal onClose={() => setTx(null)}/>}
   </>);
 }

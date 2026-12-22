@@ -5152,3 +5152,43 @@ Qubit as well". All choices read the ranked days only (HONEST, round 68).
   its usual note). Engine: rust (adjplan) in every run.
 - Tests (scratchpad): `mutq_unit.py` (split score, pool, strict filter — FAILS none), `adj3_struct.py` (FAILS none), `adj4_run.py`
   (QID / FOCUS / MODE / TAG → `out4/adj4_<tag>.json` with the pick), `oldapp/` = HEAD's code for the before runs.
+
+## 2026-12-23: copy a portfolio, or everything, from one Lens to another (laptop → server)
+Owner: "copy and paste the whole portfolio with the quants and the saved data … just like the quant's Copy button … all the research from the
+local, paste it to the server"; "every quant will rerun with the server data, right?" — yes: backtests and portfolio analyses run again on the
+importing Lens's data by themselves; optimizations are copied as they are, marked where they were tested.
+- **Two ways** (`frontend/src/transfer.jsx`): **Copy portfolio** (`#pm-copy` on a portfolio page → the package as text on the clipboard; the
+  other Lens: Portfolios → `#pm-import`, or Quants → `#q-import`, paste) · **Export / Import** (Quants → `#q-export`: a gzip file
+  `lens-<local|server>-<date>.lenspack.gz` with every quant, folder and portfolio, optimizations ticked by default (`#tx-runs`); Import →
+  Choose a file). The Import window (`ImportModal`): paste (`#tx-text`) or a file (`#tx-pick` / `#tx-file`), **See what comes across** (`#tx-look`
+  = the same import as a dry run, rolled back — exact counts: `#tx-q` quants, `#tx-p` portfolios, `#tx-r` optimizations, what is left out and
+  why) → **Import** (`#tx-go`). A file's preview is sent without the optimizations' reports (`packText` strips `result`, in the browser).
+- **The package** (`backend/app/transfer.py`, `FORMAT` 1): JSON lines in the order header → folder → quant → portfolio → run; keys are the old
+  ids, only to link lines. `export_lines` streams one row at a time (`strategy::text` / `result::text`, never parsed — lens-api has 256 MB);
+  `gzip_chunks` 1 MB; `open_lines` (gzip by its magic bytes, `MAX_LINE` 64 MB a line, `MAX_RAW` 3 GB unpacked). Upload ≤ `MAX_UPLOAD` 400 MB
+  (Caddy `request_body /api/import 400MB`; every other `/api/*` still 64 KB). The export answers `Content-Encoding: identity` so the GZip
+  middleware leaves it alone.
+- **Import rules** (`apply`, one transaction as the person — `udb`, RLS): a quant whose strategy is already there (`canon`: sha256 of the sorted
+  JSON) is reused, not doubled; otherwise checked like a saved one (`main._tx_check`: normalize, dates fitted into this Lens's `date_window`,
+  `_check_strategy`; the 6 – 10 candles-back limit is not applied to copies) → inserted with `rerun_pending`; one this Lens can't run is left out
+  with the reason. ≤ 500 new quants an import. A portfolio needs ≥ 2 of its quants; its settings checked (`_tx_pm`) — kept beside the page's
+  settings: the saved compound strategies (`compound_saved` / `compound_active` / `compound_rules`, each through `pfcomp.check_strategy`) and
+  the money per lot (`money_mode`, `per_lot` remapped to the new quant ids, like `slippage_q`); never `compound` (the live compounder's state).
+  Same name + same quants → already here; ≤ 100 portfolios; inserted with `analyse_pending`. Optimizations (`RUN_KINDS` = optimise) inserted
+  done with `bt_runs.origin` = 'local' / 'server' and their own dates (same quant + `created_at` → already here). Never copied: live
+  deployments, broker accounts, sessions, secrets, people. Both `_tx_run` and the loop load the script list first (commodity / stock quants).
+- **The re-run loop** (`main._tx_tick`, a lens-api lifespan thread every 15 s, advisory lock 727303, the owner login `pool`): per person ≤
+  `IMPORT_AT_ONCE` 2 open runs and leaves room in Lens's overall limit; inserts the backtests itself (`_start_run` clears `rerun_pending`);
+  a portfolio whose quants are all done → `_pm_analyse_start` (the old `pm_analyse` body; clears `analyse_pending`; 429 → next turn; a failed
+  quant run or any other error clears the flag — the person presses Analyse). `GET /api/import/status` → {waiting, running, portfolios};
+  `CopyStatus` (`#tx-status`) polls it while anything waits (again after an import on the page: `kick`), quant rows say "Runs here soon"
+  (`.q-wait`) instead of Run. A copied optimization: "Tested on the laptop / server · copied here" (`#opt-origin`).
+- **Schema:** `lens_quants.rerun_pending`, `lens_portfolios.analyse_pending` (db.py), `bt_runs.origin` (runner.py) — ADD COLUMN IF NOT EXISTS.
+- **Measured** (laptop, a one-off lens-api container = 256 MB): the owner's whole Lens (266 quants, 5 portfolios, 241 optimizations) →
+  26.2 MB gz in 17 s, peak 154 MB; its dry import into the test account 255 new + 11 already there, 0 left out, 3 + 2 portfolios, 241
+  optimizations, peak 206 MB, ~2 min (the strategy checks).
+- Tests (scratchpad): `tx_api.py` (23 with `TICK_WAIT=1`: export counts, dry run leaves nothing, Copy portfolio, again = nothing new, an
+  optimization's report identical + origin, refusals, the loop two at a time → every quant done → the portfolio analysis queued),
+  `tx_pf.py` (the owner's 5 portfolios: all come across, compound strategies kept, no live state), `tx_ui.py` (browser, test account 286:
+  buttons, Export = gzip, Copy portfolio text, paste → preview → Import → strip + Runs here soon → backtests start by themselves, a file with
+  an optimization → `#opt-origin`, Nothing new, garbage refused, phone width). Laptop only; not on the server yet.

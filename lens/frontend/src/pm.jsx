@@ -10,6 +10,7 @@ import { EquityChart, DrawdownChart, MonthlyPnl } from "./charts.jsx";
 import { Metrics, Trades } from "./results.jsx";
 import { summarize, withSlippage } from "./stats.js";
 import { CompChart } from "./charts.jsx";
+import { copyPortfolio, ImportModal } from "./transfer.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const n0 = v => v == null ? "—" : Math.round(v).toLocaleString("en-IN");
@@ -31,7 +32,7 @@ export function PortfolioManager({ id }) {
 
 // ── saved portfolios ──
 function PmList() {
-  const [rows, setRows] = useState(null), [err, setErr] = useState("");
+  const [rows, setRows] = useState(null), [err, setErr] = useState(""), [imp, setImp] = useState(false);
   const load = () => api("/api/portfolios").then(setRows).catch(e => setErr(e.message));
   useEffect(() => { load(); }, []);
   const del = async p => {
@@ -43,9 +44,11 @@ function PmList() {
       <div><h3>Portfolio manager</h3>
         <p className="muted">Pick your quants, your capital and the drawdown you accept. Lens searches 1 crore lot combinations for the goal you choose — best Kelly,
           steadiest, least drawdown, fewest losing months … — and checks the answer on days it never saw.</p></div>
+      <button type="button" className="sm" id="pm-import" title="Paste a portfolio copied in another Lens (Copy portfolio)" onClick={() => setImp(true)}>Import</button>
       <button type="button" className="primary" id="pm-new" onClick={() => go("/pm/new")}>+ New portfolio</button>
     </div>
     {err && <div className="err">{err}</div>}
+    {imp && <ImportModal onClose={() => setImp(false)} onDone={load}/>}
     {!rows ? <p className="muted">Loading…</p> : !rows.length ? <div className="card empty" id="pm-empty">No portfolios yet — start one with “New portfolio”.</div> :
       <div className="card"><div className="tw"><table className="t" id="pm-list"><thead><tr><th>Portfolio</th><th className="num">Quants</th><th className="num">Capital</th>
         <th className="num">Drawdown you accept</th><th className="num">Profit</th><th className="num">Max drawdown</th><th>Last analysis</th><th>Updated</th><th/></tr></thead>
@@ -64,6 +67,7 @@ function PmPage({ id }) {
   const isNew = id === "new";
   const [quants, setQuants] = useState(null), [p, setP] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [name, setName] = useState("My portfolio"), [picks, setPicks] = useState([]), [set_, setSet] = useState(DEF), [edit, setEdit] = useState(isNew);
+  const [copied, setCopied] = useState("");
   useEffect(() => { api("/api/quants").then(setQuants).catch(e => setErr(e.message)); }, []);
   const load = () => api(`/api/portfolios/${id}`).then(r => {
     setP(r); setName(r.name); setPicks(r.quants);
@@ -128,9 +132,12 @@ function PmPage({ id }) {
       <a href="/pm" onClick={e => { e.preventDefault(); go("/pm"); }} className="muted">← Portfolios</a>
       <h3 id="pm-name">{name}</h3>
       {!isNew && !edit && <button type="button" className="sm" id="pm-edit" onClick={() => setEdit(true)}>Edit quants or settings</button>}
+      {!isNew && !edit && <button type="button" className="sm" id="pm-copy" title="The portfolio and its quants as text — in the other Lens: Portfolios → Import, paste"
+        onClick={async () => { try { const ok = await copyPortfolio(id); setErr(""); setCopied(ok ? "Copied — in the other Lens: Portfolios → Import, paste. Its quants run their backtest there, on its data." : "Copy did not work in this browser"); } catch (e) { setErr(e.message); } }}>Copy portfolio</button>}
       {!isNew && !edit && <button type="button" className="primary sm" id="pm-again" disabled={busy || running} onClick={() => save(true)}>{running ? "Analysing…" : "Analyse again"}</button>}
     </div>
     {err && <div className="err" id="pm-err">{err}</div>}
+    {copied && <div className="note" id="pm-copied">{copied}</div>}
     {(edit || isNew) && <Setup quants={quants} name={name} setName={setName} picks={picks} setPicks={setPicks} set_={set_} setSet={setSet} limit={limit}
       busy={busy} onGo={() => save(true)} onCancel={isNew ? null : () => { setEdit(false); load(); }}/>}
     {running && <div className="card c-pad pm-run" id="pm-running"><b>Analysing…</b> <span className="muted">{p.run_message || "waiting for the engine"}</span>

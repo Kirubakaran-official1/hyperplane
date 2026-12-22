@@ -12,8 +12,16 @@
 
 :80 {
 	encode zstd gzip
-	request_body /api/* {
+	# every request is small (64 KB) — except a Lens package being copied in (2026-12-23: Import, the whole laptop research ~60 MB)
+	@small {
+		path /api/*
+		not path /api/import
+	}
+	request_body @small {
 		max_size 64KB
+	}
+	request_body /api/import {
+		max_size 400MB
 	}
 	handle /api/* {
 		reverse_proxy lens-api:8000

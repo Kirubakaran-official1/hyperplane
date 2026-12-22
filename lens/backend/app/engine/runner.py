@@ -52,7 +52,9 @@ ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES lens_user
 CREATE INDEX IF NOT EXISTS bt_runs_user ON bt_runs (user_id, id DESC);
 -- the quant a run belongs to (a quant keeps every run; deleting the quant deletes them)
 ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS quant_id BIGINT REFERENCES lens_quants(id) ON DELETE CASCADE;
-ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT false;     -- an optimizer run kept as a favourite (owner 2026-11-25)
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT false;
+-- an optimization copied from another Lens (2026-12-23, transfer.py): 'local' / 'server' = where it was tested; '' = made here
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT '';     -- an optimizer run kept as a favourite (owner 2026-11-25)
 -- kind 'optimise' (the optimiser, owner 2026-11-21): strategy = the search (the quant's strategy + the knobs), result = its report
 -- the admin's limits for a search (owner 2026-11-24: "lakhs of setups — show how long it takes — give the control to the admin app")
 CREATE TABLE IF NOT EXISTS lens_limits (

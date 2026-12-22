@@ -1664,6 +1664,8 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
       <div className="c-h"><h3>Optimization O{job.id} · {fmtDT(job.created_at)}</h3><StatusChip status={job.status} progress={job.progress}/>
         <button type="button" className={`star-b${job.starred ? " on" : ""}`} id="opt-star" title={job.starred ? "Starred — click to unstar" : "Star this optimization"}
           onClick={e => star({ id: job.id, starred: job.starred }, e)}>{job.starred ? "★ Starred" : "☆ Star"}</button>
+        {job.origin && <span className="chip tag opt-origin" id="opt-origin" title="Copied from another Lens (Import): its numbers are as they were tested there, on that Lens's data. Run as a new quant from it runs here, on this Lens's data.">
+          Tested on the {job.origin === "server" ? "server" : "laptop"} · copied here</span>}
         {live && canPause && <button type="button" className="sm" id="opt-pause" title="Pause: it saves where it is within a few seconds and frees the computer — Resume carries on from there, with the same result as one run straight through"
           onClick={() => api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "pause" } }).then(() => { loadJob(); loadList(); }).catch(e => setErr(e.message))}>Pause</button>}
         {live && <button type="button" className="ghost sm" onClick={() => api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "cancel" } })
