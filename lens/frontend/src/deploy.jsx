@@ -135,19 +135,14 @@ function Versions({ d, onClose, onChanged }) {
     setBusy(true); setErr("");
     try { await api(`/api/live/deployments/${d.id}/restore`, { method: "POST", json: { version: n } }); await load(); onChanged(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const backtest = async n => {
-    setBusy(true); setErr("");
-    const w = window.open("", "_blank");
-    try { const r = await api(`/api/live/deployments/${d.id}/backtest`, { method: "POST", json: { version: n } }); if (w) w.location = `/quants/${r.id}`; else go(`/quants/${r.id}`); }
-    catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); }
-  };
+  const backtest = n => { const u_ = `/quants/new?live=${d.id}&v=${n}`; if (!window.open(u_, "_blank")) go(u_); };   // the builder with that version (owner 2026-12-23)
   const open = async n => { try { const x = await api(`/api/live/deployments/${d.id}/versions/${n}`); setView(x); } catch (e) { setErr(e.message); } };
   const KIND = { created: "Deployed", edit: "Edited", restore: "Went back", copy: "Copied" };
   return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
     <div className="modal wide" role="dialog" aria-label="Versions" id="dp-versions">
       <div className="modal-h"><h3>Versions · L{d.id} {d.name}</h3><button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
       <div className="modal-b">
-        <p className="muted small">Every change is a version. Going back to one makes a new version with its content{stopped ? "" : " — stop the live quant first"}. Backtest runs any version as a new quant (the live quant itself never changes).</p>
+        <p className="muted small">Every change is a version. Going back to one makes a new version with its content{stopped ? "" : " — stop the live quant first"}. Backtest opens any version in the quant builder — add to it or run it as it is, as a new quant (the live quant itself never changes).</p>
         {!v ? <p className="muted">{err || "Loading…"}</p> : <div className="tw dp-tall"><table className="t" id="dp-ver-t"><thead><tr><th>Version</th><th>When</th><th>What</th><th>Changes</th><th className="num">Lots ×</th><th>Mode</th><th>Product</th><th/></tr></thead>
           <tbody>{v.versions.map(x => <tr key={x.version} data-ver={x.version} className={x.version === v.current ? "dp-t1" : ""}>
             <td><b>v{x.version}</b>{x.version === v.current && <span className="chip run" style={{ marginLeft: 6 }}>now</span>}</td>
@@ -346,9 +341,8 @@ function RunPage({ id }) {
   const legsOpen = open.flatMap(t => t.legs.filter(l => l.exit == null && !l.failed).map(l => ({ ...l, no: t.no, txn: txnOf(t.no) })));   // (a leg never placed at the broker is never open)
   const on = ["running", "paused"].includes(d.status), live = d.mode === "live" && !(d.settings || {}).shadow;
   const stoppedNow = ["stopped", "error"].includes(d.status) && !(d.state || {}).carry;
-  const backtestNow = async () => { setBusy(true); setErr(""); const w = window.open("", "_blank");
-    try { const r = await api(`/api/live/deployments/${id}/backtest`, { method: "POST", json: {} }); if (w) w.location = `/quants/${r.id}`; else go(`/quants/${r.id}`); }
-    catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); } };
+  // owner 2026-12-23: the builder with the whole strategy (indicators, conditions, legs …) — add more or run it as it is (a new tab; this page stays)
+  const backtestNow = () => { if (!window.open(`/quants/new?live=${id}`, "_blank")) go(`/quants/new?live=${id}`); };
   const copyNow = async () => { const n = window.prompt("Name of the new live quant (a stopped copy of this one, its own version 1)", `${d.name} (copy)`); if (!n || !n.trim()) return;
     setBusy(true); setErr(""); try { const r = await api(`/api/live/deployments/${id}/copy`, { method: "POST", json: { name: n.trim().slice(0, 80) } }); go(`/live/${r.id}`); }
     catch (e) { setErr(e.message); } finally { setBusy(false); } };
@@ -384,13 +378,13 @@ function RunPage({ id }) {
         <span className="chip" title="The backtest quant it was deployed from">from Q{d.quant_id}</span>{d.mode === "paper" ? <span className="chip run">Paper</span> : (d.settings || {}).shadow ? <span className="chip wait" title="Every order worked out, nothing sent">Shadow</span> : <span className="chip">Live</span>}<PhaseChip d={d}/>
         <span className="dp-acts" id="dp-acts">
           <NotifyToggle d={d} label/>
-          <button type="button" className="ghost sm" id="dp-quant" onClick={() => go(`/quants/${d.quant_id}`)}>Backtest quant</button>
+          <button type="button" className="ghost sm" id="dp-quant" title={`The backtest quant it was deployed from (Q${d.quant_id})`} onClick={() => go(`/quants/${d.quant_id}`)}>Parent quant</button>
           <button type="button" className="ghost sm" id="dp-details" title="The strategy and the live settings, read-only" onClick={() => setDetails(true)}>View details</button>
           <span className="dp-editg" id="dp-editg">
             <button type="button" className="ghost sm" id="dp-edit-set" disabled={!stoppedNow} title={stoppedNow ? "Lots, mode / account, NRML / MIS, buffers …" : "Stop it first — a live quant is edited only while stopped"} onClick={() => setEditSet(true)}>Edit settings</button>
             <button type="button" className="ghost sm" id="dp-edit-strat" disabled={!stoppedNow} title={stoppedNow ? "Indicators, conditions, legs, adjustments, times" : "Stop it first — a live quant is edited only while stopped"} onClick={() => go(`/live/${id}/edit`)}>Edit strategy</button>
             <button type="button" className="ghost sm" id="dp-versions-b" onClick={() => setVerOpen(true)}>Versions</button>
-            <button type="button" className="ghost sm" id="dp-backtest" disabled={busy} title="Backtest this version as a new quant" onClick={backtestNow}>Backtest</button>
+            <button type="button" className="ghost sm" id="dp-backtest" title="Opens the quant builder with this live quant's whole strategy — add to it or run the backtest as it is (a new quant; the live quant never changes)" onClick={backtestNow}>Backtest</button>
             <button type="button" className="ghost sm" id="dp-copy" disabled={busy} title="A new stopped live quant with this one's content" onClick={copyNow}>Copy</button></span>
           {d.status === "running" && <button type="button" className="ghost sm" id="dp-pause" disabled={busy} onClick={() => setAsk("pause")}>Pause</button>}
           {d.status === "paused" && <button type="button" className="ghost sm" id="dp-resume" disabled={busy} onClick={() => act("resume")}>Resume</button>}

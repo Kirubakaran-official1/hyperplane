@@ -30,6 +30,7 @@ _Last updated: 2026-12-23_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-23 **Live quant page**: "Backtest quant" → **Parent quant**; **Backtest** (and each version's Backtest) opens the full quant builder with the live strategy — add to it or Run backtest as it is (a new quant). Laptop only.
 - 2026-12-23 **Profit-funded uses 100 / 90 / 80 / 70 % or your own % of the profit** right on the Compare screen — saved on the portfolio, used by later analyses, Re-analyse and live auto-compound; **Edit a copy** opens Build your own with the default's exact plan (its %) and tests it at once (= the card). Rules stay in How it works. Laptop only.
 - 2026-12-23 **Copy between Lenses** (laptop → server): Copy portfolio (text) and Export / Import (a file with every quant, portfolio and the optimizations); the importing Lens re-runs every copied quant's backtest by itself (two at a time) and then analyses the portfolio; optimizations come as they are, marked "Tested on the laptop · copied here"; compound strategies + money per lot kept, nothing live copied. Laptop only, not on the server yet.
 - 2026-12-22 "Most lots per live quant" is an admin setting (Hyperplane admin → Lens → Live feeds), default 1,000, per live quant.

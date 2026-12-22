@@ -44,7 +44,7 @@ function route() {
   if (p === "/quants") return { page: "quants", market: "nse" };
   if (p === "/commodity") return { page: "quants", market: "mcx" };
   if ((m = p.match(/^\/live\/(\d+)\/edit$/))) return { page: "build", live: +m[1] };     // a live quant's strategy, edited (2026-12-21)
-  if (p === "/quants/new") return { page: "build", from: +new URLSearchParams(window.location.search).get("from") || null, market: new URLSearchParams(window.location.search).get("market") === "mcx" ? "mcx" : "nse" };
+  if (p === "/quants/new") return { page: "build", from: +new URLSearchParams(window.location.search).get("from") || null, lv: +new URLSearchParams(window.location.search).get("live") || null, lver: +new URLSearchParams(window.location.search).get("v") || null, market: new URLSearchParams(window.location.search).get("market") === "mcx" ? "mcx" : "nse" };
   if ((m = p.match(/^\/quants\/(\d+)\/edit$/))) return { page: "result", quant: +m[1] };          // an old address: a quant no longer changes
   if ((m = p.match(/^\/quants\/(\d+)$/))) return { page: "result", quant: +m[1] };
   if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null, corr: corrAsk(), adj: new URLSearchParams(window.location.search).get("adj") || null };
@@ -257,7 +257,7 @@ export function App({ me, onOut, reload }) {
         <main className="page" id="page">
           {r.page === "dash" && <Dashboard/>}
           {r.page === "quants" && <Quants market={r.market} key={r.market}/>}
-          {r.page === "build" && <Builder from={r.from} market={r.market} live={r.live} key={`${r.live ? `L${r.live}` : r.from || "new"}-${r.market}`}/>}
+          {r.page === "build" && <Builder from={r.from} market={r.market} live={r.live} fromLive={r.lv ? { id: r.lv, v: r.lver } : null} key={`${r.live ? `L${r.live}` : r.lv ? `B${r.lv}v${r.lver || 0}` : r.from || "new"}-${r.market}`}/>}
           {r.page === "result" && <Result quant={r.quant} run={r.run} me={me} key={`${r.quant}-${r.run}`}/>}
           {r.page === "portfolio" && <Portfolio ids={r.ids} key={r.ids.join(",")}/>}
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}

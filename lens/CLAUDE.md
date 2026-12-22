@@ -5210,3 +5210,14 @@ stay in the way's "How it works" tab.)
 - Tests (scratchpad): `use_ui.py` (the % control: saved, re-worked ₹7.86 L → ₹8.69 L at 80 %, own 75 %, 5 % refused, reload; its card / panel
   checks are from the removed first version), `edit_ui.py` (11: no card rules / panel, rules in How it works, the % stays, Edit a copy → the
   80 % plan tested = the default ₹8.69 L, console). Live auto-compound with a funded_use: code only.
+
+## 2026-12-23: live quant page — "Parent quant" and Backtest in the quant builder
+Owner: "Change the name of Backtest quant to the parent quant … Backtest should open the complete quant builder with all the indicators, conditions,
+legs — 100 % of the backtest builder … if I need I can add more conditions, else I directly hit the backtest button".
+- `deploy.jsx`: `#dp-quant` reads **Parent quant** (opens Q<quant_id>, the quant it was deployed from). `#dp-backtest` and the Versions window's
+  Backtest open `/quants/new?live=<id>[&v=<version>]` in a new tab (the live page stays).
+- `app.jsx` route → `Builder fromLive={id, v}` (`builder.jsx`): loads the deployment (+ that version), the strategy as it is with To = the latest
+  data (`fit`), name "L<id> v<n> · <name>"; works like Copy and edit (a new quant on Run backtest; no templates / agent); the live quant never
+  changes. The old `POST /api/live/deployments/{did}/backtest` (run at once) is no longer called by the page; kept.
+- Test (scratchpad): `lbt_ui.py` (L36 v2: Parent quant, Backtest → builder with every indicator, Run as it is → a new quant whose strategy = the
+  live version's apart from dates and name, Versions → v1, live quant unchanged, console).

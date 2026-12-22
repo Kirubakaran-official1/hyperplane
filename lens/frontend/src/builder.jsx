@@ -659,17 +659,24 @@ function TargetPair({ v, onChange, units, id }) {
 
 // live (2026-12-21): a live quant's own strategy — loaded from the deployment, saved as its next version (POST /api/live/deployments/<id>/edit);
 // no new quant, no folder, no templates; Cancel goes back to the live quant
-export function Builder({ from, market, live }) {
+// fromLive (owner 2026-12-23: "Backtest should open the complete quant builder — every indicator, condition, legs … add more or directly hit Backtest"):
+// a live quant's version copied into a NEW backtest quant, like Copy and edit; the live quant never changes
+export function Builder({ from, market, live, fromLive }) {
   const [info, setInfo] = useState(null), [fs, setFs] = useState([]), [s, setS] = useState(null), [name, setName] = useState(""), [folder, setFolder] = useState("");
-  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from || live ? null : 1), [tplMode, setTplMode] = useState(() => !from && !live && agentTabOwned() ? "agent" : "manual");
+  const [sg, setSg] = useState(null), [period, setPeriod] = useState(from || live || fromLive ? null : 1), [tplMode, setTplMode] = useState(() => !from && !live && !fromLive && agentTabOwned() ? "agent" : "manual");
   // the tab that started the LENS Agent opens on it until the run ends (a reload takes the tab's lock back; a duplicated tab stays free)
-  useEffect(() => { const r = agentTabRid(); if (!from && !live && r) claimAgentTab(r).then(ok => { if (ok) setTplMode("agent"); }); }, []);
+  useEffect(() => { const r = agentTabRid(); if (!from && !live && !fromLive && r) claimAgentTab(r).then(ok => { if (ok) setTplMode("agent"); }); }, []);
   const [lv, setLv] = useState(null), [vnote, setVnote] = useState("");
   const [ci, setCi] = useState(0), [modal, setModal] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [toast, setToast] = useState(null), [prune, setPrune] = useState(null), [imp, setImp] = useState(null);
   useEffect(() => {
-    Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null, live ? api(`/api/live/deployments/${live}`) : null]).then(([i, f, q, d]) => {
+    Promise.all([api("/api/bt/info"), api("/api/folders"), from ? api(`/api/quants/${from}`) : null, live ? api(`/api/live/deployments/${live}`) : null,
+      fromLive ? api(`/api/live/deployments/${fromLive.id}`) : null, fromLive && fromLive.v ? api(`/api/live/deployments/${fromLive.id}/versions/${fromLive.v}`) : null]).then(([i, f, q, d, ld, lvv]) => {
       setInfo(i); setFs(f); ALL = i.data || {};
-      if (d) {
+      if (ld) {                                                  // a live quant's version → a new backtest quant, up to the latest data
+        const st = (lvv || ld).strategy, dd = i.data[st.index];
+        if (!dd) { setErr(`This Lens has no ${st.index} data — the live quant's strategy can't be shown in the builder`); return; }
+        setS(fit({ ...st, to: dd.last }, dd, i.catalogue)); setName(`L${ld.id} v${(lvv && lvv.version) || ld.version || 1} · ${ld.name}`.slice(0, 80));
+      } else if (d) {
         setLv(d); setPeriod(null);
         if (!i.data[d.strategy.index]) { setErr(`This Lens has no ${d.strategy.index} data — the live quant's strategy can't be shown in the builder`); return; }
         setS(fit(d.strategy, i.data[d.strategy.index], i.catalogue)); setName(d.name);
@@ -687,7 +694,7 @@ export function Builder({ from, market, live }) {
         setS(withPeriod(fit(starter(idx, from < d.first ? d.first : from, d.last, d, sesOf(i.data, idx)), d, i.catalogue), 1, d, i.catalogue)); setName(want === "mcx" ? "My commodity quant" : "My first quant");
       }
     }).catch(e => setErr(e.message));
-  }, [from, market, live]);
+  }, [from, market, live, fromLive && fromLive.id, fromLive && fromLive.v]);
   useEffect(() => { if (!toast) return; const h = setTimeout(() => setToast(null), 2400); return () => clearTimeout(h); }, [toast]);
   if (!s || !info) return <p className="muted">{err || "Loading…"}</p>;
   const cat = info.catalogue, data = info.data[s.index], mkt = mktOf(info.data, s.index), ses = SES[mkt];
@@ -763,7 +770,7 @@ export function Builder({ from, market, live }) {
     const ok = await copyText(quantText(name, strat));
     setToast({ k: Date.now(), text: ok ? "Copied — in the other Lens: Create quant → Import, paste" : "Copy did not work in this browser" });
   };
-  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className={`bld${tplMode === "agent" && !from && !live ? " b-agent" : ""}`} id="builder">
+  return (<PairCtx.Provider value={{ all: info.data, index: s.index }}><div className={`bld${tplMode === "agent" && !from && !live && !fromLive ? " b-agent" : ""}`} id="builder">
     <div className="card c-pad">
       {lv ? <div className="note-box" id="b-live-note">Editing live quant <b>L{lv.id}</b> (version {lv.version}{lv.quant_id ? `, from Q${lv.quant_id}` : ""}) — Save makes version {lv.version + 1};
         the backtest quant Q{lv.quant_id} stays as it is. {["stopped", "error"].includes(lv.status) ? "" : <b className="down">It is {lv.status} — stop it before saving.</b>}</div>
@@ -808,7 +815,7 @@ export function Builder({ from, market, live }) {
           ? (data.refreshing ? " — newer downloads are being added now (a few minutes)" : " — newer downloads are added within 30 minutes") : " · in step with the downloads"}.</span>}</small>
     </div>
 
-    {!from && !live && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode} data={info && info.data[s.index]}/>}
+    {!from && !live && !fromLive && <TemplateCard index={s.index} onUse={useTpl} mode={tplMode} setMode={setTplMode} data={info && info.data[s.index]}/>}
     <div className="card c-pad" id="b-indicators">
       <div className="c-h"><h3>Indicators</h3>
         {/* owner 2026-11-27: "a button to remove the unused indicators, with a pop-up warning — okay from the user" */}
