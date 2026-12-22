@@ -308,6 +308,15 @@ def params(mode, C0, L, U, fmax, money1, lots1=None):
 FUNDED_STD = {"name": "Profit-funded", "kind": "funded", "src": "pnl", "buffer": 10, "dd_at": 20, "dd_more": 10, "cut": 50,
               "up": [{"left": "new_high", "op": ">=", "right": 1}, {"left": "curve", "op": ">", "right": "ema:20"}], "down": [],
               "down_on": True, "every": 5, "min": 0.25, "max": F_MAX, "protect": "aggressive", "use": 100}
+def funded_use(v):
+    """the profit-funded row's share of the profit, 10 – 100 % (anything else = the whole profit)"""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 100.0
+    return v if 10 <= v <= 100 else 100.0
+
+
 # the floor = capital − your whole drawdown limit (the owner's "drawdown money"): with the Balanced floor the cushion above it barely held one bad
 # 3 months at 1×, so an early dip took the size to 0 and a third of the made-up years ended under the start (portfolio 60: 32 % → 2.8 %)
 
@@ -327,8 +336,9 @@ def _mode_tx(days, pnl, fs, eqs, lots1, cap, C0, kind):
     return out
 
 
-def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None, own1=None):
-    """every mode on the real history and on 1,000 made-up years (and a rougher market) → the report's `compound`"""
+def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None, own1=None, use=100):
+    """every mode on the real history and on 1,000 made-up years (and a rougher market) → the report's `compound`.
+    use = the profit-funded row's share of the profit (owner 2026-12-23: "in the main itself … only use 70 or 80 %"; the portfolio's `funded_use`)"""
     lots1 = np.asarray(lots1, float)
     if not (lots1 > 0).any():
         return None
@@ -359,10 +369,12 @@ def run(P_days, lots1, days, mon, C0, L, cap=None, money_days=None, own1=None):
                              "start_f": float(start(1, prm)["f"][0]) if kind == "rule" else 1.0, "curve": curves[key],
                              "months": months_of(days, pnl), "lots": lots_line(lots1, cap, fs), "tx": _mode_tx(days, pnl, fs, eqs, lots1, cap, C0, kind)})
     try:                                                           # the profit-funded row (owner 2026-12-18) on the same engine as a strategy
-        fr = run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, FUNDED_STD, own1=own1)
-        fr.update(key="funded", name="Profit-funded", say=("At a new high with the P&L above its 20-day EMA, it moves to the size the account pays for "
-                  + ("(account ÷ your money for one 1×: your amount per lot × the lots)" if own1 else
-                     "(account ÷ the money one 1× needs: in trades + drawdown money + a 10 % buffer)")
+        use = funded_use(use)
+        fr = run_custom(P_days, lots1, days, mon, C0, L, cap, money_days, {**FUNDED_STD, "use": use}, own1=own1)
+        fr.update(key="funded", name="Profit-funded", use=use, say=("At a new high with the P&L above its 20-day EMA, it moves to the size "
+                  + (f"your capital + {use:g} % of the profit pays for " if use < 100 else "the account pays for ")
+                  + ("(÷ your money for one 1×: your amount per lot × the lots)" if own1 else
+                     "(÷ the money one 1× needs: in trades + drawdown money + a 10 % buffer)")
                   + "; cuts the size when a fall passes 20 % of your limit, again every 10 % more; never below your capital less your limit."))
         out["modes"].append(fr)
     except Bad:

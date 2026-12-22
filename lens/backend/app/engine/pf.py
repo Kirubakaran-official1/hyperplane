@@ -810,7 +810,7 @@ def compound_for(P, base_lots, days, mon, capital, limit, cap, KM, settings, qua
     growing. The analysis calls it with the goal's lots; the page again with the lots of its table (owner 2026-12-18: "based on the base lot
     size do the compound … if I change the lot size, re-analyse the compound for the new lots")"""
     own1 = pfcomp.own_money1(settings, [q["id"] for q in quants], P, KM, base_lots)   # your money per lot (owner 2026-12-22), else None
-    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM, own1=own1)
+    comp = pfcomp.run(P, base_lots, days, mon, capital, limit, cap, KM, own1=own1, use=(settings or {}).get("funded_use", 100))
     if comp:
         comp["base"] = base
         comp["lots1"] = [int(x) for x in base_lots]

@@ -3689,6 +3689,7 @@ class PmSettings(Model):
     slippage_q: dict[int, float] = Field(default_factory=dict)  # 2026-12-17 a quant's own slippage % (else the portfolio's, else its backtest's)
     fill_pct: float = Field(10, ge=1, le=50)                     # the most of a minute's traded quantity we may take
     window: int = Field(3, ge=1, le=10)                          # an order spread over this many minutes
+    funded_use: int | None = Field(None, ge=10, le=100)         # 2026-12-23 Profit-funded: the share of the profit it may use (None = keep / the whole)
 
 
 class PmIn(Model):
@@ -3981,7 +3982,7 @@ def _pm_compound(c, pid, uid, mode, capital):
     prm = _pc.params(mode if mode in _pc.MODES else "balanced", C0, L, U, _pc.fmax_of(vec, capv_, P), float(own1) if own1 else float((K @ vec).max()), vec)
     strat = None
     if mode in ("custom", "funded"):                             # your compound strategy (saved on this portfolio) / the profit-funded one
-        strat = _pc.FUNDED_STD if mode == "funded" else (p["settings"] or {}).get("compound_rules")
+        strat = {**_pc.FUNDED_STD, "use": _pc.funded_use((p["settings"] or {}).get("funded_use", 100))} if mode == "funded" else (p["settings"] or {}).get("compound_rules")
         if not strat:
             raise HTTPException(409, "Save a compound strategy first (Grow the size → Your compound strategy)")
         strat = _pc.check_strategy(strat)
@@ -4381,12 +4382,33 @@ def pm_comp_lots(pid: int, body: PmLotsIn, u=Depends(current)):
         comp = _pf.compound_for(_np.array(res["matrix"]["pnl"], float), lots, days, _np.array([m_ - ym[0] for m_ in ym], _np.int32),
                                 float(st["capital"]), float(st["limit"]), cap, _np.array(res["matrix"]["money"], float),
                                 {"compound_rules": (p["settings"] or {}).get("compound_rules"), "money_mode": (p["settings"] or {}).get("money_mode"),
-                                 "per_lot": (p["settings"] or {}).get("per_lot")}, res["quants"], 2, "table")
+                                 "per_lot": (p["settings"] or {}).get("per_lot"), "funded_use": (p["settings"] or {}).get("funded_use", 100)}, res["quants"], 2, "table")
         if not comp:
             raise HTTPException(422, "No lots to compound")
         c.execute("UPDATE bt_runs SET result = jsonb_set(result, '{compound}', %s::jsonb) WHERE id = %s AND user_id = %s",
                   (json.dumps(comp), p["last_run_id"], u["id"]))
     return {"compound": comp}
+
+
+class PmUseIn(Model):
+    use: int = Field(ge=10, le=100)
+
+
+@app.post("/api/portfolios/{pid}/compound/use")
+def pm_comp_use(pid: int, body: PmUseIn, u=Depends(current)):
+    """owner 2026-12-23: "in the main itself give the option … only use the 70 or 80 %" — Profit-funded's share of the profit, saved on the portfolio
+    (`funded_use`: every later analysis, Re-analyse for these lots and live auto-compound read it); the compounding worked out again at once for the
+    lots it is on now (the stored day profits, seconds)"""
+    with udb(u) as c:
+        p = _pm(c, pid, u["id"])
+        run = c.execute("SELECT result -> 'compound' -> 'lots1' AS l, result -> 'quants' AS q FROM bt_runs WHERE id = %s AND user_id = %s",
+                        (p["last_run_id"], u["id"])).fetchone() if p["last_run_id"] else None
+        if not run or not run["l"]:
+            raise HTTPException(409, "Analyse the portfolio first")
+        c.execute("UPDATE lens_portfolios SET settings = settings || %s::jsonb, updated_at = now() WHERE id = %s AND user_id = %s",
+                  (json.dumps({"funded_use": body.use}), pid, u["id"]))
+        lots = {str(q_["id"]): int(round(float(l_ or 0))) for q_, l_ in zip(run["q"], run["l"])}
+    return pm_comp_lots(pid, PmLotsIn(lots=lots), u)
 
 
 @app.post("/api/portfolios/{pid}/compound")
@@ -4409,6 +4431,10 @@ def pm_update(pid: int, body: PmIn, u=Depends(current)):
         _pm_check(c, body, u["id"])
         old = (c.execute("SELECT settings FROM lens_portfolios WHERE id = %s", (pid,)).fetchone() or {}).get("settings") or {}
         new = body.settings.model_dump()
+        if new.get("funded_use") is None:                        # set on Grow the size → Compare (its own route); a page save keeps it
+            new.pop("funded_use", None)
+            if old.get("funded_use"):
+                new["funded_use"] = old["funded_use"]
         for k_ in ("compound", "compound_rules", "compound_saved", "compound_active"):   # the live compounder's state and your saved compound strategies: the server's
             if old.get(k_):                                      # own (set by their routes) — never from this page save
                 new[k_] = old[k_]
@@ -4521,6 +4547,8 @@ def _tx_pm(s):
             or m.limit > m.capital or any(not 0 <= v <= 5 for v in m.slippage_q.values()):
         raise ValueError("its settings do not fit this Lens")
     out = json.loads(m.model_dump_json())
+    if out.get("funded_use") is None:
+        out.pop("funded_use", None)
     try:
         if extra.get("compound_rules") is not None:
             out["compound_rules"] = _pc.check_strategy(extra["compound_rules"])
