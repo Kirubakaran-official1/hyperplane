@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 32                                    # 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 33                                    # 33: the Premium Finder's market scan + trade-leg tracking (prem.rs, 2026-12-24) · 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
@@ -87,6 +87,8 @@ def _load():
     lib.lc_run.restype = i
     lib.lc_set_days.argtypes, lib.lc_set_days.restype = [p, z], None
     lib.lc_ltp_rows.argtypes, lib.lc_ltp_rows.restype = [p, z, z, z, z, p], None
+    lib.lc_prem_scan.argtypes, lib.lc_prem_scan.restype = [p, p, z, z, p, p, z, d, d, p, z, d, i64, d, p, p, i], i
+    lib.lc_prem_leg.argtypes, lib.lc_prem_leg.restype = [p, z, z, p, p, z, z, d, d, p], i
     lib.lc_with_carry.argtypes, lib.lc_with_carry.restype = [p, p, z, i, i, p], None
     lib.lc_row.argtypes, lib.lc_row.restype = [p, p, z, p, z, p, z], i64
     lib.lc_np_sum.argtypes, lib.lc_np_sum.restype = [p, z], d
@@ -152,6 +154,33 @@ def vwap(tp, v, nb, out):
 def ltp_rows(closes, out):
     """sim.ltp_rows on a (strikes, minutes) float32 view of a chain's closes"""
     LIB.lc_ltp_rows(_addr(closes), closes.shape[0], closes.strides[0] // 4, closes.strides[1] // 4, closes.shape[1], _addr(out))
+
+
+PREM_HB, PREM_TRK = 64, 14                         # prem.rs HB / TRK
+PREM_F = 5 + PREM_HB + 2 * PREM_TRK + 2            # prem.rs F: the numbers kept per group
+
+
+def prem_scan(chain, strikes, spot, fut, cp, step, lot, bands, half, off_max, stuck, acc_a, acc_b=None):
+    """one day · one expiry · one side of the chain → added into acc_a (and acc_b) — prem.rs lc_prem_scan"""
+    chain = np.ascontiguousarray(chain, np.float32)
+    strikes, bands = np.ascontiguousarray(strikes, np.float64), np.ascontiguousarray(bands, np.float64)
+    spot = np.ascontiguousarray(spot, np.float64)
+    fut = None if fut is None else np.ascontiguousarray(fut, np.float64)
+    st = LIB.lc_prem_scan(_addr(chain), _addr(strikes), chain.shape[0], chain.shape[2], _addr(spot), None if fut is None else _addr(fut),
+                          int(cp), float(step), float(lot), _addr(bands), len(bands), float(half), int(off_max), float(stuck),
+                          _addr(acc_a), None if acc_b is None else _addr(acc_b), int(acc_b is not None))
+    if st != 0:
+        raise ValueError(f"prem_scan status {st}")
+
+
+def prem_leg(close, spot, fut, m0, m1, cp_sign, stuck):
+    """one trade leg's held minutes → (2 · PREM_TRK) tracking sums against the index and the futures — prem.rs lc_prem_leg"""
+    out = np.zeros(2 * PREM_TRK, np.float64)
+    spot = np.ascontiguousarray(spot, np.float64)
+    fut = None if fut is None else np.ascontiguousarray(fut, np.float64)
+    st = LIB.lc_prem_leg(_addr(close), close.strides[0] // 4, close.shape[0], _addr(spot), None if fut is None else _addr(fut),
+                         int(m0), int(m1), float(cp_sign), float(stuck), _addr(out))
+    return out if st == 0 else None
 
 
 def with_carry(today, yday, ci, always, out):

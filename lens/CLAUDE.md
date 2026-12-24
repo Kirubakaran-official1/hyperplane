@@ -5401,3 +5401,35 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
     and the pick ₹300 on this week's expiry. Q731 (BANKNIFTY PE, a NIFTY pair: from Jan 2024): ₹550 on its own monthly expiry, best over the
     history ₹650. Tests: `pf_deep.py` (API: one set per stored expiry, the pick = the rule, never an ended expiry, years add up to all;
     Q / LEG / RG / DEEP), `premfind_ui.py` (30 checks).
+- **Round 4: the real best premium, not the dearest** (2026-12-24, owner on O2923 — Q737 BANKNIFTY CE: "it shows ₹650 / ₹700 … now it always
+  leverages the higher premium … go through all the expiries and all the ±40 / ±20 strikes … fills lots of lots in very little time, tracks the
+  index — spot and futures, both — and does not hunt the stop loss … where the liquidity lies … use the math … the Rust engine completely … keep
+  the UI very simple"):
+  - **Why it picked ₹640 – 700:** the pick was the most profit after liquidity — a dearer premium makes more ₹ a point (BANKNIFTY: 6 months'
+    profit ₹7,342 at ₹100 → ₹40,048 at ₹640), and the liquidity score was 95 – 100 for every BANKNIFTY premium, so it never separated them.
+  - **Rust** (`core/src/prem.rs`, core VERSION 33): `lc_prem_scan` — one day · one expiry · one side, every stored strike, every minute →
+    sums per group (the candidate premiums ± half a step, then the strike places ATM ± `OFF_MAX` 40): minutes, minutes with a trade, lots,
+    OI, a log histogram of lots a minute (bin = ⌊4·log2(1 + lots)⌋), tracking sums against the index AND the futures (n, Σx, Σy, Σxx, Σyy, Σxy,
+    up / down split, a minute's lag, big / stuck moves), Σ premium, Σ place. A minute counts with the price and place held into it (the
+    minute before); no trade → the price stays. `lc_prem_leg` — a trade leg's held minutes → the same tracking sums (spot + futures); it replaced
+    the per-trade numpy working (`Liq.leg`; the numpy path stays the backup without the core). x is signed by the option's own direction
+    (CE: index up); a sold leg reads up / down swapped (`track_of(T, sell)`). Gate `pf4_unit.py` (real chains): scan and leg sums = a plain
+    step-by-step working.
+  - **Engine** (`premfind.scan`, `choose`, `checks`): per expiry the market scan over all its dates (whole + latest 6 months) →
+    `row.market`; four marks, 25 % each, on FIXED scales (a first try ranked the premiums against each other — the tiny BANKNIFTY differences
+    then decided and ₹600 won again): **fills** = log(1 + lots a minute) ÷ log(1 + `FILL_HEAD` 20 × the quant's lots) × minutes with a
+    trade · **tracks** = mean of the index and futures correlation × (1 − stuck share), 50 % → 90 % · **stop hunting** = 0.6 × falls ÷ rises
+    speed (0.9× full … 1.3× none) + 0.4 × early stops (60 % = none) · **earns** = against the best premium tried: ₹ after liquidity per ₹100 of
+    premium (`rop`, latest 6 months and whole) and profit ÷ worst fall (`pdd`) — never ₹ alone. Gates (tier 1): whole and 6-month profit after
+    liquidity > 0, ≥ 10 trades lately, the quant's lots fill within a minute (median pace) with ≥ 50 % minutes traded; tier 2 drops the 6-month
+    profit and the fill; tier 3 = the best of the rest. `best_whole` = the same on the whole period ("best over all of history"). Between
+    expiries the same marks on their picks (ties → the quant's own). Month / year / 1-3-month bests = the most earned per ₹100 (`best_of`).
+  - **O2923's setup again** (laptop, one-off container, 53 s for 31 premiums × 3 expiries incl. the scans): this month's expiry → **₹320**
+    (fills in ~2 s · moves with index 76.5 % · futures 69.5 % · falls 1.03× · ₹5.98 per ₹100 lately, ₹8.90 all), best over all history ₹420;
+    was ₹600 – 700. Liquidity peaks at the ATM (~234 lots a minute), ITM beyond 8 strikes ~0.
+  - **Page** (report `v: 4`): `#pf-best` with the four ✓ / ✗ lines (`#pf-checks`) + best over all of history + the marks; `#pf-sets` (pick,
+    checks met, lots a minute, moves with index, ₹ per ₹100); **How the premiums compare** `#pf-cmp` (score bar, lots a minute, your order fills
+    in, index · futures, falls ÷ rises, ₹ per ₹100 6 m / all, profit, Use); **Where the liquidity lies** `#pf-liq` (bars of lots a minute by
+    premium — the best green — or by strike place ITM / ATM / OTM, `#pf-liq-by`; hover = lots, a slow minute, minutes traded, tracking, OI);
+    everything earlier (tiles, 5 chart tabs, the full table, years, where it sits) under the closed `#pf-more` "More detail". Older reports show
+    as before. Tests: `pf4_unit.py`, `pf4_run.py` (JOB=…, read-only), `pf_deep.py`, `premfind_ui.py` (+ round 4 checks).

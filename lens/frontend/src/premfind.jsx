@@ -222,12 +222,72 @@ const ext = (rows, f, hi, fmt) => {
 const secsTxt = v => (v < 1 ? "under 1 s" : `about ${v} s`);
 const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Follows the index"], ["stop", "Stop loss"], ["trend", "Trend over time"]];
 
+// round 4 (owner 2026-12-24: "the best high-liquid premium — fills lots of lots in very little time, tracks the index (spot and futures), does not hunt
+// the stop loss … where the liquidity lies … keep the UI very simple, the graphs and data are still confusing"): the best card with four ✓ / ✗ lines,
+// one comparison table, one liquidity chart; the earlier charts and the full table stay under "More detail".
+const PARTS = [["fill", "Fills"], ["track", "Tracks"], ["hunt", "Stops"], ["earn", "Earns"]];
+const Checks = ({ items }) => <ul className="pf-checks" id="pf-checks">{(items || []).map(c => <li key={c.k} data-k={c.k} data-ok={c.ok ? 1 : 0} className={c.ok ? "pf-ck-y" : "pf-ck-n"}>
+  <i aria-hidden="true">{c.ok ? "✓" : "✗"}</i><div><b>{c.label}</b><span>{c.text}</span></div></li>)}</ul>;
+const fmtN = v => (v == null ? "—" : v >= 100 ? Math.round(v).toLocaleString("en-IN") : v);
+const rs = v => (v == null ? "—" : inr(Math.round(v)));            // whole rupees in the compact tables
+function CmpTable({ P, nowP, busy, use }) {
+  const rows = P.rows.filter(r => r.best);
+  const rb = r => (r.best || {}).raw || {};
+  return (<div className="tw pf-tw" id="pf-cmp"><table className="t"><thead><tr><th>Premium</th><th title="25 % each: fills · tracks · stop losses · earns">Score</th>
+    <th className="num" title="median contracts (in lots) traded a minute at this premium, every stored strike — latest 6 months">Lots a minute</th>
+    <th className="num" title="your lots, at that pace">Your order fills in</th>
+    <th className="num" title="how closely the premium moved with the index · with the futures, minute by minute (100 % = always together)">Moves with index · futures</th>
+    <th className="num" title="how fast it falls when the index turns against your leg ÷ how fast it rises when it helps: above 1 = it hunts stop losses">Falls ÷ rises</th>
+    <th className="num" title="₹ earned after the cost of thin trading, per ₹100 of premium · latest 6 months / all history">₹ per ₹100 · 6 m / all</th>
+    <th className="num" title="profit after the cost of thin trading · latest 6 months / all history">Profit · 6 m / all</th><th/></tr></thead>
+    <tbody>{rows.map(r => { const b = rb(r), sc = r.best.score, pool = r.best.pool;
+      return (<tr key={r.premium} data-p={r.premium} className={r.premium === P.recommended ? "pf-rec-row" : ""}>
+        <td style={{ whiteSpace: "nowrap" }}><b>₹{r.premium}</b>{r.premium === P.recommended && <span className="chip pf-chip">best</span>}{r.premium === nowP && <span className="chip">now</span>}</td>
+        <td title={pool ? PARTS.map(([k, l]) => `${l} ${r.best.parts[k]}`).join(" · ") : "did not pass the checks (profit after liquidity, enough trades, fills within a minute)"}>
+          {pool ? <span className="pf-sbar"><i style={{ width: `${sc}%` }}/><em>{Math.round(sc)}</em></span> : <span className="muted small">not eligible</span>}</td>
+        <td className="num">{fmtN(b.lpm)}</td><td className="num">{b.secs == null ? "—" : b.secs < 1 ? "under 1 s" : b.secs >= 60 ? `${Math.round(b.secs / 6) / 10} min` : `${b.secs} s`}</td>
+        <td className="num">{b.corr != null ? `${b.corr}%` : "—"} · {b.corr_f != null ? `${b.corr_f}%` : "—"}</td>
+        <td className={`num${b.ratio > 1.1 ? " down" : ""}`}>{b.ratio != null ? `${b.ratio}×` : "—"}</td>
+        <td className="num">{b.rop != null ? `₹${b.rop}` : "—"} / {b.rop_whole != null ? `₹${b.rop_whole}` : "—"}</td>
+        <td className="num" style={{ whiteSpace: "nowrap" }}><b className={r.recent.profit_after >= 0 ? "up" : "down"}>{rs(r.recent.profit_after)}</b> / {rs(r.whole.profit_after)}</td>
+        <td><button type="button" className="ghost sm" disabled={busy} onClick={() => use(r.premium)}>Use</button></td></tr>); })}</tbody></table></div>);
+}
+function LiqChart({ P }) {
+  const [by, setBy] = useState("premium");
+  const m = P.market; if (!m) return null;
+  const pick = P.recommended;
+  const items = by === "premium" ? m.bands.map(b => ({ key: b.premium, label: `₹${b.premium}`, g: b.recent || b.whole, hi: b.premium === pick }))
+    : m.places.filter(x => Math.abs(x.off) <= (P.off_max || 40)).map(x => ({ key: x.off, label: posTxt(x.off), g: x.recent || x.whole, hi: false, place: true }));
+  const ok = items.filter(it => it.g);
+  if (ok.length < 2) return <p className="muted small">Not enough market data to draw it.</p>;
+  const n = ok.length, top = Math.max(1, ...ok.map(it => it.g.lpm || 0)), y1 = niceMax(top * 1.05);
+  const peak = ok.reduce((a, it) => ((it.g.lpm || 0) > (a.g.lpm || 0) ? it : a), ok[0]);
+  const tip = i => { const it = ok[i], g = it.g; return { title: it.place ? `${it.label} · premium about ₹${fmtN(g.premium)}` : `${it.label} premium${it.hi ? " · the best" : ""}`, rows: [
+    ["Lots traded a minute (median)", fmtN(g.lpm)], ["A slow minute (1 in 4)", fmtN(g.lpm_lo)], ["Minutes with a trade", `${g.traded}%`],
+    it.place ? null : ["Usually sits at", posTxt(Math.round(g.place))], ["Moves with index · futures", `${g.corr ?? "—"}% · ${g.corr_f ?? "—"}%`],
+    ["Falls ÷ rises", g.ratio != null ? `${g.ratio}×` : "—"], g.oi != null ? ["Open interest (lots)", fmtN(g.oi)] : null] }; };
+  const draw = (W, H, hi) => { const X = i => colX(i, n, W), Y = v => PAD.t + (H - PAD.t - PAD.b) * (1 - v / y1), bw = Math.max(3, Math.min(26, (W - PAD.l - PAD.r) / n * 0.72));
+    return (<>{yGrid(tickList(0, y1), Y, W, v => fmtN(Math.round(v * 10) / 10))}{xLabels(n, W, i => ok[i].label, H)}
+      {ok.map((it, i) => <rect key={it.key} x={X(i) - bw / 2} y={Y(it.g.lpm || 0)} width={bw} height={Math.max(1, Y(0) - Y(it.g.lpm || 0))} rx="3"
+        fill={it.hi ? "var(--long)" : it.place && it.key === 0 ? "var(--c2)" : "var(--c1)"} opacity={hi == null || hi === i ? 1 : 0.55}/>)}
+      {ok.map((it, i) => (n <= 16 || it.hi || it === peak) && <text key={`t${it.key}`} x={X(i)} y={Y(it.g.lpm || 0) - 6} textAnchor="middle" fontSize="11.5" fill="var(--t2)">{fmtN(it.g.lpm)}</text>)}</>); };
+  return (<div className="pf-liq" id="pf-liq">
+    <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+      <h4 style={{ margin: 0 }}>Where the liquidity lies</h4>
+      <span className="seg sm" id="pf-liq-by">{[["premium", "By premium"], ["place", "By strike (ITM / ATM / OTM)"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={by === k ? "on" : ""} onClick={() => setBy(k)}>{l}</button>)}</span></div>
+    <p className="muted small" id="pf-liq-say" style={{ margin: 0 }}>Every stored strike and every minute of {P.label ? P.label.toLowerCase() : "this expiry"} · latest 6 months ({fmtN(m.days)} days scanned in all).
+      Most traded: <b>{peak.label}</b> with {fmtN(peak.g.lpm)} lots a minute.</p>
+    <HoverChart id="pf-liq-c" label="Lots traded a minute" n={n} tip={tip} draw={draw}/>
+    <Legend items={[{ label: "lots traded a minute (median)", color: "var(--c1)", bar: true }, ...(by === "premium" && pick != null ? [{ label: "the best premium", color: "var(--long)", bar: true }] : []),
+      ...(by === "place" ? [{ label: "ATM", color: "var(--c2)", bar: true }] : [])]}/></div>);
+}
+
 export function PremReport({ job, q }) {
   const P0 = job.result.premfind, base = job.strategy.base, sets = P0.sets || null, B = P0.best;
   const [si, setSi] = useState(P0.best_set ?? 0);
   const P = sets ? { ...P0, ...sets[si] } : P0;                    // the expiry on screen (the deep search: one set per expiry)
   const [chart, setChart] = useState("liq"), [grid, setGrid] = useState(false), [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
-  const rec = P.rows.find(r => r.premium === P.recommended), cur = P.current;
+  const rec = P.rows.find(r => r.premium === P.recommended), cur = P.current, v4 = P0.v === 4;
   const nowP = P.now && P.now.by === "premium" ? +P.now.premium : null;
   const SUB = { secs: "speed", corr: "track", per100: "track", stuck: "track", sl: "stop", early: "stop" };
   const val = (r, k) => (k === "premium" ? r.premium : k === "paid" ? r[per].premium : SUB[k] ? v2(r, per, SUB[k], k) : r[per][k]);
@@ -248,31 +308,7 @@ export function PremReport({ job, q }) {
     return <><td className="num">{sp == null ? "—" : sp < 1 ? "< 1" : sp}</td><td className="num">{nz(tk.corr)}</td>
       <td className="num" title={tk.with != null ? `with you ₹${tk.with} · against you ₹${tk.against} per 100 points` : ""}>{nz(tk.per100)}</td><td className="num">{nz(tk.stuck)}</td>
       <td className="num">{nz(st.sl)}</td><td className="num">{nz(st.early)}</td></>; };
-  return (<>
-    <div className="card c-pad" id="pf-rep">
-      <div className="c-h"><h3>Premium Finder · {P.leg}{sets && sets.length > 1 ? ` · ${P.label}` : ""}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
-      {B && <div className={`pf-best${B.ok ? "" : " weak"}`} id="pf-best">
-        <div className="pf-best-main"><span>The best {P0.cp || ""} premium</span><b id="pf-best-p">₹{B.premium}</b>
-          {sets && sets.length > 1 && <em id="pf-best-k">{B.label}</em>}</div>
-        <div className="pf-best-facts">
-          <div><span>Best now (latest 6 months)</span><b>{B.now != null ? `₹${B.now}` : "—"}</b></div>
-          <div><span>Best over all of history</span><b id="pf-best-hist">{B.whole != null ? `₹${B.whole}` : "—"}</b><small>{B.from} → {B.to}</small></div>
-          <div><span>Its profit after liquidity</span><b>{inr(B.recent_profit)}</b><small>latest 6 months · all {inr(B.whole_profit)}</small></div>
-          <div><span>Liquidity now</span><b>{B.score}</b><small>{B.grade}</small></div>
-        </div>
-        <div className="pf-best-go"><button type="button" className="primary" id="pf-use-best" disabled={busy} onClick={() => use(B.premium, B.kind)}>Use ₹{B.premium} as a new quant</button>
-          <Info label="How the best premium is chosen">On every expiry: the premium that is liquid now (score 65+) and over all its stored history (55+), earns after
-            liquidity over the whole history, and earns the most after liquidity in the latest 6 months. Then, between the expiries, the one that earns the most in
-            the latest 6 months. {B.ok ? "" : "No premium met all of it — this is the most liquid one."}</Info></div>
-      </div>}
-      {sets && sets.length > 1 && <div className="tw" id="pf-sets"><table className="t"><thead><tr><th>Expiry</th><th>Stored</th><th className="num">Best now</th>
-        <th className="num">Best over its history</th><th className="num">Its pick</th><th className="num">Its profit after liquidity · 6 months / all</th></tr></thead>
-        <tbody>{sets.map((x, k) => { const r = x.rows.find(y => y.premium === x.recommended);
-          return (<tr key={k} data-k={x.kind} className={`${k === si ? "on" : ""}${k === P0.best_set ? " pf-rec-row" : ""}`} style={{ cursor: "pointer" }} onClick={() => setSi(k)}>
-            <td><b>{x.label}</b>{k === P0.best_set && <span className="chip pf-chip">best</span>}{x.kind === P0.own_kind && <span className="muted small"> · your quant's</span>}</td>
-            <td className="muted small" style={{ whiteSpace: "nowrap" }}>{x.from.slice(0, 7)} → {x.to.slice(0, 7)}{x.ended && <b className="warn"> · data ended — not a choice for now</b>}</td><td className="num">{x.trend.m6 != null ? `₹${x.trend.m6}` : "—"}</td><td className="num">{x.trend.whole != null ? `₹${x.trend.whole}` : "—"}</td>
-            <td className="num"><b>{x.recommended != null ? `₹${x.recommended}` : "—"}</b></td><td className="num">{r ? `${inr(r.recent.profit_after)} / ${inr(r.whole.profit_after)}` : "—"}</td></tr>); })}</tbody></table>
-        <p className="muted small" style={{ margin: "4px 0 0" }}>Click an expiry to see its numbers below.</p></div>}
+  const oldBody = (<>
       <div className="pf-tiles">
         <div className="ok" id="pf-rec"><span>Recommended premium</span><b>{rec ? `₹${rec.premium}` : "—"}</b>
           <small>{rec ? <>latest 6 months {G(rec.recent.grade)} ({rec.recent.score}) · whole {G(rec.whole.grade)} ({rec.whole.score}) · usually <b id="pf-rec-where">{posTxt((rec.recent.where || rec.whole.where || {}).typical)}</b></> : "none"}</small></div>
@@ -281,10 +317,9 @@ export function PremReport({ job, q }) {
         <div><span>Filled in the minute · recommended / now</span><b>{rec ? pct(rec.recent.fill) : "—"} / {pct(cur.recent.fill)}</b><small>entry and exit minute both traded · latest 6 months</small></div>
         <div><span>Profit after liquidity · recommended / now</span><b>{rec ? inr(rec.recent.profit_after) : "—"} / {inr(cur.recent.profit_after)}</b><small>latest 6 months · whole {rec ? inr(rec.whole.profit_after) : "—"} / {inr(cur.whole.profit_after)}</small></div>
       </div>
-      <p className="note" id="pf-why" style={{ margin: 0 }}>{P.why}</p>
       {P.trend && <div className="pf-trend" id="pf-trend"><span>Best premium now</span>
         {[["m1", "latest 1 month"], ["m3", "latest 3 months"], ["m6", "latest 6 months"]].map(([k, l]) => <b key={k} data-k={k}>{P.trend[k] != null ? `₹${P.trend[k]}` : "—"}<small>{l}</small></b>)}
-        <Info label="About the best premium now">Over each window: the liquid premium (score 65 or more) with the most profit after liquidity, with at least 3 trades in it.
+        <Info label="About the best premium now">Over each window: among the liquid premiums (score 65 or more) that made money after liquidity with at least 3 trades, the one that earned the most per ₹100 of premium.
           A premium that was best years ago may not be the best today — the timeline under "Trend over time" shows each month's.</Info></div>}
       {P.years && P.years.length > 0 && <div className="pf-years" id="pf-years"><span>Best premium by year</span>
         {P.years.map(y => { const r = y.best != null ? rowAt(y.rows, y.best) || [] : [];
@@ -326,7 +361,7 @@ export function PremReport({ job, q }) {
             return { title: `₹${r.premium} premium`, rows: [["Trades", n], ["Stop loss hit", t.n_sl != null ? `${t.n_sl} of ${n} · ${t.sl}%` : "—"],
               ["Early stops", t.n_sl ? `${t.n_early} of ${t.n_sl}${t.early != null ? ` · ${t.early}%` : ""}` : "—"], ["Trailing stop hit", pct(t.tsl)]] }; }}/></>}
       {chart === "trend" && <><Stats id="pf-s-trend" items={[]}
-          info="Each dot = the best premium of that month (liquid, the most profit after liquidity, 2 trades or more); the last three months are green. One month alone jumps around — follow the orange 3-month line."/>
+          info="Each dot = the best premium of that month (liquid, profitable after liquidity, the most earned per ₹100 of premium, 2 trades or more); the last three months are green. One month alone jumps around — follow the orange 3-month line."/>
         <Timeline P={P}/></>}
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="seg sm" id="pf-per">{[["recent", "Latest 6 months"], ["whole", "Whole period"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={per === k ? "on" : ""} onClick={() => setPer(k)}>{l}</button>)}</span>
@@ -336,7 +371,6 @@ export function PremReport({ job, q }) {
           minute's high – low range at each fill, more for a big order against that minute's volume, three times when nothing traded) — the backtest's own slippage is in it too.</Info>
         {rec && <button type="button" className="primary sm" id="pf-use-rec" disabled={busy} onClick={() => use(rec.premium)}>Use ₹{rec.premium} as a new quant</button>}
       </div>
-      {err && <div className="err-box" role="alert">{err}</div>}
       <div className="tw pf-tw"><table className="t" id="pf-t"><thead><tr>
         {th("premium", "Premium")}<th title="Where its contracts sat from the ATM (the index at your signal, rounded to the strike step): the usual place, then the middle 80 % of your trades">Where it sits</th>{th("score", "Liquidity")}{th("fill", "Filled in the minute", "entry and exit minute both traded")}{th("alive", "Alive while held", "share of the held minutes with a trade")}
         {th("depth", "Depth × your qty", "median contracts traded a minute ÷ your quantity")}{th("oi", "OI × your qty")}{th("paid", "Paid (median)", "the median premium paid at the entry")}
@@ -360,6 +394,51 @@ export function PremReport({ job, q }) {
       <div className="row"><button type="button" className="ghost sm" id="pf-where-btn" aria-expanded={grid} onClick={() => setGrid(!grid)}>{grid ? "Hide" : "Show"} where each premium sits (ITM / ATM / OTM)</button>
         <span className="muted small">The share of your trades whose contract sat at each place from the ATM — {per === "recent" ? "latest 6 months" : "whole period"}.</span></div>
       {grid && <WhereGrid rows={P.rows} cur={cur} per={per} rec={P.recommended}/>}
+  </>);
+  return (<>
+    <div className="card c-pad" id="pf-rep">
+      <div className="c-h"><h3>Premium Finder · {P.leg}{sets && sets.length > 1 ? ` · ${P.label}` : ""}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
+      {B && <div className={`pf-best${B.ok ? "" : " weak"}`} id="pf-best">
+        <div className="pf-best-main"><span>The best {P0.cp || ""} premium</span><b id="pf-best-p">₹{B.premium}</b>
+          {sets && sets.length > 1 && <em id="pf-best-k">{B.label}</em>}</div>
+        {v4 ? <div className="pf-best-mid"><Checks items={B.checks}/>
+          <p className="muted small" style={{ margin: 0 }} id="pf-best-more">Best over all of history: <b id="pf-best-hist">{B.whole != null ? `₹${B.whole}` : "—"}</b> ({B.from} → {B.to}) · your quant now: {strikeTxt(P0.now)}
+            {B.parts && <> · score {Math.round(B.score)} ({PARTS.map(([k, l]) => `${l.toLowerCase()} ${B.parts[k]}`).join(", ")})</>}</p></div>
+        : <div className="pf-best-facts">
+          <div><span>Best now (latest 6 months)</span><b>{B.now != null ? `₹${B.now}` : "—"}</b></div>
+          <div><span>Best over all of history</span><b id="pf-best-hist">{B.whole != null ? `₹${B.whole}` : "—"}</b><small>{B.from} → {B.to}</small></div>
+          <div><span>Its profit after liquidity</span><b>{inr(B.recent_profit)}</b><small>latest 6 months · all {inr(B.whole_profit)}</small></div>
+          <div><span>Liquidity now</span><b>{B.score}</b><small>{B.grade}</small></div>
+        </div>}
+        <div className="pf-best-go"><button type="button" className="primary" id="pf-use-best" disabled={busy} onClick={() => use(B.premium, B.kind)}>Use ₹{B.premium} as a new quant</button>
+          {v4 ? <Info label="How the best premium is chosen">Every premium tried is backtested with your quant, and the market itself is scanned: every stored strike, every minute
+            of each expiry. Each premium gets four marks (25 % each, on fixed scales): <b>fills</b> — lots traded a minute at that premium (full marks at 20 × your lots) and the
+            minutes with a trade; <b>tracks</b> — how closely it moved with the index and the futures (50 % → 90 %), less the minutes it stayed stuck; <b>stop losses</b> — how
+            much faster it falls when the index turns against you than it rises when it helps (0.9× = full, 1.3× = none), and the stop losses hit while the index had barely
+            moved; <b>earns</b> — rupees after the cost of thin trading per ₹100 of premium (latest 6 months and all history) and profit ÷ worst fall, against the best premium
+            tried. Never rupees alone — a dearer premium always makes more rupees a point. Only premiums that earn after liquidity in both periods, have enough trades and fill your lots
+            within a minute can be the best. Between expiries the same four marks decide. {B.ok ? "" : "No premium met every condition — this is the best of the rest."}</Info>
+          : <Info label="How the best premium is chosen">On every expiry: the premium that is liquid now (score 65+) and over all its stored history (55+), earns after
+            liquidity over the whole history, and earns the most after liquidity in the latest 6 months. Then, between the expiries, the one that earns the most in
+            the latest 6 months. {B.ok ? "" : "No premium met all of it — this is the most liquid one."}</Info>}</div>
+      </div>}
+      {sets && sets.length > 1 && <div className="tw" id="pf-sets"><table className="t"><thead><tr><th>Expiry</th><th>Stored</th>{v4 ? <><th className="num">Its pick</th>
+        <th className="num">Checks met</th><th className="num">Lots a minute</th><th className="num">Moves with index</th><th className="num">₹ per ₹100 · 6 m</th></> : <><th className="num">Best now</th>
+        <th className="num">Best over its history</th><th className="num">Its pick</th></>}<th className="num">{v4 ? "Profit · 6 m / all" : "Its profit after liquidity · 6 months / all"}</th></tr></thead>
+        <tbody>{sets.map((x, k) => { const r = x.rows.find(y => y.premium === x.recommended), b = ((r || {}).best || {}).raw || {};
+          return (<tr key={k} data-k={x.kind} className={`${k === si ? "on" : ""}${k === P0.best_set ? " pf-rec-row" : ""}`} style={{ cursor: "pointer" }} onClick={() => setSi(k)}>
+            <td><b>{x.label}</b>{k === P0.best_set && <span className="chip pf-chip">best</span>}{x.kind === P0.own_kind && <span className="muted small"> · your quant's</span>}</td>
+            <td className="muted small" style={{ whiteSpace: "nowrap" }}>{x.from.slice(0, 7)} → {x.to.slice(0, 7)}{x.ended && <b className="warn"> · data ended — not a choice for now</b>}</td>
+            {v4 ? <><td className="num"><b>{x.recommended != null ? `₹${x.recommended}` : "—"}</b></td><td className="num">{x.checks ? `${x.checks.filter(c => c.ok).length} of 4` : "—"}</td>
+              <td className="num">{fmtN(b.lpm)}</td><td className="num">{b.corr != null ? `${b.corr}%` : "—"}</td><td className="num">{b.rop != null ? `₹${b.rop}` : "—"}</td></>
+            : <><td className="num">{x.trend.m6 != null ? `₹${x.trend.m6}` : "—"}</td><td className="num">{x.trend.whole != null ? `₹${x.trend.whole}` : "—"}</td>
+            <td className="num"><b>{x.recommended != null ? `₹${x.recommended}` : "—"}</b></td></>}<td className="num" style={{ whiteSpace: "nowrap" }}>{r ? (v4 ? `${rs(r.recent.profit_after)} / ${rs(r.whole.profit_after)}` : `${inr(r.recent.profit_after)} / ${inr(r.whole.profit_after)}`) : "—"}</td></tr>); })}</tbody></table>
+        <p className="muted small" style={{ margin: "4px 0 0" }}>Click an expiry to see its numbers below.</p></div>}
+      <p className="note" id="pf-why" style={{ margin: 0 }}>{P.why}</p>
+      {v4 && <><h4 style={{ margin: "4px 0 0" }}>How the premiums compare <span className="muted small">· {P.label || ""} · latest 6 months unless it says all</span></h4>
+        <CmpTable P={P} nowP={nowP} busy={busy} use={use}/><LiqChart P={P}/></>}
+      {err && <div className="err-box" role="alert">{err}</div>}
+      {v4 ? <details className="pf-more" id="pf-more"><summary>More detail — every number per premium, the charts by trade, year by year</summary><div className="pf-more-in">{oldBody}</div></details> : oldBody}
     </div>
   </>);
 }
