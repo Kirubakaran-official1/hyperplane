@@ -5370,3 +5370,11 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
     Early SL % (sortable). Found on the laptop: Q732 (NIFTY CE) ₹300 – 400 follow the index best (~89 %, ~₹85 per 100 points) with the fewest
     stops and almost no early ones; ₹100: SL 33 %, early 43 %; deep ITM ₹600 fills in ~3 s but sits stuck 10.5 % of the minutes; Q811's cheaper
     premiums track worse. Tests: `premfind_ui.py` (23 checks), `pf_r2.py` (the numbers on Q732 / Q811), `pf_shots.py` (screenshots).
+  - **Easier to read** (same day, owner: "I can't even understand how to read the data … bring the mouse pointer hover … don't clutter it"): every
+    chart is drawn at the page's real width (`useWidth`, ResizeObserver; was a scaled 760-wide picture whose axis labels ran into the bars) by
+    one `HoverChart`: a pointer or a finger over a premium's column lights it and shows a card with that premium's numbers in words and counts
+    ("Stop loss hit 2 of 28 · 7.1 %", "Early stops 0 of 2", "For 100 index points ₹85 · going your way ₹88 · against you ₹83", "Time to
+    fill under 1 s"); the card flips to the left near the right edge. Above each chart a short stats line (`Stats`, `ext`): the best and the
+    worst premium of that tab (Most / Least liquid · Fastest / Slowest fill · Follows the index best / Most stuck minutes · Fewest / Most stop
+    losses · Most early stops or "none") — one or two premiums by name, more as "N premiums, ₹a to ₹b". The long notes moved behind (i). Test
+    `pf_hover.py` (every tab: full width, the card on hover and gone on leaving, the stats line; WW=430 for a phone).

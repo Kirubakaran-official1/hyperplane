@@ -1,7 +1,7 @@
 // Premium Finder (owner 2026-12-24: "the most liquid premium finder — I give some nearest premium but I don't know if it was liquid or
 // illiquid … one more engine like the optimization, mutation, adjustment … go through all the premiums and bring the best, most liquid premium
 // for the recent regime"; chosen: the finder only, judged on the whole quant period AND the latest 6 months). Engine: backend/app/engine/premfind.py.
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, inr, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
 
@@ -90,75 +90,116 @@ function WhereGrid({ rows, cur, per, rec }) {
 
 const GRADE_CLS = { "Very liquid": "up", Liquid: "up", Thin: "warn", Illiquid: "down", "No data": "muted" };
 const pct = v => (v == null ? "—" : `${v}%`);
+// charts (owner 2026-12-24: "bring the mouse pointer hover to see the data … a better view to understand the data very easily … don't clutter it"):
+// drawn at the page's real width; a pointer (or a finger) over a premium lights its column and shows its numbers in a card; a short stats line above.
+function useWidth(ref) {
+  const [w, setW] = useState(760);
+  useEffect(() => {
+    const el = ref.current; if (!el) return undefined;
+    const ro = new ResizeObserver(([e]) => setW(Math.max(300, Math.round(e.contentRect.width))));
+    ro.observe(el); return () => ro.disconnect();
+  }, []);
+  return w;
+}
+const PAD = { l: 52, r: 16, t: 14, b: 32 };
+const colX = (i, n, W) => PAD.l + (W - PAD.l - PAD.r) * (i + 0.5) / n;
+function HoverChart({ id, label, n, H = 240, tip, draw }) {
+  const ref = useRef(null), W = useWidth(ref), [hi, setHi] = useState(null);
+  const step = (W - PAD.l - PAD.r) / Math.max(1, n);
+  const move = e => {
+    const b = e.currentTarget.getBoundingClientRect(), k = Math.floor((e.clientX - b.left - PAD.l) / step);
+    setHi(k >= 0 && k < n ? k : null);
+  };
+  const t = hi != null ? tip(hi) : null, x = hi != null ? colX(hi, n, W) : 0, flip = x > W - 250;
+  return (<div className="pf-plot" ref={ref}>
+    <svg width={W} height={H} id={id} className="pf-chart" role="img" aria-label={label} onPointerMove={move} onPointerDown={move} onPointerLeave={() => setHi(null)}>
+      {hi != null && <rect x={x - step / 2} y={PAD.t} width={step} height={H - PAD.t - PAD.b} rx="4" fill="var(--s2)"/>}
+      {draw(W, H, hi)}
+    </svg>
+    {t && <div className="pf-tip" role="status" style={flip ? { right: W - x + step / 2 + 6 } : { left: x + step / 2 + 6 }}>
+      <b>{t.title}</b>{t.rows.filter(Boolean).map(([l, v], k) => <div key={k}><span>{l}</span><em>{v}</em></div>)}</div>}
+  </div>);
+}
+// the x labels: every k-th column so that labels stay ≥ 58 px apart
+const xLabels = (n, W, text, H) => { const k = Math.max(1, Math.ceil(58 / ((W - PAD.l - PAD.r) / n)));
+  return Array.from({ length: n }, (_, i) => i).filter(i => i % k === 0).map(i => <text key={i} x={colX(i, n, W)} y={H - 10} textAnchor="middle" fontSize="12" fill="var(--t2)">{text(i)}</text>); };
+const yGrid = (ticks, Y, W, fmt) => ticks.map(v => <g key={v}><line x1={PAD.l} x2={W - PAD.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
+  <text x={PAD.l - 8} y={Y(v) + 4} textAnchor="end" fontSize="12" fill="var(--t2)">{fmt(v)}</text></g>);
+const niceMax = v => { const m = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(t => t >= v - 1e-9) || 10 * m; };
+const tickList = (y0, y1) => { const mant = y1 / 10 ** Math.floor(Math.log10(Math.max(y1, 1e-9))), parts = y0 === 0 && (Math.abs(mant - 2.5) < 1e-9 || Math.abs(mant - 5) < 1e-9) ? 5 : 4;
+  return Array.from({ length: parts + 1 }, (_, k) => y0 + k / parts * (y1 - y0)); };
+const Legend = ({ items }) => <div className="pf-legend">{items.map((it, k) => <span key={k}><i style={{ background: it.dash ? "none" : it.color, borderTop: it.dash ? `2px dashed ${it.color}` : "none",
+  height: it.bar ? 10 : it.dash ? 0 : 3, width: it.bar ? 10 : 18 }}/>{it.label}</span>)}</div>;
+
 function ScoreChart({ rows, rec, now }) {
-  const W = 760, H = 220, P = { l: 40, r: 14, t: 14, b: 34 };
   if (rows.length < 2) return null;
-  const xs = rows.map(r => r.premium), x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const X = v => P.l + (W - P.l - P.r) * (v - x0) / Math.max(1e-9, x1 - x0), Y = v => P.t + (H - P.t - P.b) * (1 - v / 100);
-  const line = k => rows.map((r, i) => `${i ? "L" : "M"}${X(r.premium).toFixed(1)},${Y(r[k].score).toFixed(1)}`).join(" ");
-  return (<svg viewBox={`0 0 ${W} ${H}`} className="pf-chart" id="pf-chart" role="img" aria-label="Liquidity score by premium">
-    {[0, 45, 65, 80, 100].map(v => <g key={v}><line x1={P.l} x2={W - P.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray={v && v < 100 ? "3 4" : ""}/>
-      <text x={P.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">{v}</text></g>)}
-    {rows.filter((_, i) => rows.length <= 12 || i % Math.ceil(rows.length / 12) === 0).map(r => <text key={r.premium} x={X(r.premium)} y={H - 14} textAnchor="middle" fontSize="11" fill="var(--t2)">₹{r.premium}</text>)}
-    {rec != null && <line x1={X(rec)} x2={X(rec)} y1={P.t} y2={H - P.b} stroke="var(--long)" strokeWidth="2" strokeDasharray="4 3"/>}
-    <path d={line("whole")} fill="none" stroke="var(--c2)" strokeWidth="2"/>
-    <path d={line("recent")} fill="none" stroke="var(--c1)" strokeWidth="2.4"/>
-    {rows.map(r => <circle key={r.premium} cx={X(r.premium)} cy={Y(r.recent.score)} r="3.5" fill="var(--c1)"><title>₹{r.premium} · latest 6 months {r.recent.score} ({r.recent.grade}) · whole {r.whole.score} ({r.whole.grade})</title></circle>)}
-    <text x={W - P.r} y={P.t + 10} textAnchor="end" fontSize="11.5" fill="var(--c1)" fontWeight="600">latest 6 months</text>
-    <text x={W - P.r} y={P.t + 25} textAnchor="end" fontSize="11.5" fill="var(--c2)" fontWeight="600">whole period</text>
-    {now != null && now >= x0 && now <= x1 && <text x={X(now)} y={P.t + 10} textAnchor="middle" fontSize="11" fill="var(--t2)">▼ now</text>}
-  </svg>);
+  const n = rows.length, Y = H => v => PAD.t + (H - PAD.t - PAD.b) * (1 - v / 100);
+  const tip = i => { const r = rows[i]; return { title: `₹${r.premium} premium${r.premium === rec ? " · recommended" : ""}${r.premium === now ? " · now" : ""}`, rows: [
+    ["Liquidity, latest 6 months", `${r.recent.score} · ${r.recent.grade}`], ["Liquidity, whole period", `${r.whole.score} · ${r.whole.grade}`],
+    ["Trades (6 months · whole)", `${r.recent.trades} · ${r.whole.trades}`], ["Profit after liquidity, 6 months", inr(r.recent.profit_after)]] }; };
+  const draw = (W, H, hi) => { const X = i => colX(i, n, W), y = Y(H), line = k => rows.map((r, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${y(r[k].score).toFixed(1)}`).join(" ");
+    const ri = rows.findIndex(r => r.premium === rec);
+    return (<>{yGrid([0, 45, 65, 80, 100], y, W, v => v)}{xLabels(n, W, i => `₹${rows[i].premium}`, H)}
+      {ri >= 0 && <line x1={X(ri)} x2={X(ri)} y1={PAD.t} y2={H - PAD.b} stroke="var(--long)" strokeWidth="2" strokeDasharray="4 3"/>}
+      <path d={line("whole")} fill="none" stroke="var(--c2)" strokeWidth="2"/><path d={line("recent")} fill="none" stroke="var(--c1)" strokeWidth="2.4"/>
+      {rows.map((r, i) => <circle key={i} cx={X(i)} cy={y(r.recent.score)} r={hi === i ? 5.5 : 3.5} fill="var(--c1)"/>)}</>); };
+  return (<><HoverChart id="pf-chart" label="Liquidity score by premium" n={n} tip={tip} draw={draw}/>
+    <Legend items={[{ label: "latest 6 months", color: "var(--c1)" }, { label: "whole period", color: "var(--c2)" }, ...(rec != null ? [{ label: "recommended", color: "var(--long)", dash: true }] : [])]}/></>);
 }
 
 // round 2 (owner 2026-12-24: "the premium that fills fastest … the premium that moves along with the spot … the SL hit ratio — a premium that
 // lags when the spot goes my way but falls first and hits the SL … the current trending premium … a proper graphical representation")
 const v2 = (r, per, a, b) => ((r[per] || {})[a] || {})[b];
-const niceMax = v => { const m = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(t => t >= v - 1e-9) || 10 * m; };
-const Legend = ({ items }) => <div className="pf-legend">{items.map((it, k) => <span key={k}><i style={{ background: it.dash ? "none" : it.color, borderTop: it.dash ? `2px dashed ${it.color}` : "none",
-  height: it.bar ? 10 : it.dash ? 0 : 3, width: it.bar ? 10 : 18 }}/>{it.label}</span>)}</div>;
-function LineChart({ id, rows, series, unit = "%", max, label }) {
-  const W = 760, H = 210, P = { l: 44, r: 14, t: 14, b: 34 };
-  const pts = series.map(sr => rows.map(r => [r.premium, sr.get(r)]).filter(([, y]) => y != null && isFinite(y)));
+function LineChart({ id, rows, series, unit = "%", max, label, tip }) {
+  const n = rows.length;
+  const pts = series.map(sr => rows.map((r, i) => [i, sr.get(r)]).filter(([, y]) => y != null && isFinite(y)));
   const ys = pts.flat().map(p => p[1]);
-  if (rows.length < 2 || !ys.length) return <p className="muted small">Not enough trades to draw it.</p>;
-  const xs = rows.map(r => r.premium), x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const y1 = max != null ? max : niceMax(Math.max(1, ...ys) * 1.05), y0 = Math.min(0, ...ys);
-  const X = v => P.l + (W - P.l - P.r) * (v - x0) / Math.max(1e-9, x1 - x0), Y = v => P.t + (H - P.t - P.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
-  const mant = y1 / 10 ** Math.floor(Math.log10(Math.max(y1, 1e-9))), parts = y0 === 0 && (Math.abs(mant - 2.5) < 1e-9 || Math.abs(mant - 5) < 1e-9) ? 5 : 4;
-  const ticks = Array.from({ length: parts + 1 }, (_, k) => y0 + k / parts * (y1 - y0));
-  return (<><svg viewBox={`0 0 ${W} ${H}`} className="pf-chart" id={id} role="img" aria-label={label}>
-    {ticks.map(v => <g key={v}><line x1={P.l} x2={W - P.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
-      <text x={P.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">{Math.round(v * 10) / 10}{unit}</text></g>)}
-    {rows.filter((_, i) => rows.length <= 12 || i % Math.ceil(rows.length / 12) === 0).map(r => <text key={r.premium} x={X(r.premium)} y={H - 14} textAnchor="middle" fontSize="11" fill="var(--t2)">₹{r.premium}</text>)}
-    {series.map((sr, k) => <g key={k}>
-      {sr.bar ? pts[k].map(([x, y]) => <rect key={x} x={X(x) - 9 + k * 10} y={Math.min(Y(y), Y(0))} width="9" height={Math.abs(Y(0) - Y(y))} rx="2" fill={sr.color}><title>₹{x} · {sr.label} {y}{unit}</title></rect>)
-        : <><path d={pts[k].map(([x, y], i) => `${i ? "L" : "M"}${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")} fill="none" stroke={sr.color} strokeWidth="2.2" strokeDasharray={sr.dash ? "6 4" : undefined}/>
-          {pts[k].map(([x, y]) => <circle key={x} cx={X(x)} cy={Y(y)} r="3.5" fill={sr.color}><title>₹{x} · {sr.label} {y}{unit}</title></circle>)}</>}</g>)}
-  </svg><Legend items={series}/></>);
+  if (n < 2 || !ys.length) return <p className="muted small">Not enough trades to draw it.</p>;
+  const y1 = max != null ? max : niceMax(Math.max(1, ...ys) * 1.05), y0 = Math.min(0, ...ys), ticks = tickList(y0, y1), nb = series.filter(s => s.bar).length;
+  const draw = (W, H, hi) => { const X = i => colX(i, n, W), Y = v => PAD.t + (H - PAD.t - PAD.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
+    const bw = Math.max(4, Math.min(24, (W - PAD.l - PAD.r) / n * 0.7 / Math.max(1, nb))); let b = -1;
+    return (<>{yGrid(ticks, Y, W, v => `${Math.round(v * 10) / 10}${unit}`)}{xLabels(n, W, i => `₹${rows[i].premium}`, H)}
+      {series.map((sr, k) => { if (sr.bar) b += 1; const bk = b;
+        return (<g key={k}>{sr.bar ? pts[k].map(([i, y]) => <rect key={i} x={X(i) - nb * bw / 2 + bk * bw + 1} y={Math.min(Y(y), Y(0))} width={bw - 2} height={Math.max(1, Math.abs(Y(0) - Y(y)))} rx="3" fill={sr.color} opacity={hi == null || hi === i ? 1 : 0.55}/>)
+          : <><path d={pts[k].map(([i, y], j) => `${j ? "L" : "M"}${X(i).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")} fill="none" stroke={sr.color} strokeWidth="2.2" strokeDasharray={sr.dash ? "6 4" : undefined}/>
+            {pts[k].map(([i, y]) => <circle key={i} cx={X(i)} cy={Y(y)} r={hi === i ? 5.5 : 3.5} fill={sr.color}/>)}</>}</g>); })}</>); };
+  return (<><HoverChart id={id} label={label} n={n} tip={i => tip(rows[i])} draw={draw}/><Legend items={series}/></>);
 }
 const rowAt = (rows, v) => rows[String(v)] || rows[Number.isInteger(v) ? `${v}.0` : String(v)];
 function Timeline({ P }) {
-  const tl = P.timeline || [], W = 760, H = 230, Pd = { l: 52, r: 14, t: 16, b: 38 };
+  const tl = P.timeline || [];
   if (tl.length < 2) return <p className="muted small">Not enough months.</p>;
-  const vals = P.values, pad = (Math.max(...vals) - Math.min(...vals)) * 0.06 || 1, y0 = Math.min(...vals) - pad, y1 = Math.max(...vals) + pad;
+  const vals = P.values, n = tl.length, pad = (Math.max(...vals) - Math.min(...vals)) * 0.06 || 1, y0 = Math.min(...vals) - pad, y1 = Math.max(...vals) + pad;
   // the 3-month best: the liquid premium (its months' average score ≥ 65) with the most profit after liquidity over this month and the two before
   const roll = tl.map((t, i) => { const win = tl.slice(Math.max(0, i - 2), i + 1); let best = null, bv = -Infinity;
     vals.forEach(v => { const xs = win.map(w => rowAt(w.rows, v)).filter(x => x && x[2] > 0); if (!xs.length) return;
-      const pa = xs.reduce((a, x) => a + (x[0] || 0), 0), sc = xs.reduce((a, x) => a + (x[1] || 0), 0) / xs.length, n = xs.reduce((a, x) => a + x[2], 0);
-      if (sc >= 65 && n >= 3 && pa > bv) { bv = pa; best = v; } }); return best; });
-  const X = i => Pd.l + (W - Pd.l - Pd.r) * i / Math.max(1, tl.length - 1), Y = v => Pd.t + (H - Pd.t - Pd.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
-  const line = tl.map((t, i) => (t.best != null ? [i, t.best] : null)).filter(Boolean);
-  return (<><svg viewBox={`0 0 ${W} ${H}`} className="pf-chart" id="pf-timeline" role="img" aria-label="The best premium of each month">
-    {vals.filter((_, i) => vals.length <= 8 || i % Math.ceil(vals.length / 8) === 0).map(v => <g key={v}><line x1={Pd.l} x2={W - Pd.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
-      <text x={Pd.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">₹{v}</text></g>)}
-    {tl.map((t, i) => (tl.length <= 14 || i % Math.ceil(tl.length / 14) === 0) && <text key={t.m} x={X(i)} y={H - 16} textAnchor="middle" fontSize="10.5" fill="var(--t2)">{t.m.slice(2)}</text>)}
-    <path d={line.map(([i, v], k) => `${k ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")} fill="none" stroke="var(--b2)" strokeWidth="1" strokeDasharray="3 3"/>
-    <path d={roll.map((v, i) => (v != null ? [i, v] : null)).filter(Boolean).map(([i, v], k) => `${k ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")} fill="none" stroke="var(--c2)" strokeWidth="2.6" id="pf-roll"/>
-    {tl.map((t, i) => t.best != null && <circle key={t.m} cx={X(i)} cy={Y(t.best)} r="4.5" fill={i >= tl.length - 3 ? "var(--long)" : "var(--c1)"}>
-      <title>{t.m} · best ₹{t.best} · {(rowAt(t.rows, t.best) || [])[2]} trades · after liquidity {inr((rowAt(t.rows, t.best) || [])[0])}{roll[i] != null ? ` · 3-month best ₹${roll[i]}` : ""}</title></circle>)}
-  </svg><Legend items={[{ label: "best premium of the month", color: "var(--c1)", bar: true }, { label: "the last three months", color: "var(--long)", bar: true },
-    { label: "3-month best (steadier)", color: "var(--c2)" }]}/></>);
+      const pa = xs.reduce((a, x) => a + (x[0] || 0), 0), sc = xs.reduce((a, x) => a + (x[1] || 0), 0) / xs.length, m = xs.reduce((a, x) => a + x[2], 0);
+      if (sc >= 65 && m >= 3 && pa > bv) { bv = pa; best = v; } }); return best; });
+  const tip = i => { const t = tl[i], b = t.best != null ? rowAt(t.rows, t.best) || [] : [];
+    return { title: t.m, rows: [["Best premium of the month", t.best != null ? `₹${t.best}` : "none (too few trades)"], t.best != null && ["Its trades", b[2]],
+      t.best != null && ["Its profit after liquidity", inr(b[0])], ["3-month best", roll[i] != null ? `₹${roll[i]}` : "—"]] }; };
+  const draw = (W, H, hi) => { const X = i => colX(i, n, W), Y = v => PAD.t + (H - PAD.t - PAD.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
+    const path = a => a.map((v, i) => (v != null ? [i, v] : null)).filter(Boolean).map(([i, v], k) => `${k ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+    const shown = vals.filter((_, i) => vals.length <= 8 || i % Math.ceil(vals.length / 8) === 0);
+    return (<>{yGrid(shown, Y, W, v => `₹${v}`)}{xLabels(n, W, i => tl[i].m.slice(2), H)}
+      <path d={path(tl.map(t => t.best))} fill="none" stroke="var(--b2)" strokeWidth="1" strokeDasharray="3 3"/>
+      <path d={path(roll)} fill="none" stroke="var(--c2)" strokeWidth="2.6" id="pf-roll"/>
+      {tl.map((t, i) => t.best != null && <circle key={t.m} cx={X(i)} cy={Y(t.best)} r={hi === i ? 6 : 4.5} fill={i >= n - 3 ? "var(--long)" : "var(--c1)"}/>)}</>); };
+  return (<><HoverChart id="pf-timeline" label="The best premium of each month" n={n} tip={tip} draw={draw}/>
+    <Legend items={[{ label: "best premium of the month", color: "var(--c1)", bar: true }, { label: "the last three months", color: "var(--long)", bar: true },
+      { label: "3-month best (steadier)", color: "var(--c2)" }]}/></>);
 }
+// the stats line above a chart: the best and the worst premium of that tab (ties: the first one, "+n tied")
+const Stats = ({ id, items, info }) => <div className="pf-stats" id={id}>{items.filter(Boolean).map(([l, v, s], k) => <div key={k}><span>{l}</span><b>{v}</b>{s && <small>{s}</small>}</div>)}
+  {info && <Info label="How to read it">{info}</Info>}</div>;
+// the premium(s) with the highest / lowest value: one or two by name, more as "N premiums" with their range under it
+const ext = (rows, f, hi, fmt) => {
+  const ok = rows.filter(r => f(r) != null && isFinite(f(r))); if (!ok.length) return ["—", null];
+  const v = ok.reduce((a, r) => (hi ? Math.max(a, f(r)) : Math.min(a, f(r))), f(ok[0])), same = ok.filter(r => f(r) === v);
+  if (same.length <= 2) return [same.map(r => `₹${r.premium}`).join(" · "), fmt(v)];
+  return [`${same.length} premiums`, `₹${same[0].premium} to ₹${same[same.length - 1].premium} · ${fmt(v)}`];
+};
+const secsTxt = v => (v < 1 ? "under 1 s" : `about ${v} s`);
 const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Follows the index"], ["stop", "Stop loss"], ["trend", "Trend over time"]];
 
 export function PremReport({ job, q }) {
@@ -202,25 +243,41 @@ export function PremReport({ job, q }) {
           A premium that was best years ago may not be the best today — the timeline under "Trend over time" shows each month's.</Info></div>}
       <div className="seg sm pf-ctabs" id="pf-ctabs" role="tablist">{CHART_TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={chart === k} data-c={k}
         className={chart === k ? "on" : ""} onClick={() => setChart(k)}>{l}</button>)}</div>
-      {chart === "liq" && <ScoreChart rows={P.rows} rec={P.recommended} now={nowP}/>}
-      {chart === "speed" && <><LineChart id="pf-c-speed" rows={P.rows} unit=" s" label="Estimated seconds to fill"
-        series={[{ label: "estimated seconds to fill (lower = faster)", color: "var(--c1)", bar: true, get: r => v2(r, per, "speed", "secs") }]}/>
-        <p className="muted small" style={{ margin: 0 }}>60 × your quantity ÷ the contracts traded in your entry minute — the time a market order of your size takes to be taken out at
-          that minute's pace. Lens has minute bars, not ticks: an estimate, good for comparing premiums.</p></>}
-      {chart === "track" && <><LineChart id="pf-c-track" rows={P.rows} max={100} label="How the premium follows the index"
-        series={[{ label: "moves with the index (correlation)", color: "var(--c1)", get: r => v2(r, per, "track", "corr") },
-                 { label: "stuck minutes (index moved, premium did not)", color: "var(--short)", get: r => v2(r, per, "track", "stuck") },
-                 { label: "late (moves a minute after the index)", color: "var(--t2)", dash: true, get: r => v2(r, per, "track", "late") }]}/>
-        <p className="muted small" style={{ margin: 0 }}>While each trade was held, minute by minute: how closely the option's price moved with the index (the series the quant's
-          strikes are picked by), the minutes the index moved at least 0.04 % but the premium stayed the same, and the share of its reaction that came a minute late.</p></>}
-      {chart === "stop" && <><LineChart id="pf-c-stop" rows={P.rows} label="Stop loss"
-        series={[{ label: "trades closed by the stop loss", color: "var(--short)", bar: true, get: r => v2(r, per, "stop", "sl") },
-                 { label: "of those, early (the index barely moved)", color: "var(--mixed)", bar: true, get: r => v2(r, per, "stop", "early") }]}/>
-        <p className="muted small" style={{ margin: 0 }}>An early stop: the premium fell to the stop while the index moved less than half of what that loss needs at this premium's usual
-          sensitivity — the premium ran ahead of the index against you. The table's "with you / against you" shows how much it moves per 100 index points each way.</p></>}
-      {chart === "trend" && <><Timeline P={P}/>
-        <p className="muted small" style={{ margin: 0 }}>Each dot = the best premium of that month (liquid, the most profit after liquidity, 2 trades or more); the last three months in green.
-          Hover a dot for its trades and profit.</p></>}
+      {chart === "liq" && <><Stats id="pf-s-liq" items={[["Most liquid", ...ext(P.rows, r => r[per].score, true, v => `score ${v}`)],
+          ["Least liquid", ...ext(P.rows, r => r[per].score, false, v => `score ${v}`)]]}
+          info="0 – 100 for each premium: did your entry and exit minutes have a trade, did it trade while you held it, how many contracts traded around you and the open interest. Very liquid 80+ · Liquid 65+ · Thin 45+."/>
+        <ScoreChart rows={P.rows} rec={P.recommended} now={nowP}/></>}
+      {chart === "speed" && <><Stats id="pf-s-speed" items={[["Fastest fill", ...ext(P.rows, r => v2(r, per, "speed", "secs"), false, secsTxt)],
+          ["Slowest fill", ...ext(P.rows, r => v2(r, per, "speed", "secs"), true, secsTxt)]]}
+          info="About how many seconds the market took to fill your quantity at your entry minute's pace (60 × your quantity ÷ the contracts traded in that minute). Lens has minute data, not every trade: an estimate, good for comparing premiums."/>
+        <LineChart id="pf-c-speed" rows={P.rows} unit=" s" label="Estimated seconds to fill"
+          series={[{ label: "seconds to fill your order (lower = faster)", color: "var(--c1)", bar: true, get: r => v2(r, per, "speed", "secs") }]}
+          tip={r => ({ title: `₹${r.premium} premium`, rows: [["Time to fill your order", v2(r, per, "speed", "secs") != null ? secsTxt(v2(r, per, "speed", "secs")) : "—"],
+            ["Filled within 5 seconds", pct(v2(r, per, "speed", "fast"))], ["Entry minute had no trade", pct(v2(r, per, "speed", "none"))], ["Trades", r[per].legs ?? r[per].trades]] })}/></>}
+      {chart === "track" && <><Stats id="pf-s-track" items={[["Follows the index best", ...ext(P.rows, r => v2(r, per, "track", "corr"), true, v => `${v}%`)],
+          ["Most stuck minutes", ...ext(P.rows, r => v2(r, per, "track", "stuck"), true, v => `${v}% of minutes`)]]}
+          info="Minute by minute while each trade was held: how closely the premium moved with the index (100 % = always together), how many rupees it moved for 100 index points, the minutes the index moved but the premium did not change (stuck), and the part of its move that came a minute late."/>
+        <LineChart id="pf-c-track" rows={P.rows} max={100} label="How the premium follows the index"
+          series={[{ label: "moves with the index", color: "var(--c1)", get: r => v2(r, per, "track", "corr") },
+                   { label: "stuck minutes", color: "var(--short)", get: r => v2(r, per, "track", "stuck") },
+                   { label: "moves a minute late", color: "var(--t2)", dash: true, get: r => v2(r, per, "track", "late") }]}
+          tip={r => { const t = (r[per] || {}).track || {}; return { title: `₹${r.premium} premium`, rows: [["Moves with the index", pct(t.corr)],
+            ["For 100 index points", t.per100 != null ? `₹${t.per100}` : "—"], ["· index going your way", t.with != null ? `₹${t.with}` : "—"], ["· index going against you", t.against != null ? `₹${t.against}` : "—"],
+            ["Stuck minutes", pct(t.stuck)], ["Moves a minute late", pct(t.late)]] }; }}/></>}
+      {chart === "stop" && <><Stats id="pf-s-stop" items={[["Fewest stop losses", ...ext(P.rows, r => v2(r, per, "stop", "sl"), false, v => `${v}% of trades`)],
+          ["Most stop losses", ...ext(P.rows, r => v2(r, per, "stop", "sl"), true, v => `${v}% of trades`)],
+          P.rows.some(r => v2(r, per, "stop", "n_early") > 0) ? ["Most early stops", ...ext(P.rows, r => (v2(r, per, "stop", "n_early") > 0 ? v2(r, per, "stop", "early") : null), true, v => `${v}% of its stops`)]
+            : ["Early stops", "none", "no premium was stopped before the index moved"]]}
+          info="Red = the share of trades closed by the stop loss. Orange = of those stops, the share that came early: the premium fell to the stop while the index had moved less than half of what that loss would normally need — the premium ran ahead of the index against you. Avoid premiums with tall orange bars."/>
+        <LineChart id="pf-c-stop" rows={P.rows} label="Stop loss"
+          series={[{ label: "trades closed by the stop loss", color: "var(--short)", bar: true, get: r => v2(r, per, "stop", "sl") },
+                   { label: "of those, early (the index barely moved)", color: "var(--mixed)", bar: true, get: r => v2(r, per, "stop", "early") }]}
+          tip={r => { const t = (r[per] || {}).stop || {}, n = r[per].legs ?? r[per].trades;
+            return { title: `₹${r.premium} premium`, rows: [["Trades", n], ["Stop loss hit", t.n_sl != null ? `${t.n_sl} of ${n} · ${t.sl}%` : "—"],
+              ["Early stops", t.n_sl ? `${t.n_early} of ${t.n_sl}${t.early != null ? ` · ${t.early}%` : ""}` : "—"], ["Trailing stop hit", pct(t.tsl)]] }; }}/></>}
+      {chart === "trend" && <><Stats id="pf-s-trend" items={[]}
+          info="Each dot = the best premium of that month (liquid, the most profit after liquidity, 2 trades or more); the last three months are green. One month alone jumps around — follow the orange 3-month line."/>
+        <Timeline P={P}/></>}
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="seg sm" id="pf-per">{[["recent", "Latest 6 months"], ["whole", "Whole period"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={per === k ? "on" : ""} onClick={() => setPer(k)}>{l}</button>)}</span>
         <Info label="How the liquidity score is made">0 – 100: 35 % filled in the minute (your entry minute and your exit minute both had a trade), 25 % alive while held (the share of minutes from
