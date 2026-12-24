@@ -475,12 +475,46 @@ def _tpl_threads():
         return 2
 
 
+def premfind_job(c, r, t0):
+    """the Premium Finder (engine/premfind.py, owner 2026-12-24): one option leg backtested at each premium, every trade's contract liquidity read"""
+    from . import premfind
+    from .market import HISTORY, Market
+    from .strategy import normalize
+    job, run_id = r["strategy"], r["id"]
+    s = normalize(job["base"])
+    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+    mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=s["warmup"]["days"], history=HISTORY)
+    mk.lots = lot_sizes(c)
+    mk.keep(int(machine()["safe"]["keep_gb"] * 1e9))                       # every premium reads the same days' chains: kept once when they fit
+
+    def progress(done, total, text):
+        st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                       (round(done / max(1, total), 4), f"{text} · {done} of {total} premiums tested", run_id)).fetchone()
+        return (st or {}).get("status") != "cancelled"
+    try:
+        res = premfind.run(job, mk, lot, progress)
+    finally:
+        mk.keep(0)
+    if res is None:
+        c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
+        return
+    ms = int((time.monotonic() - t0) * 1000)
+    res["summary"]["seconds"] = round(ms / 1000, 1)
+    pf = res["premfind"]
+    msg = (f"{len(pf['rows'])} premiums tested in {ms / 1000:.0f} s · recommended ₹{pf['recommended']:g}" if pf["recommended"] is not None
+           else f"{len(pf['rows'])} premiums tested in {ms / 1000:.0f} s")
+    c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
+              (json.dumps(res), msg, ms, run_id))
+
+
 def optimise_job(c, r, t0):
     from .market import HISTORY, Market
     from . import optimise
     from .sim import Paused
     from .strategy import normalize
     job, run_id = r["strategy"], r["id"]
+    if job.get("method") == "premfind":                          # the Premium Finder (2026-12-24)
+        return premfind_job(c, r, t0)
     if job.get("method") == "agent":                              # the LENS Agent: templates → mutation / optimization steps (engine/agent.py)
         return agent_job(c, r, t0)
     try:                                                          # the genetic mutation tries the template agent's best-known genes first

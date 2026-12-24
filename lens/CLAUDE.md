@@ -5282,3 +5282,34 @@ legs adjustments open); what was missing were the numbers a leg does not have �
   `orig: None, created: True`; the changes table says "not set → value · added". Nothing added = the quant itself (no cur_base).
 - Tests (scratchpad): `miss_unit.py` (15: copy only, values, trailing defaults / refusals, ₹ targets, a pair, plain knobs untouched),
   `miss_ui.py` (setup rows on Q732 of the test account, 20 → 100 step 20, the job's base / cur_base / created knob).
+
+## 2026-12-24: Premium Finder — the most liquid premium (a 5th engine beside the genetic optimization / mutation / adjustment research / manual)
+Owner: "the most liquid premium finder … I give some nearest premium but I don't know if it was a liquid or an illiquid premium … I don't want
+ATM / ITM / OTM … one more engine that goes through all the premiums … the best, most liquid premium for the recent regime … a proper depth advanced
+engine". Choices: the FINDER only (it recommends the premium value; the quant keeps the ordinary "premium nearest ₹X" rule, as in Quantman /
+Qubit); judged on the whole quant period AND the latest 6 months.
+- **Engine** `engine/premfind.py` (bt_runs kind optimise, method `premfind`; `runner.premfind_job`; `main._premfind_start`, OptIn.premfind
+  {leg: [case, leg], from, to, step}, ≤ `MAX_VALUES` 40): `option_legs` (option legs; a straddle / strangle pair together; a leg on an
+  indicator's contract left out), `with_premium` (that leg → premium nearest ₹X — a premium leg keeps its own nearest / below / above; an ATM /
+  ITM / OTM leg tried on "premium nearest"). Each premium = an ordinary backtest (sim.Run, full records — every trade, illiquid ones included),
+  plus "your quant as it is". `Liq` reads each trade leg's contract from the chain (o h l c volume OI, `(S, 2, 375, 6)`): filled in the entry /
+  exit minute (volume > 0), alive while held (share of minutes with a trade), depth (nan-safe median volume ± 5 minutes ÷ quantity), OI ÷
+  quantity at entry, and the cost of thin trading per fill = qty × price × max(½ × minute (high − low) / close, 0.25 %) × √(qty ÷ volume) within
+  ½ … 3, × 3 with no trade (an estimate; the backtest's own slippage stays in the profit). `judge`: score 0 – 100 = 35 % filled (both) + 25 %
+  alive + 25 % depth (log scale, full at 100 × qty) + 15 % OI (full at 50 × qty); grades Very liquid ≥ 80 · Liquid ≥ 65 · Thin ≥ 45 · Illiquid;
+  profit, profit after liquidity, worst fall after, win % after, illiquid trades, median premium paid. Whole period and since end − 183 days.
+  Recommendation: recent ≥ 65 and whole ≥ 55, ≥ 10 recent trades, whole profit after liquidity > 0 → the most recent profit after liquidity
+  (a note when it is the first / last premium tried: "try a wider range"); none → the most liquid, said so. Report `result.premfind` {leg,
+  leg_at, now, values, rows [{premium, whole, recent}], current, recommended, why, since}.
+- **Page** `frontend/src/premfind.jsx`: How to optimize → **Premium Finder: the most liquid premium** (`#opt-type [data-v=pf]`) → its own form
+  `PremSetup` (`#pf-setup`: leg `#pf-leg`, ₹ from / to / step around today's premium (0.4× … 2×), `#pf-n`, slippage, `#pf-start`); the report
+  `PremReport` (`Report` dispatches on result.premfind): tiles recommended / now / filled in the minute / profit after liquidity, `#pf-why`,
+  a liquidity-score-by-premium chart (latest 6 months · whole period, the recommended line, ▼ now), the table `#pf-t` (Latest 6 months / Whole
+  period switch `#pf-per`, every column sortable, the "now" row, Use per row) and **Use ₹X as a new quant** (`#pf-use-rec`: the quant with that
+  premium, backtested in a new tab). The optimizations list names the run "Premium Finder".
+- Measured: test Q732 (NIFTY weekly CE) 4 backtests in 1.8 s — every premium ₹100 – 300 very liquid; the owner's Q811 (BANKNIFTY monthly CE,
+  read-only, nothing saved) 8 backtests in 4 s — whole-period fill 88 – 96 %, ₹200 the thinnest (92.9), ₹700 the most liquid (98.2) and the
+  most profit after liquidity, flagged as the top of the range.
+- Tests (scratchpad): `premfind_unit.py` (9, real blocks: rows, the quant untouched, a premium's trades = an ordinary backtest, median paid near
+  ₹X, one trade's facts recomputed from the chain, scores / grades, the 6-month part, a recommendation), `premfind_bn.py` (read-only owner
+  quant), `premfind_ui.py` (browser: the kind, the form, run, report, switch, sort, Use → a new quant with premium nearest ₹X, phone, console).

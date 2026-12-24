@@ -14,6 +14,7 @@ import { SecondCard, SecondPick } from "./second.jsx";
 import { COMMODITY_HINT, KINDS } from "./builder.jsx";
 import { AgentSteps } from "./tpl.jsx";
 import { summarize, view, withSlippage } from "./stats.js";
+import { PremReport, PremSetup } from "./premfind.jsx";
 
 const TF = [1, 3, 5, 10, 15, 30, 45, 60];
 const INT = ["period", "fast", "slow", "signal", "shift", "days", "di_length", "adx_smoothing", "length", "atr_length", "amplitude", "conversion", "base", "span",
@@ -284,6 +285,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   const isGm = method === "genmut";                                         // the genetic mutation (owner 2026-11-29): it builds the quant
   const isSmart = method === "smartauto" || isGm;                           // (both choose the numbers themselves: the same budget, aim, checks)
   const isAr = method === "adjres";                                          // the Adjustment Research: the quant stays, ready-made adjustments are added
+  const isPf = method === "premfind";                                       // the Premium Finder (2026-12-24): its own form (premfind.jsx)
   const pairOk = ADJ_PAIR.includes(kindOf(q.strategy));
   const fitFams = ADJ_FAMS.map(f => f[0]).filter(f => f !== "repair" || pairOk);
   const [af, setAf] = useState(pre && pre.adjFocus ? pre.adjFocus : adj && adj !== "all" && fitFams.includes(adj) ? [adj] : fitFams);
@@ -372,6 +374,17 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
       <span className="sw-scope">{on[i] && k.ind && both[k.ind] && <Seg value={scope[i] || "both"} onChange={v => setScope({ ...scope, [i]: v })}
         options={[["both", "Entry + exit"], ["entry", "Entry only"], ["exit", "Exit only"]]}/>}</span>
       <span className={`sw-n ${n > MAXV ? "down" : ""}`}>{on[i] ? `${n.toLocaleString("en-IN")} values` : ""}</span></div>; };
+  const kindCard = (!finder && <div className="card c-pad opt-kind" id="opt-kind">
+      <span className="muted small">How to optimize</span>
+      <Seg id="opt-type" value={isPf ? "pf" : isAr ? "ar" : isGm ? "gm" : isSmart ? "smart" : "manual"} onChange={v => setMethod(v === "pf" ? "premfind" : v === "ar" ? "adjres" : v === "gm" ? "genmut" : v === "smart" ? "smartauto" : "auto")}
+        options={[["smart", "Genetic optimization: it chooses"], ["gm", "Genetic mutation: the most powerful"], ["ar", "Adjustment research"], ["pf", "Premium Finder: the most liquid premium"], ["manual", "I choose the numbers"]]}/>
+      <span className="muted small">{isPf ? "For one option leg it backtests every premium you give and reads each trade's contract minute by minute — filled in your minute, traded while you held it, depth and open interest — then recommends the most liquid premium that still earns, on the whole period and the latest 6 months."
+        : isAr ? "Your entry, exit and legs stay exactly as they are. It reads your own adjustments first and works on them, tries ready-made ones instead of yours or adds them (a reverse trade, a quick exit, scaling, a straddle repair), then — if you choose — the Optimization or the Mutation on the adjustments."
+        : isGm ? "It builds the quant: adds, removes and replaces conditions and indicators (hundreds of ready-made formulas), AND / OR, levels, numbers, stop loss and trailing — lakhs of quants, then the best of the best."
+        : isSmart ? "It removes the conditions that give little value, tunes your numbers in round values, and adds a filter or a target only when really needed."
+        : "Tick the numbers to try and give each a range."}</span>
+    </div>);
+  if (isPf) return (<>{kindCard}<PremSetup q={q} slip={slip} setSlip={setSlip} onStarted={onStarted}/></>);
   return (<>
     {pre && <div className="note" id="opt-from">Filled in from <b>O{pre.id}</b> — change anything, then Optimize. O{pre.id} stays as it is; this runs as a new optimization.
       {pre.miss ? ` ${pre.miss} number${pre.miss > 1 ? "s" : ""} of O${pre.id} could not be found in the quant and ${pre.miss > 1 ? "are" : "is"} left out.` : ""}
@@ -404,15 +417,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         uses the genetic optimization to fix what it sees — the fade on the unseen days, too many trades or a low Kelly — or to make it better in every way. A step is kept only
         when it really helps. It stays within the budget, using up to 10% more only to finish a needed step.</p>
     </div>}
-    {!finder && <div className="card c-pad opt-kind" id="opt-kind">
-      <span className="muted small">How to optimize</span>
-      <Seg id="opt-type" value={isAr ? "ar" : isGm ? "gm" : isSmart ? "smart" : "manual"} onChange={v => setMethod(v === "ar" ? "adjres" : v === "gm" ? "genmut" : v === "smart" ? "smartauto" : "auto")}
-        options={[["smart", "Genetic optimization: it chooses"], ["gm", "Genetic mutation: the most powerful"], ["ar", "Adjustment research"], ["manual", "I choose the numbers"]]}/>
-      <span className="muted small">{isAr ? "Your entry, exit and legs stay exactly as they are. It reads your own adjustments first and works on them, tries ready-made ones instead of yours or adds them (a reverse trade, a quick exit, scaling, a straddle repair), then — if you choose — the Optimization or the Mutation on the adjustments."
-        : isGm ? "It builds the quant: adds, removes and replaces conditions and indicators (hundreds of ready-made formulas), AND / OR, levels, numbers, stop loss and trailing — lakhs of quants, then the best of the best."
-        : isSmart ? "It removes the conditions that give little value, tunes your numbers in round values, and adds a filter or a target only when really needed."
-        : "Tick the numbers to try and give each a range."}</span>
-    </div>}
+    {kindCard}
     {(isSmart || isAr) && <SecondPick id="sec" index={q.strategy.index} quantId={q.id} from={finder ? pf : undefined} to={finder ? pt : undefined} value={sec} onBad={setSecBad}
       onChange={v => { setSec(v); if (v && isAr && am !== "mutate") setAm("mutate"); }}
       note={isAr ? (am === "mutate" ? "In the adjustment research the second script is used by the Mutation: it may add conditions on it to when your adjustments open and close (your entry, exit and legs stay as they are)."
@@ -1420,7 +1425,10 @@ function FinderReport({ rep, st0, st, knobs, okTop, runAs, busy, err }) {
   </>);
 }
 
-function Report({ job, q }) {
+function Report(props) {                                         // a Premium Finder run has its own page (premfind.jsx)
+  return props.job.result && props.job.result.premfind ? <PremReport {...props}/> : <ReportMain {...props}/>;
+}
+function ReportMain({ job, q }) {
   const rep = job.result, st0 = job.strategy, au = rep.auto, T = st0.target, sm = rep.summary;
   // the smart optimizer: the final ranking's numbers and the quant they apply to (conditions removed / added); the "now" of each is the
   // quant's own value (orig)
@@ -1667,7 +1675,7 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
         <tbody>{shown.map(x => { const b = x.summary && x.summary.best;
           return <tr key={x.id} data-opt={x.id} className={`click ${+jobId === x.id ? "picked" : ""}`} onClick={() => open(x.id)}>
             <td><button type="button" className={`star-b${x.starred ? " on" : ""}`} aria-label={x.starred ? `Unstar O${x.id}` : `Star O${x.id}`} title={x.starred ? "Starred — click to unstar" : "Star this optimization"} onClick={e => star(x, e)}>{x.starred ? "★" : "☆"}</button></td>
-            <td><b>O{x.id}</b></td><td>{fmtDT(x.created_at)}</td><td className="opt-knobs" title={(x.knobs || []).join(" · ")}>{x.corr ? <span><b>Non-correlated finder</b> · against {x.corr.join(", ")}</span> : x.method === "adjres" ? <span><b>Adjustment research</b> · {x.adj_mode === "optimize" ? "+ optimization" : x.adj_mode === "mutate" ? "+ mutation" : "your adjustments and the ready-made ones"}</span> : x.method === "genmut" ? <span><b>Genetic mutation</b> · it built the quant</span> : x.method === "smartauto" ? <span><b>Genetic optimization</b> · it chose the numbers</span> : (x.knobs || []).join(" · ")}</td><td>{x.goals && x.goals.length ? goalsText(x.goals) : TNAME[x.target]}</td><td className="num">{x.summary ? (x.summary.tested_all || x.summary.tested).toLocaleString("en-IN") : "—"}</td>
+            <td><b>O{x.id}</b></td><td>{fmtDT(x.created_at)}</td><td className="opt-knobs" title={(x.knobs || []).join(" · ")}>{x.corr ? <span><b>Non-correlated finder</b> · against {x.corr.join(", ")}</span> : x.method === "premfind" ? <span><b>Premium Finder</b> · the most liquid premium</span> : x.method === "adjres" ? <span><b>Adjustment research</b> · {x.adj_mode === "optimize" ? "+ optimization" : x.adj_mode === "mutate" ? "+ mutation" : "your adjustments and the ready-made ones"}</span> : x.method === "genmut" ? <span><b>Genetic mutation</b> · it built the quant</span> : x.method === "smartauto" ? <span><b>Genetic optimization</b> · it chose the numbers</span> : (x.knobs || []).join(" · ")}</td><td>{x.goals && x.goals.length ? goalsText(x.goals) : TNAME[x.target]}</td><td className="num">{x.summary ? (x.summary.tested_all || x.summary.tested).toLocaleString("en-IN") : "—"}</td>
             <td className="num">{x.ms ? clockS(x.ms / 1000) : "—"}</td>
             <td className="num">{b ? fmtT(x.target, b.is[x.target]) : "—"}</td><td>{b ? (b.holds ? <span className="up">✓ held up</span> : <span className="down">✗ did not</span>) : "—"}</td>
             <td><StatusChip status={x.status} progress={x.progress}/></td>

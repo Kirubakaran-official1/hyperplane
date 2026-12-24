@@ -4790,10 +4790,18 @@ class GoalTargets(Model):
     kelly: float | None = Field(None, ge=0, le=5)                        # "Kelly at least K" (with Good Kelly), on the 0 – 5 scale of the row
 
 
+class PremIn(Model):                                                  # the Premium Finder (2026-12-24)
+    leg: list[int] = Field(min_length=2, max_length=2)                  # [case index, leg index] — an option leg (its pair goes with it)
+    from_: float = Field(alias="from", gt=0, le=100_000)
+    to: float = Field(gt=0, le=100_000)
+    step: float = Field(gt=0, le=100_000)
+
+
 class OptIn(Model):
-    second: SecondIn | None = None                                      # a second script (genetic optimization, mutation, adjustment research)
+    second: SecondIn | None = None
+    premfind: PremIn | None = None                                       # the Premium Finder's leg and premiums (method premfind)                                      # a second script (genetic optimization, mutation, adjustment research)
     knobs: list[KnobIn] = Field([], max_length=8)
-    method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut|adjres)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers · adjres: the Adjustment Research (2026-12-15)
+    method: str = Field("auto", pattern="^(auto|grid|smart|smartauto|genmut|adjres|premfind)$")   # smartauto: the smart optimizer (round 55) — it chooses the numbers · adjres: the Adjustment Research (2026-12-15)
     allow: SmartAllow = SmartAllow()
     target: str = Field("smooth", pattern="^(smooth|sharpe|profit|kelly|ratio|win_pct)$")
     goals: list[str] | None = Field(None, max_length=8)                   # several goals in priority order (then the target is their score)
@@ -4861,6 +4869,8 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
             return _smart_start(c, q, body, u)
         if body.method == "adjres":
             return _adjres_start(c, q, body, u)
+        if body.method == "premfind":
+            return _premfind_start(c, q, body, u)
         if body.second:
             raise HTTPException(422, "A second script is used by the genetic optimization, the genetic mutation, the adjustment research's Mutation "
                                      "and the LENS Agent — the manual optimizer only tries the numbers you choose")
@@ -5017,6 +5027,33 @@ def second_check(body: SecondAsk, u=Depends(current)):
         return _second.check(body.index, body.second.model_dump(), body.period_from, body.period_to)
     except _second.Bad as e:
         raise HTTPException(422, str(e))
+
+
+def _premfind_start(c, q, body, u):
+    """the Premium Finder (owner 2026-12-24: "the most liquid premium … one more engine that goes through all the premiums"): one option leg
+    backtested at each premium; every trade's contract liquidity read (engine/premfind.py)"""
+    from .engine import premfind as _pf
+    p = body.premfind
+    if p is None:
+        raise HTTPException(422, "Pick the option leg and the premiums to try")
+    legs = {(ci, li) for ci, li, _, _ in _pf.option_legs(q["strategy"])}
+    if tuple(p.leg) not in legs:
+        raise HTTPException(422, "Pick an option leg of this quant (a leg on an indicator's contract keeps it)")
+    if p.to < p.from_:
+        raise HTTPException(422, "The premiums run from a lower to a higher ₹")
+    n = int((p.to - p.from_) / p.step + 1e-9) + 1
+    if n < 2:
+        raise HTTPException(422, "Give at least two premiums to try (from, to and a step)")
+    if n > _pf.MAX_VALUES:
+        raise HTTPException(422, f"{n} premiums — at most {_pf.MAX_VALUES} in one run (a larger step)")
+    if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running')", (u["id"],)).fetchone():
+        raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
+    base = q["strategy"] if body.slippage_pct is None else {**q["strategy"], "options": {**(q["strategy"].get("options") or {}), "slippage_pct": body.slippage_pct}}
+    job = {"base": base, "knobs": [], "method": "premfind", "premfind": {"leg": list(p.leg), "from": p.from_, "to": p.to, "step": p.step},
+           "goals": [], "target": "score", "request": body.model_dump(by_alias=True)}
+    rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
+                    (f"Premium Finder: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
+    return {"ok": True, "id": rid}
 
 
 def _adjres_start(c, q, body, u):
