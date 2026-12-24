@@ -71,7 +71,9 @@ class Liq:
     """reads a leg's contract minutes from the market (each (day, expiry) chain once)"""
 
     def __init__(self, mk):
+        from .optind import STEP
         self.mk = mk
+        self.step = STEP.get(mk.idx)
         self.di = {d.isoformat(): i for i, d in enumerate(mk.days)}
         self.memo = {}
 
@@ -93,6 +95,28 @@ class Liq:
         out = arr[int(k[0]), 0 if ref[3] == "CE" else 1].astype(np.float64) if len(k) and arr.shape[-1] >= 6 else None
         self.memo[key] = out
         return out
+
+    def where(self, day, L):
+        """where the leg's strike sat (owner 2026-12-24: "where each premium sits — ITM 1 or OTM 2"): steps from the ATM — the index level at the
+        signal minute rounded to the strike step, the very ATM the engine picks by (optind.pick) — negative = in the money, positive = out of
+        the money, 0 = ATM; None when unknown"""
+        ref = L.get("ref")
+        di = self.di.get(day)
+        if not ref or ref[0] != "opt" or di is None:
+            return None
+        t = max(0, int(L["em"]) - 1)
+        spot = float(self.mk.spot[di, t, 3])
+        step = self.step
+        if not step:
+            try:
+                strikes = self.mk.chain(di, ref[1])[0]
+                step = float(np.min(np.diff(strikes))) if len(strikes) > 1 else None
+            except Exception:                                     # noqa: BLE001
+                step = None
+        if not step or not np.isfinite(spot):
+            return None
+        n = int(round((float(ref[2]) - round(spot / step) * step) / step))
+        return n if ref[3] == "CE" else -n                        # a CE above the ATM is out of the money; a PE below it
 
     def leg(self, t, L):
         """one leg of one trade → its liquidity facts (None when its minutes are not stored)"""
@@ -127,7 +151,7 @@ class Liq:
             return qty * price * half * mult
         return {"fill_in": bool(vol[em] > 0), "fill_out": bool(np.nan_to_num(bx[xm, 4]) > 0), "alive": float(np.mean(held > 0)) if len(held) else 0.0,
                 "depth": float(np.nanmedian(np.nan_to_num(around, nan=0.0))) / qty if len(around) else 0.0, "oi": float(oi[em]) / qty if np.isfinite(oi[em]) else 0.0,
-                "vol_in": float(vol[em]), "qty": qty, "premium": float(L["entry"]),
+                "vol_in": float(vol[em]), "qty": qty, "premium": float(L["entry"]), "pos": self.where(day_in, L),
                 "cost": cost(a, em, float(L["entry"])) + cost(bx, xm, float(L["exit"]))}
 
 
@@ -158,6 +182,14 @@ def judge(trades, liq, legs_no, since=None):
     n = len(facts)
     if not n:
         return {"trades": len(tr), "legs": 0, "score": 0.0, "grade": "No data", "profit": round(sum(pnl), 2), "profit_after": round(sum(pnl_after), 2)}
+    pos = [f["pos"] for f in facts if f.get("pos") is not None]
+    where = None
+    if pos:                                                       # where the premium sat: its usual place, the middle 80 %, every place's share
+        cnt = {}
+        for p in pos:
+            cnt[p] = cnt.get(p, 0) + 1
+        where = {"typical": int(round(float(np.median(pos)))), "lo": int(np.percentile(pos, 10, method="nearest")),
+                 "hi": int(np.percentile(pos, 90, method="nearest")), "share": {str(k): round(100 * v / len(pos), 1) for k, v in sorted(cnt.items())}}
     fill = sum(f["fill_in"] and f["fill_out"] for f in facts) / n
     fill_in = sum(f["fill_in"] for f in facts) / n
     alive = float(np.mean([f["alive"] for f in facts]))
@@ -166,7 +198,7 @@ def judge(trades, liq, legs_no, since=None):
     d_sc = min(1.0, math.log1p(max(0.0, depth)) / math.log1p(DEPTH_FULL))
     score = 100 * (W_FILL * fill + W_ALIVE * alive + W_DEPTH * d_sc + W_OI * min(1.0, oi / OI_FULL))
     wins = sum(1 for p in pnl_after if p > 0)
-    return {"trades": len(tr), "illiquid": sum(1 for t in tr if t.get("illiquid")), "legs": n, "score": round(score, 1), "grade": grade(score), "fill": round(100 * fill, 1), "fill_in": round(100 * fill_in, 1),
+    return {"trades": len(tr), "illiquid": sum(1 for t in tr if t.get("illiquid")), "legs": n, "score": round(score, 1), "grade": grade(score), "where": where, "fill": round(100 * fill, 1), "fill_in": round(100 * fill_in, 1),
             "alive": round(100 * alive, 1), "depth": round(depth, 2), "oi": round(oi, 1), "premium": round(float(np.median([f["premium"] for f in facts])), 2),
             "vol_in": round(float(np.median([f["vol_in"] for f in facts])), 0),
             "profit": round(sum(pnl), 2), "profit_after": round(sum(pnl_after), 2), "cost": round(sum(f["cost"] for f in facts), 2),

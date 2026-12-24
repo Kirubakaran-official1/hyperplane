@@ -71,6 +71,23 @@ export function PremSetup({ q, slip, setSlip, onStarted }) {
   </div>);
 }
 
+// where a premium sat (owner 2026-12-24: "where each premium sits — ITM 1 or OTM 2"): steps from the ATM, negative = in the money
+export const posTxt = n => (n == null ? "—" : n === 0 ? "ATM" : n < 0 ? `ITM ${-n}` : `OTM ${n}`);
+const whereTxt = w => !w ? "—" : w.lo === w.hi ? posTxt(w.typical) : `${posTxt(w.typical)} · ${posTxt(w.lo)} – ${posTxt(w.hi)}`;
+const whereTip = w => !w ? "" : "Where its contracts sat: " + Object.entries(w.share).sort((a, b) => +a[0] - +b[0]).map(([k, v]) => `${posTxt(+k)} ${v}%`).join(" · ");
+function WhereGrid({ rows, cur, per, rec }) {
+  const all = [cur, ...rows].map(r => r[per].where).filter(Boolean);
+  if (!all.length) return <p className="muted small" id="pf-where-none">No position known for these trades.</p>;
+  const keys = [...new Set(all.flatMap(w => Object.keys(w.share).map(Number)))].sort((a, b) => a - b);
+  const cell = (w, k) => { const v = w ? w.share[String(k)] || 0 : 0;
+    return <td key={k} className="num pf-wcell" style={{ background: v ? `color-mix(in srgb, var(--acc) ${Math.round(8 + v * 0.7)}%, transparent)` : undefined }}>{v ? `${Math.round(v)}%` : ""}</td>; };
+  return (<div className="tw pf-tw" id="pf-where"><table className="t"><thead><tr><th>Premium</th>{keys.map(k => <th key={k} className="num">{posTxt(k)}</th>)}<th>Usually</th></tr></thead>
+    <tbody>
+      <tr className="pf-now-row"><td><b>Now</b></td>{keys.map(k => cell(cur[per].where, k))}<td>{whereTxt(cur[per].where)}</td></tr>
+      {rows.map(r => <tr key={r.premium} className={r.premium === rec ? "pf-rec-row" : ""}><td><b>₹{r.premium}</b></td>{keys.map(k => cell(r[per].where, k))}<td>{whereTxt(r[per].where)}</td></tr>)}
+    </tbody></table></div>);
+}
+
 const GRADE_CLS = { "Very liquid": "up", Liquid: "up", Thin: "warn", Illiquid: "down", "No data": "muted" };
 const pct = v => (v == null ? "—" : `${v}%`);
 function ScoreChart({ rows, rec, now }) {
@@ -95,7 +112,7 @@ function ScoreChart({ rows, rec, now }) {
 
 export function PremReport({ job, q }) {
   const P = job.result.premfind, base = job.strategy.base;
-  const [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const [grid, setGrid] = useState(false), [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const rec = P.rows.find(r => r.premium === P.recommended), cur = P.current;
   const nowP = P.now && P.now.by === "premium" ? +P.now.premium : null;
   const val = (r, k) => (k === "premium" ? r.premium : k === "paid" ? r[per].premium : r[per][k]);
@@ -115,9 +132,9 @@ export function PremReport({ job, q }) {
       <div className="c-h"><h3>Premium Finder · {P.leg}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
       <div className="pf-tiles">
         <div className="ok" id="pf-rec"><span>Recommended premium</span><b>{rec ? `₹${rec.premium}` : "—"}</b>
-          <small>{rec ? <>latest 6 months {G(rec.recent.grade)} ({rec.recent.score}) · whole {G(rec.whole.grade)} ({rec.whole.score})</> : "none"}</small></div>
+          <small>{rec ? <>latest 6 months {G(rec.recent.grade)} ({rec.recent.score}) · whole {G(rec.whole.grade)} ({rec.whole.score}) · usually <b id="pf-rec-where">{posTxt((rec.recent.where || rec.whole.where || {}).typical)}</b></> : "none"}</small></div>
         <div id="pf-now"><span>Your quant now</span><b>{nowP != null ? `₹${nowP}` : strikeTxt(P.now)}</b>
-          <small>latest 6 months {G(cur.recent.grade)} ({cur.recent.score}) · whole {G(cur.whole.grade)} ({cur.whole.score})</small></div>
+          <small>latest 6 months {G(cur.recent.grade)} ({cur.recent.score}) · whole {G(cur.whole.grade)} ({cur.whole.score}) · usually <b>{posTxt((cur.recent.where || cur.whole.where || {}).typical)}</b></small></div>
         <div><span>Filled in the minute · recommended / now</span><b>{rec ? pct(rec.recent.fill) : "—"} / {pct(cur.recent.fill)}</b><small>entry and exit minute both traded · latest 6 months</small></div>
         <div><span>Profit after liquidity · recommended / now</span><b>{rec ? inr(rec.recent.profit_after) : "—"} / {inr(cur.recent.profit_after)}</b><small>latest 6 months · whole {rec ? inr(rec.whole.profit_after) : "—"} / {inr(cur.whole.profit_after)}</small></div>
       </div>
@@ -133,21 +150,25 @@ export function PremReport({ job, q }) {
       </div>
       {err && <div className="err-box" role="alert">{err}</div>}
       <div className="tw pf-tw"><table className="t" id="pf-t"><thead><tr>
-        {th("premium", "Premium")}{th("score", "Liquidity")}{th("fill", "Filled in the minute", "entry and exit minute both traded")}{th("alive", "Alive while held", "share of the held minutes with a trade")}
+        {th("premium", "Premium")}<th title="Where its contracts sat from the ATM (the index at your signal, rounded to the strike step): the usual place, then the middle 80 % of your trades">Where it sits</th>{th("score", "Liquidity")}{th("fill", "Filled in the minute", "entry and exit minute both traded")}{th("alive", "Alive while held", "share of the held minutes with a trade")}
         {th("depth", "Depth × your qty", "median contracts traded a minute ÷ your quantity")}{th("oi", "OI × your qty")}{th("paid", "Paid (median)", "the median premium paid at the entry")}
         {th("trades", "Trades")}{th("illiquid", "Illiquid trades", "no price movement from entry to exit")}{th("profit", "Profit")}{th("profit_after", "Profit after liquidity")}{th("max_dd_after", "Worst fall after")}<th/></tr></thead>
         <tbody>
-          <tr className="pf-now-row" data-p="now"><td><b>Now</b> <span className="muted small">{strikeTxt(P.now)}</span></td><td className="num">{G(cur[per].grade)} {cur[per].score}</td>
+          <tr className="pf-now-row" data-p="now"><td><b>Now</b> <span className="muted small">{strikeTxt(P.now)}</span></td><td title={whereTip(cur[per].where)}>{whereTxt(cur[per].where)}</td><td className="num">{G(cur[per].grade)} {cur[per].score}</td>
             <td className="num">{pct(cur[per].fill)}</td><td className="num">{pct(cur[per].alive)}</td><td className="num">{cur[per].depth ?? "—"}</td><td className="num">{cur[per].oi ?? "—"}</td>
             <td className="num">{cur[per].premium != null ? `₹${cur[per].premium}` : "—"}</td><td className="num">{cur[per].trades}</td><td className="num">{cur[per].illiquid ?? 0}</td>
             <td className="num">{inr(cur[per].profit)}</td><td className="num"><b>{inr(cur[per].profit_after)}</b></td><td className="num">{cur[per].max_dd_after != null ? inr(cur[per].max_dd_after) : "—"}</td><td/></tr>
           {rows.map(r => { const v = r[per]; return <tr key={r.premium} data-p={r.premium} className={r.premium === P.recommended ? "pf-rec-row" : ""}>
             <td><b>₹{r.premium}</b>{r.premium === P.recommended && <span className="chip pf-chip">recommended</span>}{r.premium === nowP && <span className="chip">now</span>}</td>
+            <td className="pf-where-c" title={whereTip(v.where)}>{whereTxt(v.where)}</td>
             <td className="num">{G(v.grade)} {v.score}</td><td className="num">{pct(v.fill)}</td><td className="num">{pct(v.alive)}</td><td className="num">{v.depth ?? "—"}</td><td className="num">{v.oi ?? "—"}</td>
             <td className="num">{v.premium != null ? `₹${v.premium}` : "—"}</td><td className="num">{v.trades}</td><td className="num">{v.illiquid ?? 0}</td><td className="num">{inr(v.profit)}</td>
             <td className="num"><b className={v.profit_after >= 0 ? "up" : "down"}>{inr(v.profit_after)}</b></td><td className="num">{v.max_dd_after != null ? inr(v.max_dd_after) : "—"}</td>
             <td><button type="button" className="ghost sm" disabled={busy} onClick={() => use(r.premium)}>Use</button></td></tr>; })}
         </tbody></table></div>
+      <div className="row"><button type="button" className="ghost sm" id="pf-where-btn" aria-expanded={grid} onClick={() => setGrid(!grid)}>{grid ? "Hide" : "Show"} where each premium sits (ITM / ATM / OTM)</button>
+        <span className="muted small">The share of your trades whose contract sat at each place from the ATM — {per === "recent" ? "latest 6 months" : "whole period"}.</span></div>
+      {grid && <WhereGrid rows={P.rows} cur={cur} per={per} rec={P.recommended}/>}
     </div>
   </>);
 }

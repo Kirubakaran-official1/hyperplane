@@ -5341,3 +5341,10 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
   stale indicator kind (not this change).
 - **Premium Finder fix** (O2885 on CRUDEOIL Q1708, "Token NaN is invalid"): an MCX minute without volume is "no trade" (nan-safe), and the report
   is cleaned of NaN / ∞ before it is stored (`premfind._clean`). Q1708 read-only: clean JSON, crude options "Thin" (fill 62 – 100 %).
+- **Where each premium sits** (2026-12-24, owner: "where each premium sits — ITM 1 or OTM 2"): `premfind.Liq.where` — steps from the ATM =
+  the index level at the signal minute (em − 1) rounded to the strike step (`optind.STEP`, the engine's own ATM), negative = in the money (a CE
+  below / a PE above the ATM), per trade leg; `judge` → `where` {typical (median), lo / hi (10th / 90th percentile), share per place}. Page:
+  column "Where it sits" (`.pf-where-c`, the shares on hover), "usually …" in the recommended (`#pf-rec-where`) and now tiles, and "Show where
+  each premium sits" (`#pf-where-btn` → `#pf-where`: premiums × places, the share of trades, shaded). Checked by hand (scratchpad
+  `pf_where.py`): Q811 index 50,045.50 → ATM 50,000 → 51,000 CE = OTM 10; Q732 24,912.50 → 24,900 → 24,750 CE = ITM 3. Q811's ₹310 usually
+  OTM 8 (whole), OTM 11 (latest 6 months); Q732's ₹160 ITM 1. `premfind_ui.py` (+3 checks) passes.
