@@ -154,6 +154,12 @@ export function knobsOf(s) {
         add(["trail", "y"], "trailing: stop moves Y %", l.trail.y);
         if (l.trail.book) { add(["trail", "book", "p1"], "book profit: at P1 % profit", l.trail.book.p1); add(["trail", "book", "p2"], "book profit: lock P2 %", l.trail.book.p2, { zero: true }); }
       }
+      // owner 2026-12-24 ("bring all the legs … even if there is no value"): what the leg does not have yet — tried by adding it (the quant as it
+      // is stays the "now"; optimise.add_missing on the server)
+      const miss = (sub, label) => out.push({ ...g, path: ["cases", ci, "legs", li, ...sub], label: `${lp} · ${label}`, value: null, miss: true,
+        ...(peer >= 0 ? { also: [["cases", ci, "legs", peer, ...sub]] } : {}) });
+      ["sl", "tp"].forEach(k => !l[k] && miss([k, "value"], `${k === "sl" ? "stop loss" : "take profit"} (%)`));
+      if (!l.trail) { miss(["trail", "x"], "trailing: every X % move"); miss(["trail", "y"], "trailing: stop moves Y %"); }
     });
     (c.adjustments || []).forEach((a, ai) => a.when && a.when.terms.forEach((t, ti) => ["left", "right"].forEach(side => {
       const lab = `${pre}${a.name || `Adjustment ${ai + 1}`} · ${side === "left" ? "…" : t.left && "leg" in t.left ? `leg ${t.left.leg} ${t.left.field.replace(/_/g, " ")}` : opnd(t.left)} ${OPS[t.op]} ${side === "right" ? "…" : opnd(t.right)}`;
@@ -176,13 +182,20 @@ export function knobsOf(s) {
         add(["trail", "x"], "trailing: every X % move", l.trail.x); add(["trail", "y"], "trailing: stop moves Y %", l.trail.y);
         if (l.trail.book) { add(["trail", "book", "p1"], "book profit: at P1 % profit", l.trail.book.p1); add(["trail", "book", "p2"], "book profit: lock P2 %", l.trail.book.p2, { zero: true }); }
       }
+      const miss = (sub, label) => out.push({ sec: "legs", grp: `${an} · new leg`, path: [...P, ...sub], label: `${an} · new leg · ${label}`, value: null, miss: true });
+      ["sl", "tp"].forEach(k => !l[k] && miss([k, "value"], `${k === "sl" ? "stop loss" : "take profit"} (%)`));
+      if (!l.trail) { miss(["trail", "x"], "trailing: every X % move"); miss(["trail", "y"], "trailing: stop moves Y %"); }
     }));
     const tg = c.targets || {};                                          // the whole trade's stop loss / take profit
     ["sl", "tp"].forEach(k => tg[k] && typeof tg[k].value === "number" && out.push({ sec: "trade", grp: "", path: ["cases", ci, "targets", k, "value"], value: tg[k].value,
       label: `${pre}Trade ${k === "sl" ? "stop loss" : "take profit"} (${UNIT[tg[k].unit]})` }));
+    ["sl", "tp"].forEach(k => !tg[k] && out.push({ sec: "trade", grp: "", path: ["cases", ci, "targets", k, "value"], value: null, miss: true, rs: true,
+      label: `${pre}Trade ${k === "sl" ? "stop loss" : "take profit"} (₹)` }));
   });
   const o = s.options || {};
   ["sl", "tp"].forEach(k => o.daily && typeof o.daily[k] === "number" && out.push({ sec: "trade", grp: "", path: ["options", "daily", k], value: o.daily[k],
+    label: `Daily ${k === "sl" ? "stop loss" : "take profit"} (₹)` }));
+  ["sl", "tp"].forEach(k => !(o.daily && typeof o.daily[k] === "number") && out.push({ sec: "trade", grp: "", path: ["options", "daily", k], value: null, miss: true, rs: true, day: true,
     label: `Daily ${k === "sl" ? "stop loss" : "take profit"} (₹)` }));
   if (o.positional && typeof o.positional.days_before === "number")
     out.push({ sec: "trade", grp: "", path: ["options", "positional", "days_before"], value: o.positional.days_before, label: "Positional: days before expiry", int: true, days: true });
@@ -204,7 +217,11 @@ export function applyKnobs(base, knobs, combo) {
 }
 
 // a ticked knob's first range: around today's value
+// what a number the quant does not have yet starts from (owner 2026-12-24): round, usual ranges
+const MISS0 = { sl: { from: 10, to: 30, step: 5 }, tp: { from: 20, to: 100, step: 20 }, x: { from: 10, to: 40, step: 10 }, y: { from: 5, to: 20, step: 5 } };
 function range0(k) {
+  if (k.miss) { const last = k.path[k.path.length - 1], key = last === "value" ? k.path[k.path.length - 2] : last;
+    return k.day ? { from: 1000, to: 5000, step: 1000 } : k.rs ? { from: 500, to: 3000, step: 500 } : { ...MISS0[key] }; }
   if (k.tf) { const i = TF.indexOf(k.value); return { tfs: TF.filter((_, j) => Math.abs(j - i) <= 1) }; }
   if (k.n) return { from: 1, to: Math.min(20, Math.max(5, k.value + 2)), step: 1 };
   if (k.time) return { from: Math.max(0, k.value - 30), to: Math.min(DAY.n, k.value + 30), step: 15 };
@@ -329,7 +346,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         : isSmart
         ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
           ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody, ...secBody }
-        : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: (k.label || "").slice(0, 300), scope: k.scope, also: k.also || [] })),
+        : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: (k.label || "").slice(0, 300), scope: k.scope, also: k.also || [], ...(k.miss ? { create: true } : {}) })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
           only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
       onStarted(r.id);
@@ -340,7 +357,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   const row = (k, i) => { const r = rg[i] || range0(k), n = on[i] ? valuesOf(k, r).length : 0, short = k.sec === "ind" ? k.label.replace(/^.*· /, "") : k.label.replace(/^.*?· /, k.sec === "legs" || k.sec === "adj" ? "" : "$&").replace(/^(Entry|Exit) (level|time): /, "");
     return <div key={i} className={`sw-row ${on[i] ? "on" : ""}`} data-knob={k.path.join(".")}>
       <input type="checkbox" className="q-pick" aria-label={`Try different values of ${k.label}`} checked={!!on[i]} disabled={!on[i] && chosen.length >= 8} onChange={e => tick(i, e.target.checked)}/>
-      <span className="sw-l" title={k.label}>{short}</span><span className="sw-now">{k.tf ? `${k.value} min` : k.time ? hhmm(k.value) : k.level ? lvName(k.value) : k.value}</span>
+      <span className="sw-l" title={k.label}>{short}</span><span className="sw-now">{k.miss ? <i className="muted" title="Your quant has no such number now — ticked, every value is tried by adding it; your quant as it is stays the comparison">not set</i> : k.tf ? `${k.value} min` : k.time ? hhmm(k.value) : k.level ? lvName(k.value) : k.value}</span>
       <span className="sw-r">{on[i] ? (k.tf ? <span className="tf-pick">{TF.map(t => <button key={t} type="button" className={`fchip ${(r.tfs || []).includes(t) ? "on" : ""}`}
           onClick={() => setR(i, { tfs: (r.tfs || []).includes(t) ? r.tfs.filter(x => x !== t) : [...(r.tfs || []), t] })}>{t < 60 ? `${t}m` : "1h"}</button>)}</span>
         : k.level ? <span className="tf-pick lv-pick">{k.levels.map(l => <button key={l} type="button" data-lv={l} className={`fchip ${(r.lv || []).includes(l) ? "on" : ""}`}
@@ -351,7 +368,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         : <span className="rng"><input type="number" step="any" value={r.from} onChange={e => setR(i, { from: e.target.value })} aria-label="From"/>→
           <input type="number" step="any" value={r.to} onChange={e => setR(i, { to: e.target.value })} aria-label="To"/>step
           <input type="number" step="any" min="0" value={r.step} onChange={e => setR(i, { step: e.target.value })} aria-label="Step"/></span>)
-        : <span className="muted small">stays {k.tf ? `${k.value} min` : k.time ? hhmm(k.value) : k.level ? lvName(k.value) : k.value}</span>}</span>
+        : <span className="muted small">{k.miss ? "not added" : `stays ${k.tf ? `${k.value} min` : k.time ? hhmm(k.value) : k.level ? lvName(k.value) : k.value}`}</span>}</span>
       <span className="sw-scope">{on[i] && k.ind && both[k.ind] && <Seg value={scope[i] || "both"} onChange={v => setScope({ ...scope, [i]: v })}
         options={[["both", "Entry + exit"], ["entry", "Entry only"], ["exit", "Exit only"]]}/>}</span>
       <span className={`sw-n ${n > MAXV ? "down" : ""}`}>{on[i] ? `${n.toLocaleString("en-IN")} values` : ""}</span></div>; };
@@ -838,6 +855,7 @@ function Changes({ knobs, base, combo, id, extra }) {
     const tm = isTime(k), raw = "orig" in k ? k.orig : valAt(base, k.path), now = tm && typeof raw === "string" ? minOf(raw) : raw;
     const v = k.values[combo[j]], tf = k.path[k.path.length - 1] === "tf";
     const [part, what] = nameOf(k);
+    if (k.created) return { part, what, now: "not set", v: String(v), dir: 1, diff: "added", tag: "added" };
     const f = x => x == null || (tm && isNaN(x)) ? "—" : tf ? `${x} min` : tm ? hhmm(x) : isLevel(k) ? lvName(x) : String(x);
     if (isLevel(k)) return { part, what, now: f(now), v: f(v), dir: now === v ? 0 : 1, diff: "same", tag: now === v ? null : "changed" };
     const num = typeof now === "number" && !isNaN(now) && typeof v === "number";

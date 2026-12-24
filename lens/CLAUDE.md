@@ -5264,3 +5264,21 @@ admin is only for the web". Choices: the access manager lives in Hyperplane ⚙ 
   `signin_test.py` step "a changed role in lens/.env changes Live" no longer holds by design (starting role only).
 - **On the server**: at the first start everyone gets the role of their lens/.env line (admin → Admin …), so nothing changes for anyone until
   the admin edits it. Update lens-api, lens-worker, lens-engine, lens-web and Hyperplane api + web.
+
+## 2026-12-24: the manual optimizer offers what a leg does not have yet
+Owner: "in the manual optimization bring all the legs for the permutation and combination — not only the main leg … even if there is no value,
+bring it in the manual optimization to find the best combination". Every leg's existing numbers were already listed (every case's legs and the
+legs adjustments open); what was missing were the numbers a leg does not have — so legs without a stop loss / target looked absent.
+- **Setup** (`optimise.jsx knobsOf`): for every case leg (a straddle / strangle pair as one row, `also`) and every leg an adjustment opens: stop loss
+  (%), take profit (%), trailing X / Y (%) when the leg has none; per case the trade's stop loss / take profit (₹); the day's (₹). Rows `miss: true`,
+  value "not set" (`.sw-now`), unticked "not added"; first range `MISS0` (stop loss 10 – 30 step 5, take profit 20 – 100 step 20, X 10 – 40 step 10,
+  Y 5 – 20 step 5, trade ₹500 – 3,000, day ₹1,000 – 5,000). The request sends `create: true` (KnobIn.create). Re-entries are not offered when missing
+  (they need a mode and a trigger).
+- **Engine** (`optimise.add_missing`, called in `main.quant_optimise` after split_scope): a missing setting is created in a COPY of the quant —
+  leg / adjustment-leg stop loss / take profit `{unit: pct, value: first}`, trailing `{x: the largest X, y: the smallest Y}` (the one not chosen =
+  half / twice the other; Y above every X refused), trade targets `{unit: rs}`, `options.daily.sl|tp`; the copy is checked with normalize (e.g. a
+  trailing stop needs the leg's stop loss: "tick that too"). Every combination then has it; `job["base"]` = the copy, `job["cur_base"]` = the quant
+  as it is — `optimise.run` works out "the current" (the comparison, the Now column, Only better than now) from cur_base. Knobs carry
+  `orig: None, created: True`; the changes table says "not set → value · added". Nothing added = the quant itself (no cur_base).
+- Tests (scratchpad): `miss_unit.py` (15: copy only, values, trailing defaults / refusals, ₹ targets, a pair, plain knobs untouched),
+  `miss_ui.py` (setup rows on Q732 of the test account, 20 → 100 step 20, the job's base / cur_base / created knob).

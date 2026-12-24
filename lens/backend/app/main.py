@@ -4766,6 +4766,7 @@ class KnobIn(Model):
     also: list[list[str | int]] = Field([], max_length=3)               # numbers that take the same value (a straddle's other leg)
     label: str = Field("", max_length=300)                          # display only; a condition's full text can be long (owner 2026-12-20)
     scope: str = Field("both", pattern="^(both|entry|exit)$")          # an indicator in both the entry and the exit: vary it for one only
+    create: bool = False                                                # a number the quant does not have yet (a leg's stop loss …): added for the search
 
 
 class SmartAllow(Model):                                              # the smart optimizer's steps (engine/auto.py)
@@ -4867,6 +4868,8 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
             raise HTTPException(422, "Tick at least one number to optimize")
         try:
             strat, raw = _opt.split_scope(q["strategy"], [k.model_dump() for k in body.knobs])
+            now = strat                                                  # the quant as it is (the "now" every setting is compared with)
+            strat, raw = _opt.add_missing(strat, raw)                   # numbers it does not have yet (2026-12-24): added in a copy
             knobs = _opt.check_knobs(strat, raw)
         except _strat.Invalid as e:
             raise HTTPException(422, str(e))
@@ -4888,8 +4891,9 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
             raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
         if c.execute("SELECT count(*) AS n FROM bt_runs WHERE user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= PER_USER_OPEN:
             raise HTTPException(429, f"You already have {PER_USER_OPEN} backtests waiting or running — let one finish first")
-        base = strat if body.slippage_pct is None else {**strat, "options": {**(strat.get("options") or {}), "slippage_pct": body.slippage_pct}}
-        job = {"base": base, "knobs": knobs, "method": method, "target": "score" if body.goals else body.target, "goals": body.goals or [],
+        slip = (lambda x: x if body.slippage_pct is None else {**x, "options": {**(x.get("options") or {}), "slippage_pct": body.slippage_pct}})
+        base = slip(strat)
+        job = {"base": base, **({"cur_base": slip(now)} if strat is not now else {}), "knobs": knobs, "method": method, "target": "score" if body.goals else body.target, "goals": body.goals or [],
                "oos_pct": body.oos_pct, "min_trades": body.min_trades, "only_better": body.only_better, "recent_pct": body.recent_pct,
                "no_fade": body.no_fade, "budget": total if method == "grid" else min(body.budget, total), "seconds": int(lim["opt_max_hours"] * 3600),
                "request": body.model_dump(), **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}                     # the setup as asked: "Edit and run again" opens it filled in (owner 2026-11-27)

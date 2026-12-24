@@ -394,6 +394,69 @@ def _is_hhmm(x, ses=None):
         return False
 
 
+def add_missing(base, knobs):
+    """numbers the quant does not have yet (owner 2026-12-24: "bring all the legs … even if there is no value, bring it in the manual
+    optimization to find the best combination"): a leg's stop loss / take profit (%), its trailing X / Y (%), an adjustment leg's, the trade's
+    stop loss / take profit (₹) and the day's (₹). A knob with create=True whose setting is missing gets it in a COPY of the quant (the first
+    value; trailing: X the largest, Y the smallest of theirs, the one not chosen half / twice the other) — every combination then has it; the
+    quant itself stays the "now" it is compared with (job["cur_base"]). → (the copy, the knobs, each created one marked orig None / created)"""
+    s = copy.deepcopy(base)
+    out, trails = [], {}
+    for k in knobs:
+        k = dict(k)
+        if not k.pop("create", False):
+            out.append(k)
+            continue
+        path = list(k["path"])
+        try:
+            vals = [float(v) for v in k["values"]]
+        except (TypeError, ValueError):
+            raise Invalid(f"{k.get('label') or 'a number'}: numbers only") from None
+        if not vals or not knob_path(path) or path[-1] not in ("value", "x", "y", "sl", "tp"):
+            raise Invalid(f"'{k.get('label') or '.'.join(map(str, path))}' cannot be added to the quant")
+        try:
+            _at(s, path)
+            out.append(k)                                         # it is there already: an ordinary knob
+            continue
+        except (KeyError, IndexError, TypeError):
+            pass
+        try:
+            if path[-1] == "value" and path[-2] in ("sl", "tp") and "targets" in path:          # the trade's stop loss / take profit (₹)
+                _at(s, path[:-3]).setdefault("targets", {})[path[-2]] = {"unit": "rs", "value": min(vals)}
+            elif path[-1] == "value" and path[-2] in ("sl", "tp"):                               # a leg's (or an adjustment leg's) stop loss / take profit (%)
+                _at(s, path[:-2])[path[-2]] = {"unit": "pct", "value": min(vals)}
+            elif path[-1] in ("x", "y") and path[-2] == "trail":
+                trails.setdefault(json.dumps(path[:-2]), {})[path[-1]] = vals
+            elif path[:2] == ["options", "daily"]:                                               # the day's stop loss / take profit (₹)
+                s.setdefault("options", {}).setdefault("daily", {})[path[-1]] = min(vals)
+            else:
+                raise Invalid(f"'{k.get('label')}' cannot be added to the quant")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            raise Invalid(f"'{k.get('label') or '.'.join(map(str, path))}' is not a leg of this quant") from None
+        for a in k.get("also") or []:                             # a straddle's other leg gets the same
+            try:
+                _at(s, a)
+            except (KeyError, IndexError, TypeError):
+                if a[-2] == "trail":
+                    trails.setdefault(json.dumps(a[:-2]), {})[a[-1]] = vals
+                elif a[-1] == "value":
+                    _at(s, a[:-2])[a[-2]] = {"unit": "pct", "value": min(vals)}
+        out.append({**k, "orig": None, "created": True})
+    for leg_path, t in trails.items():
+        xs, ys = t.get("x"), t.get("y")
+        x = max(xs) if xs else round(2 * max(ys), 2)
+        y = min(ys) if ys else round(min(xs) / 2, 2)
+        if y > x:
+            raise Invalid("Trailing: the stop moves Y % must not be above every X % move — lower Y or raise X")
+        _at(s, json.loads(leg_path))["trail"] = {"x": x, "y": y}
+    if s != base:
+        try:
+            normalize(s)
+        except Invalid as e:
+            raise Invalid(f"{e} (with the numbers added for the search — e.g. a trailing stop loss needs the leg's stop loss: tick that too)") from None
+    return (s if s != base else base), out
+
+
 def check_knobs(base, knobs):
     """the knobs as the engine uses them (paths that exist in the quant, clean sorted values) — raises Invalid in plain words"""
     from ..session import of as session_of
@@ -452,7 +515,8 @@ def check_knobs(base, knobs):
             raise Invalid(f"{name}: from 0")
         elif last in ("value", "premium", "x", "y", "p1", "sl", "tp") and any(v <= 0 for v in vals):
             raise Invalid(f"{name}: values above 0")
-        out.append({"path": path, "values": vals, "label": str(k.get("label") or ".".join(map(str, path)))[:80], **({"also": also} if also else {})})
+        out.append({"path": path, "values": vals, "label": str(k.get("label") or ".".join(map(str, path)))[:80], **({"also": also} if also else {}),
+                    **({"orig": None, "created": True} if k.get("created") else {})})
     if len({json.dumps(p) for k in out for p in [k["path"], *k.get("also", [])]}) != sum(1 + len(k.get("also", [])) for k in out):
         raise Invalid("The same number is chosen twice")
     return out
@@ -1614,7 +1678,8 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, resume=N
             market.keep_all()
         # the quant itself once, before the cores split: its indicators worked out and pinned for every setting and core (and, when the
         # chains did not all fit, the ones it reads kept)
-        s.cur_t = s.counted(Run(normalize(job["base"]), market, lot, cache=s.cache, lean=True).run())   # its trades (its curve on the result page)
+        # (job["cur_base"]: the quant as it is, when the search added numbers it does not have — optimise.add_missing, 2026-12-24)
+        s.cur_t = s.counted(Run(normalize(job.get("cur_base") or job["base"]), market, lot, cache=s.cache, lean=True).run())   # its trades (its curve on the result page)
         s.cur = s.row(*s.cur_t)                                    # and its own numbers: "the current"
         if cur_of is not None:                                     # the smart optimizer: compared with the quant as it was (engine/auto.py)
             s.cur, s.cur_t = cur_of
