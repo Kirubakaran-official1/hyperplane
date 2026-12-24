@@ -2,12 +2,13 @@
 // permissions (Role view; owner 2026-11-01: "remove the Matrix view, keep only the role view"). Every click is a pending
 // change (amber) until "Review & save" shows who gains / loses access.
 import React, { useEffect, useMemo, useState } from "react";
-import { Badge, Empty, LockIcon, Switch, btn, fmtDT, input, plural } from "./shared.jsx";
+import { Badge, Empty, LockIcon, Switch, btn, fmtDT, input, plural, useW } from "./shared.jsx";
 import { GroupHead, PendingBar, PermName, ReviewDialog, SearchBox, useFold, withNeeds, withoutKey } from "./ui.jsx";
 
 const fold = t => String(t || "").toLowerCase();
 
 export function RolesTab({ acc, api, notify, reload, go, link }) {
+  const W = useW();
   const perms = acc.permissions.filter(p => !p.retired || acc.roles.some(r => r.permissions.includes(p.key)));
   const byKey = useMemo(() => Object.fromEntries(acc.permissions.map(p => [p.key, p])), [acc]);
   const roles = acc.roles, mods = acc.modules;
@@ -48,7 +49,7 @@ export function RolesTab({ acc, api, notify, reload, go, link }) {
     setBusy(true);
     try { const r = await api("/api/admin/access/role-permissions", { method: "POST", json: { changes: changes(), confirm_owner_level: true } });
       await reload(); setPend({}); setReview(null);
-      notify(`${plural(r.summary.roles.length, "role")} saved · ${plural(r.summary.customers, "customer")} affected`); }
+      notify(`${plural(r.summary.roles.length, "role")} saved · ${W.n(r.summary.customers)} affected`); }
     catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
   };
   const shownRoles = roles.filter(r => !rq.trim() || fold(`${r.name} ${r.description}`).includes(fold(rq.trim())));
@@ -66,7 +67,7 @@ export function RolesTab({ acc, api, notify, reload, go, link }) {
             <button key={r.id} type="button" className={`ax-rcard ${sel === r.id && !creating ? "on" : ""}`} onClick={() => { setSel(r.id); setCreating(false); }} data-role={r.name}>
               <span className="ax-rct"><b>{r.name}</b>{r.is_default && <Badge color="var(--long)">default</Badge>}{r.is_system && <Badge color="var(--t3)">built-in</Badge>}
                 {r.owner && <span className="am-own" title="Holds owner-level permissions"><LockIcon size={10}/></span>}{pendOf(r.id) > 0 && <span className="ax-pdot" title="Unsaved changes"/>}</span>
-              <span className="am-mut">{plural(now(r.id).size, "permission")} · {plural(r.users, "customer")}</span>
+              <span className="am-mut">{plural(now(r.id).size, "permission")} · {W.n(r.users)}</span>
             </button>))}
           {!shownRoles.length && <Empty>No role matches.</Empty>}
         </div>
@@ -87,6 +88,7 @@ export function RolesTab({ acc, api, notify, reload, go, link }) {
 const match = (p, q) => !q.trim() || fold(`${p.name} ${p.key} ${p.app} ${p.grp || ""}`).includes(fold(q.trim()));
 
 function RoleView({ role, acc, perms, mods, now, base, setPerm, blocked, q, api, notify, reload, go, onGone, dirty }) {
+  const W = useW();
   const [form, setForm] = useState({ name: role.name, description: role.description });
   const [only, setOnly] = useState(false); const [del, setDel] = useState(false); const [busy, setBusy] = useState(false);
   useEffect(() => { setForm({ name: role.name, description: role.description }); setDel(false); }, [role.id, role.name, role.description]);
@@ -105,16 +107,16 @@ function RoleView({ role, acc, perms, mods, now, base, setPerm, blocked, q, api,
             onClick={() => run(() => api(`/api/admin/roles/${role.id}`, { method: "PATCH", json: form }), "Role details saved")} id="role-save-details">Save details</button>
         </div>
         <div className="ax-rvmeta">
-          <span>{plural(role.users, "customer")}{role.users > 0 && <> · <button type="button" className="am-link" onClick={() => go("users", { role: role.id })} id="role-show-users">show them →</button></>}</span>
+          <span>{W.n(role.users)}{role.users > 0 && <> · <button type="button" className="am-link" onClick={() => go("users", { role: role.id })} id="role-show-users">show them →</button></>}</span>
           <span>last changed {fmtDT(role.updated_at)}{role.updated_by ? ` by ${role.updated_by}` : ""}</span>
           <span style={{ flex: 1 }}/>
-          {role.is_default ? <Badge color="var(--long)">default for new customers</Badge>
+          {role.is_default ? <Badge color="var(--long)">{`default for new ${W.many}`}</Badge>
             : <button style={btn()} disabled={busy || [...b].some(k => (acc.permissions.find(p => p.key === k) || {}).restricted)}
                 title={[...b].some(k => (acc.permissions.find(p => p.key === k) || {}).restricted) ? "A role with owner-level permissions cannot be the default" : `Replaces “${defRole && defRole.name}”`}
                 onClick={() => run(() => api(`/api/admin/roles/${role.id}`, { method: "PATCH", json: { is_default: true } }), `${role.name} is now the default role`)} id="role-make-default">Make default</button>}
           <button style={btn()} disabled={busy} onClick={() => run(() => api(`/api/admin/roles/${role.id}/duplicate`, { method: "POST" }), "Role copied")} id="role-dup">⧉ Duplicate</button>
           {!role.is_system && !role.is_default && (del
-            ? <span className="am-confirm">Delete “{role.name}”?{role.users ? ` Customers left with no role move to “${defRole && defRole.name}”.` : ""}
+            ? <span className="am-confirm">Delete “{role.name}”?{role.users ? ` ${W.Many} left with no role move to “${defRole && defRole.name}”.` : ""}
                 <button style={btn(false, true)} onClick={() => run(() => api(`/api/admin/roles/${role.id}`, { method: "DELETE" }), `Role “${role.name}” deleted`).then(r => r && onGone())} id="role-del-yes">Delete</button>
                 <button style={btn()} onClick={() => setDel(false)}>Keep</button></span>
             : <button style={btn(false, true)} onClick={() => setDel(true)} id="role-del">Delete</button>)}

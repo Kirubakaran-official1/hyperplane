@@ -2,12 +2,13 @@
 // application: label, group, description, owner-level, on / off; how many roles hold each one, how many customers can
 // use it, how many direct grants. A row opens a drawer: edit it, give it to many roles at once, see who has it and why.
 import React, { useEffect, useMemo, useState } from "react";
-import { Badge, Empty, LockIcon, Switch, btn, input, plural } from "./shared.jsx";
+import { Badge, Empty, LockIcon, Switch, btn, input, plural, useW } from "./shared.jsx";
 import { Chips, Drawer, GroupHead, Pager, PermName, ReviewDialog, SearchBox, useDebounced, useFold } from "./ui.jsx";
 
 const fold = t => String(t || "").toLowerCase();
 
 export function PermissionsTab({ acc, api, notify, reload, go, link }) {
+  const W = useW();
   const [q, setQ] = useState(""); const [f, setF] = useState("all");
   const [open, setOpen] = useState(null);
   const [appEdit, setAppEdit] = useState(null); const [toggle, setToggle] = useState(null); const [busy, setBusy] = useState(false);
@@ -32,28 +33,28 @@ export function PermissionsTab({ acc, api, notify, reload, go, link }) {
   };
   const saveApp = async () => {
     setBusy(true);
-    try { await api(`/api/admin/modules/${appEdit.key}`, { method: "PATCH", json: { name: appEdit.name, description: appEdit.description } }); await reload(); notify("Application saved"); setAppEdit(null); }
+    try { await api(`/api/admin/modules/${appEdit.key}`, { method: "PATCH", json: { name: appEdit.name, description: appEdit.description } }); await reload(); notify(`${W.App} saved`); setAppEdit(null); }
     catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
   };
   return (
     <div className="ax-pane" id="ax-perms">
       <div className="ax-tools">
-        <SearchBox value={q} onChange={setQ} placeholder="Search permissions, keys, applications" id="pm-search"/>
+        <SearchBox value={q} onChange={setQ} placeholder={`Search permissions, keys, ${W.apps}`} id="pm-search"/>
         <Chips items={chips} value={f} onChange={setF} id="pm-filter"/>
         <span style={{ flex: 1 }}/>
-        <span className="am-mut">{plural(shown.length, "permission")} in {plural(groups.length, "application")}</span>
+        <span className="am-mut">{plural(shown.length, "permission")} in {plural(groups.length, W.app)}</span>
         {gf.button("pm-foldall")}
       </div>
       <div className="am-tw ax-tw">
         <table className="am-t ax-t" id="pm-table">
-          <thead><tr>{["Permission", "Needs", "On", "Roles", "Customers", "Direct"].map((h, i) => <th key={h} className={`am-th ${i > 2 ? "num" : ""}`}>{h}</th>)}</tr></thead>
+          <thead><tr>{["Permission", "Needs", "On", "Roles", W.Many, "Direct"].map((h, i) => <th key={h} className={`am-th ${i > 2 ? "num" : ""}`}>{h}</th>)}</tr></thead>
           {groups.map(({ m, list }) => (
             <tbody key={m.key} data-app={m.key}>
               <tr className="ax-grp"><td colSpan={6}>
                 {appEdit && appEdit.key === m.key ? (
                   <span className="ax-appedit" style={{ padding: "10px 14px" }}>
-                    <input value={appEdit.name} onChange={e => setAppEdit(a => ({ ...a, name: e.target.value }))} style={input} maxLength={60} aria-label="Application name" id="pm-app-name"/>
-                    <input value={appEdit.description} onChange={e => setAppEdit(a => ({ ...a, description: e.target.value }))} style={{ ...input, flex: 1 }} maxLength={200} aria-label="Application description"/>
+                    <input value={appEdit.name} onChange={e => setAppEdit(a => ({ ...a, name: e.target.value }))} style={input} maxLength={60} aria-label={`${W.App} name`} id="pm-app-name"/>
+                    <input value={appEdit.description} onChange={e => setAppEdit(a => ({ ...a, description: e.target.value }))} style={{ ...input, flex: 1 }} maxLength={200} aria-label={`${W.App} description`}/>
                     <button style={btn(true)} disabled={busy || appEdit.name.trim().length < 2} onClick={saveApp} id="pm-app-save">Save</button>
                     <button style={btn()} onClick={() => setAppEdit(null)}>Cancel</button></span>
                 ) : <GroupHead m={m} open={gf.isOpen(m.key)} onFlip={() => gf.flip(m.key)} sub={m.description}
@@ -79,12 +80,13 @@ export function PermissionsTab({ acc, api, notify, reload, go, link }) {
       {toggle && <ReviewDialog title={`${toggle.on ? "Switch on" : "Switch off"}: ${toggle.p.name} (${toggle.p.app})`} busy={busy} onClose={() => setToggle(null)} onConfirm={saveToggle}
         confirmLabel={toggle.on ? "Switch on" : "Switch off for everyone"}
         lines={[toggle.on ? "Everyone who holds it (through a role or directly) can use it again." : "Nobody can use it until you switch it back on. Roles and direct grants stay as they are.",
-          ...(toggle.p.action === "view" && !toggle.on ? ["This is the application itself: it disappears from every customer's menu, with all its extra permissions."] : [])]}
+          ...(toggle.p.action === "view" && !toggle.on ? [`This is the ${W.app} itself: it disappears from every ${W.one}'s menu, with all its extra permissions.`] : [])]}
         summary={{ customers: toggle.on ? 0 : toggle.p.holders, gains: [], losses: toggle.on ? [] : [{ key: toggle.p.key, name: toggle.p.name, app: toggle.p.app, n: toggle.p.holders }] }}/>}
     </div>);
 }
 
 function PermDrawer({ k, acc, api, notify, reload, go, onClose }) {
+  const W = useW();
   const p = acc.permissions.find(x => x.key === k);
   const [form, setForm] = useState(() => p && { name: p.name, grp: p.grp || "", description: p.description, restricted: p.restricted });
   const [rq, setRq] = useState(""); const [want, setWant] = useState(() => new Set(acc.roles.filter(r => r.permissions.includes(k)).map(r => r.id)));
@@ -113,11 +115,11 @@ function PermDrawer({ k, acc, api, notify, reload, go, onClose }) {
   const save = async () => {
     setBusy(true);
     try { const r = await api(`/api/admin/access/permissions/${encodeURIComponent(k)}/roles`, { method: "PUT", json: { add, remove, confirm_owner_level: true } });
-      await reload(); setReview(null); notify(`${p.name}: ${plural(r.summary.roles.length, "role")} updated · ${plural(r.summary.customers, "customer")} affected`); }
+      await reload(); setReview(null); notify(`${p.name}: ${plural(r.summary.roles.length, "role")} updated · ${W.n(r.summary.customers)} affected`); }
     catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
   };
   return (
-    <Drawer title={<PermName p={p}/>} sub={`${p.app} · ${p.action === "view" ? "opens the application" : "an action inside the application"}`} onClose={onClose} id="pm-drawer">
+    <Drawer title={<PermName p={p}/>} sub={`${p.app} · ${p.action === "view" ? `opens the ${W.app}` : `an action inside the ${W.app}`}`} onClose={onClose} id="pm-drawer">
       <section className="ax-sec">
         <h4>About this permission</h4>
         <div className="ax-form">
@@ -139,7 +141,7 @@ function PermDrawer({ k, acc, api, notify, reload, go, onClose }) {
             <label key={r.id} className={`ax-check ${changed ? "chg" : ""} ${block ? "dis" : ""}`} title={block ? "Owner-level permissions never go on the default role" : ""} data-role={r.name}>
               <input type="checkbox" checked={on} disabled={block && !on} onChange={() => setWant(s => { const x = new Set(s); x.has(r.id) ? x.delete(r.id) : x.add(r.id); return x; })}/>
               <span><b>{r.name}</b>{r.is_default && <Badge color="var(--long)">default</Badge>}{r.owner && <span className="am-own"><LockIcon size={10}/></span>}
-                <span className="am-mut" style={{ display: "block" }}>{plural(r.users, "customer")}{changed ? (on ? " · will get it" : " · will lose it") : ""}</span></span>
+                <span className="am-mut" style={{ display: "block" }}>{W.n(r.users)}{changed ? (on ? " · will get it" : " · will lose it") : ""}</span></span>
             </label>); })}
           {!roles.length && <Empty>No role matches.</Empty>}
         </div>
@@ -153,7 +155,7 @@ function PermDrawer({ k, acc, api, notify, reload, go, onClose }) {
         <h4>Who can use it <span className="am-mut">{holders ? holders.total.toLocaleString("en-IN") : "…"}</span>
           <button type="button" className="am-link" style={{ marginLeft: "auto", fontSize: 12 }} onClick={() => go("users", { perm: k })} id="pd-open-users">Open in Roles ↔ Users →</button></h4>
         <div className="ax-tools">
-          <SearchBox value={hq} onChange={setHq} placeholder="Find a customer" id="pd-holder-search"/>
+          <SearchBox value={hq} onChange={setHq} placeholder={`Find a ${W.one}`} id="pd-holder-search"/>
           <Chips items={[["all", "All"], ["role", "Through a role"], ["direct", "Given directly"]]} value={src} onChange={setSrc} id="pd-src"/>
         </div>
         {holders && <>

@@ -5221,3 +5221,46 @@ legs — 100 % of the backtest builder … if I need I can add more conditions, 
   changes. The old `POST /api/live/deployments/{did}/backtest` (run at once) is no longer called by the page; kept.
 - Test (scratchpad): `lbt_ui.py` (L36 v2: Parent quant, Backtest → builder with every indicator, Run as it is → a new quant whose strategy = the
   live version's apart from dates and name, Versions → v1, live quant unchanged, console).
+
+## 2026-12-24: the Lens access manager (RBAC like Hyperplane's) and Data login inside the Lens app
+Owner: "the data login in the Lens app itself — keep it in both places, admin and Lens … Fyers and Dhan, with the data of the admin … only the admin
+can see the data login in the side nav, others can't … the proper access manager for the Lens admin like Hyperplane's … I can provide those
+accesses to others … Permission manager, access manager, roles to users — everything exactly"; why: "I can't sign in to Fyers on my phone — the
+admin is only for the web". Choices: the access manager lives in Hyperplane ⚙ Admin → Lens admin; the lens/.env role is the STARTING role only.
+- **Model** (`backend/app/access.py`, a port of Hyperplane's permissions.py + access_admin.py onto Lens's own DB): person → roles → permissions
+  `<page>:<action>` + direct grants (reason, optional last day). Tables `lens_modules` (the 8 side-nav pages), `lens_permissions` (catalogue in
+  code: dashboard / quants / commodity / pm / live / brokers / inbox `:view`, `inbox:system` (owner-level), `datalogin:view` (owner-level);
+  commodity / pm / live require quants:view; inbox:system requires inbox:view), `lens_roles`, `lens_role_permissions`, `lens_user_roles`,
+  `lens_user_permissions`, view `lens_effective_permissions` (the one answer). All in db.CLOSED (lens_web can't read them). `sync_catalogue`
+  every start (labels etc. the admin edited kept; gone keys → retired). `seed` once (lens_meta `access_v1`): **Admin** (everything, built-in),
+  **Trader** (all but Data login + system notices), **Member** (default: dashboard, quants, commodity, pm, inbox). `starting_roles`: a person
+  with no role gets the role named like their lens/.env role (else the default) — at start and after every people sync (`users.sync`); later
+  .env role changes do nothing. `refresh_flags`: `lens_users.live_on` = holds live:view (users.sync no longer sets it).
+- **Enforced by the server**: `main.current()` loads the person's effective permissions (`u["perms"]`) and refuses (403 "Your access does not
+  include this page") any path in `access.PATH_PERMS` they don't hold (/api/dash, quants / bt / opt / folders / tpl / agent / second / export /
+  import, portfolios, live, brokers, inbox, datalogin). `u["live_on"]` = live:view. A commodity quant also needs commodity:view (quant_new).
+  System notices (Inbox `ADMIN_CATS`, `inbox.admins` / `is_admin`, `live/notify.py`) go to holders of inbox:system (was role admin).
+  `/api/me` adds `perms` + `apps` (the pages, with the admin's names).
+- **Admin API** `/internal/admin/acc/*` (hp_admin key) — the same routes and answers as Hyperplane's `/api/admin/access|roles|modules…` (people
+  sent under Hyperplane's field names `customer`, `customer_ids`, `customers` so the screens read them; status approved / off). Previews
+  (dry_run in a savepoint, rolled back), owner-level needs confirm_owner_level (409 otherwise), never on the default role, a person keeps ≥ 1
+  role, a grant needs a reason, every change into lens_admin_log (`by` = the Hyperplane admin). Hyperplane: `/api/admin/lens/acc/{path}`
+  (GET/POST/PUT/PATCH/DELETE + query, admin_user) → Lens.
+- **Screens**: Hyperplane `frontend/src/lens.jsx` tab **Access manager** (`#ln-tab-access`) = Hyperplane's own `AccessTab` with `api` rewritten to
+  /api/admin/lens/acc/… and `words={LENS_WORDS}` (access/shared.jsx `AxWords` context: person / people / page; Hyperplane's own keeps
+  HP_WORDS); Lens page icons in `APP_SVG`. People tab shows the roles + "starting role".
+- **Data login in Lens** (`frontend/src/datalogin.jsx`, side nav `/datalogin` `#nav-datalogin`, shown only with datalogin:view): tabs Fyers /
+  Dhan (`#dl-tabs`), tiles, Fyers Connection (Connect — the tab opened at the click so a phone does not block it —, Finish connecting with
+  **Paste from clipboard** `#dl-fy-paste`, Check connection, Disconnect), Daily sign-in (mode, PIN, 15-day sign-in), Fyers app (ID, secret,
+  redirect, plan); Dhan Connection (Check with Dhan), account (client ID, token, key / secret), Daily sign-in. Phone first (cards stack ≤ 1000 px,
+  2 tiles ≤ 640 px). API `GET /api/datalogin` ({fyers: a slim view, dhan: `_dhan_view`}), `POST /api/datalogin/fyers/{settings|check|connect|
+  code|disconnect}`, `/api/datalogin/dhan/{settings|check|remove}` — they call the admin routes' own functions with who = "<name> (Lens)";
+  the same fyers_settings / dhan_settings rows: signing in at either place connects both. Secrets never leave the server.
+- The side nav shows only the pages held (`NAV_KEY`, names from /api/me apps); the Inbox bell only with inbox:view.
+- Test (scratchpad) `lacc_ui.py` (36: through Hyperplane admin-only, Lens /internal not public, pages / roles / permissions, Member default, preview
+  changes nothing, owner-level refused on the default role; Lens as 286: no Data login (menu, page, 403) → direct grant (409 without the
+  confirmation) → menu + Fyers + Dhan cards with the admin's state, an empty save harmless, phone width → removed → gone; Member → no Live /
+  Brokers (menu + 403), live_on off, Quants work, ≥ 1 role, Trader back; Hyperplane screens in person words, drawer; console). The older
+  `signin_test.py` step "a changed role in lens/.env changes Live" no longer holds by design (starting role only).
+- **On the server**: at the first start everyone gets the role of their lens/.env line (admin → Admin …), so nothing changes for anyone until
+  the admin edits it. Update lens-api, lens-worker, lens-engine, lens-web and Hyperplane api + web.

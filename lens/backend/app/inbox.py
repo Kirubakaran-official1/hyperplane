@@ -142,7 +142,9 @@ def resolve(c, uid, key, title=None, note=None):
 
 
 def admins(c):
-    return [r["id"] for r in c.execute("SELECT id FROM lens_users WHERE role = 'admin' AND status = 'approved'").fetchall()]
+    """the people holding "System and data sign-in notices" (access manager, 2026-12-24; was the lens/.env role admin)"""
+    from . import access
+    return access.holders(c, "inbox:system")
 
 
 def post_admins(c, cat, kind, title, body=None, ref=None, key=None, sev="info"):
@@ -154,8 +156,7 @@ def resolve_admins(c, key, title=None, note=None):
 
 
 def is_admin(c, uid):
-    r = c.execute("SELECT role FROM lens_users WHERE id = %s", (uid,)).fetchone()
-    return bool(r and r["role"] == "admin")
+    return bool(c.execute("SELECT 1 FROM lens_effective_permissions WHERE user_id = %s AND key = 'inbox:system'", (uid,)).fetchone())
 
 
 # ── words ──

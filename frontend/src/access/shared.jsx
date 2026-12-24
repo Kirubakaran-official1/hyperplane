@@ -17,6 +17,20 @@ export const ago = iso => {
 export const mins = m => { m = Math.round(m || 0); if (m < 60) return `${m} min`; const h = Math.floor(m / 60); return `${h} h ${m % 60 ? `${m % 60} min` : ""}`.trim(); };
 export const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
+// the words of one access manager (2026-12-24: the same screens manage Hyperplane's customers and Lens's people — Lens admin → Access manager)
+export const HP_WORDS = { one: "customer", One: "Customer", many: "customers", Many: "Customers", n: k => plural(k, "customer"),
+  app: "application", apps: "applications", App: "Application", stop: "block the account to stop all access",
+  statuses: [["approved", "Active"], ["pending", "Pending"], ["blocked", "Blocked"]], STATUS: null, store: "hp_access_tab",
+  sub: "Who can use what in the customer app (/app). Customers get roles; roles hold permissions; a permission can also be given straight to one customer (with a reason and an end date). Nothing is saved until you review it.",
+  ownerTip: "Customers who can see how results are worked out" };
+export const LENS_WORDS = { one: "person", One: "Person", many: "people", Many: "People", n: k => (k === 1 ? "1 person" : `${k} people`),
+  app: "page", apps: "pages", App: "Page", stop: "take them out of lens/.env to stop all access",
+  statuses: [["approved", "Active"], ["off", "Removed"]], STATUS: { approved: ["active", "var(--long)"], off: ["removed", "var(--t3)"] }, store: "ln_access_tab",
+  sub: "Who can use what in the Lens app. People sign in from lens/.env (the role on their line is only their starting role); here they get roles, roles hold permissions — one per Lens page, plus actions — and a permission can be given straight to one person (with a reason and an end date). Nothing is saved until you review it.",
+  ownerTip: "People who can sign in the market data (Fyers / Dhan) or get the system notices" };
+export const AxWords = React.createContext(HP_WORDS);
+export const useW = () => React.useContext(AxWords);
+
 // ─── shared look ─────────────────────────────────────────────────────────────
 export const btn = (primary = false, danger = false) => ({
   padding: "6px 12px", borderRadius: 7, fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
@@ -26,6 +40,15 @@ export const btn = (primary = false, danger = false) => ({
 export const input = { background: "var(--s2)", border: "1px solid var(--b2)", color: "var(--t1)", borderRadius: 7, fontSize: 12, padding: "6px 9px" };
 
 export const APP_SVG = {
+  // the Lens pages (Lens admin → Access manager, 2026-12-24) — the same line icons as the Lens side nav
+  dashboard: <><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></>,
+  quants: <><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></>,
+  commodity: <><path d="M6 3h12l3 6-9 12L3 9z"/><path d="M3 9h18"/></>,
+  pm: <><path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15 3.4A9 9 0 0 1 20.6 9H15z"/></>,
+  live: <><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4"/></>,
+  brokers: <><path d="M9 7V3M15 7V3"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></>,
+  inbox: <><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></>,
+  datalogin: <><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></>,
   research: <><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></>,
   simple: <><path d="M12 3l1.9 4.9L19 9.8l-5.1 1.9L12 16.6l-1.9-4.9L5 9.8l5.1-1.9z"/><path d="M19 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></>,
   portfolio: <><path d="M21.2 15.9A10 10 0 1 1 8.1 2.8"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></>,

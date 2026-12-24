@@ -1,7 +1,7 @@
 // Access manager v2 — building blocks shared by the three tabs: search box, pending-changes bar, review dialog (with
 // the typed confirmation for owner-level access), side drawer, permission label, pager.
 import React, { useEffect, useRef, useState } from "react";
-import { AppIcon, Badge, LockIcon, btn, input, plural } from "./shared.jsx";
+import { AppIcon, Badge, LockIcon, btn, input, plural, useW } from "./shared.jsx";
 
 export const OWNER_WORD = "OWNER";
 
@@ -86,6 +86,7 @@ export function PendingBar({ count, onReview, onDiscard, busy, what = "change" }
 
 // What a change does before it is saved: roles touched, how many customers' access changes, who gains / loses what.
 export function ReviewDialog({ title, summary, lines = [], onConfirm, onClose, busy, confirmLabel = "Save changes" }) {
+  const W = useW();
   const [typed, setTyped] = useState("");
   const ref = useRef(null);
   useEffect(() => { ref.current && ref.current.focus(); const k = e => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
@@ -100,13 +101,13 @@ export function ReviewDialog({ title, summary, lines = [], onConfirm, onClose, b
           {(summary.roles || []).length > 0 && <div className="ax-rsec"><div className="ax-rh">Roles</div>
             {summary.roles.map(r => <div key={r.id} className="ax-rrow"><b>{r.name}</b>
               {r.added.map(k => <span key={k} className="ax-tag add">＋ {k}</span>)}{r.removed.map(k => <span key={k} className="ax-tag rem">− {k}</span>)}</div>)}</div>}
-          {summary.matched != null && <div className="ax-rsec"><div className="ax-rh">Customers</div>
-            <div>{plural(summary.matched, "customer")} picked{summary.role_changes != null && summary.role_changes !== summary.matched ? ` · ${plural(summary.role_changes, "customer")} whose roles change` : ""}{summary.skipped ? ` · ${summary.skipped} skipped (it would leave them with no role)` : ""}</div></div>}
+          {summary.matched != null && <div className="ax-rsec"><div className="ax-rh">{W.Many}</div>
+            <div>{W.n(summary.matched)} picked{summary.role_changes != null && summary.role_changes !== summary.matched ? ` · ${W.n(summary.role_changes)} whose roles change` : ""}{summary.skipped ? ` · ${summary.skipped} skipped (it would leave them with no role)` : ""}</div></div>}
           <div className="ax-rsec"><div className="ax-rh">Effect on access</div>
-            {summary.customers ? <div className="ax-eff"><b>{plural(summary.customers, "customer")}</b> will see a change.</div>
-              : <div className="am-mut">No customer's access changes (the role may have nobody yet, or they already have it another way).</div>}
-            {(summary.gains || []).map(g => <div key={g.key} className="ax-gl add">＋ {g.name} <span className="am-mut">({g.app})</span>{g.restricted && <span className="am-own"><LockIcon size={10}/> owner-level</span>}<span className="ax-n">{plural(g.n, "customer")}</span></div>)}
-            {(summary.losses || []).map(g => <div key={g.key} className="ax-gl rem">− {g.name} <span className="am-mut">({g.app})</span><span className="ax-n">{plural(g.n, "customer")}</span></div>)}
+            {summary.customers ? <div className="ax-eff"><b>{W.n(summary.customers)}</b> will see a change.</div>
+              : <div className="am-mut">{`No ${W.one}'s access changes (the role may have nobody yet, or they already have it another way).`}</div>}
+            {(summary.gains || []).map(g => <div key={g.key} className="ax-gl add">＋ {g.name} <span className="am-mut">({g.app})</span>{g.restricted && <span className="am-own"><LockIcon size={10}/> owner-level</span>}<span className="ax-n">{W.n(g.n)}</span></div>)}
+            {(summary.losses || []).map(g => <div key={g.key} className="ax-gl rem">− {g.name} <span className="am-mut">({g.app})</span><span className="ax-n">{W.n(g.n)}</span></div>)}
           </div>
           {owner && <div className="am-warn ax-ownerbox"><LockIcon/> <span>This gives <b>owner-level</b> access (it shows how every result is worked out). Type <b>{OWNER_WORD}</b> to confirm.
             <input value={typed} onChange={e => setTyped(e.target.value)} style={{ ...input, marginLeft: 8, width: 110 }} id="ax-owner-type" aria-label="Type OWNER to confirm"/></span></div>}

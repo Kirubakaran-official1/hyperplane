@@ -45,7 +45,9 @@ OWN = {                                  # table → the condition that makes a 
 }
 EXTRA_OWN = {}                           # tables added later (the Inbox, phones) register here before init_db runs
 CLOSED = ("pf_caps", "lens_push_keys", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
-          "upstox_settings", "upstox_oauth")   # never readable by lens_web
+          "upstox_settings", "upstox_oauth",
+          # the access manager (2026-12-24): read by the owner login only (main.current, the admin routes)
+          "lens_modules", "lens_permissions", "lens_roles", "lens_role_permissions", "lens_user_roles", "lens_user_permissions")   # never readable by lens_web
 
 
 def web_password():
@@ -242,6 +244,10 @@ def init_db():
         _run(c, SCHEMA)
         from . import users                           # sign-in from lens/.env: sessions, the authenticator's last step (2026-12-15)
         _run(c, users.SCHEMA)
+        from . import access                          # the access manager (2026-12-24): pages, permissions, roles, starting roles
+        _run(c, access.SCHEMA)
+        access.sync_catalogue(c)
+        access.seed(c)
         from . import fyers, lab                      # Fyers Data Lab (Phase 3): settings, call log, jobs, manifest, probe results
         _run(c, fyers.SCHEMA)
         _run(c, lab.SCHEMA)

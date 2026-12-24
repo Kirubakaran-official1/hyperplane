@@ -711,6 +711,9 @@ customer may not use: "this is the wrong way … this is not only for the AI por
   reason 3–200 chars, last day not in the past; revoking an app grant also revokes grants that need it. Logged:
   role_updated (added/removed/customers_changed), perm_updated, grant_added, grant_removed, grant_expired (worker
   deletes grants 30 days after their last day). New customers' pins: `_pin_new_apps` from effective access.
+- **Shared with Lens (2026-12-24)**: the same screens manage Lens's people in ⚙ Admin → Lens admin → Access manager (`lens.jsx`): `AccessTab words={LENS_WORDS}` + an `api` that
+  rewrites /api/admin/(access|roles|modules) → /api/admin/lens/acc/… (main.py `lens_access` → Lens /internal/admin/acc/*). Texts come from the `AxWords` context
+  (access/shared.jsx `HP_WORDS` default = customer wording unchanged); keep new screen text in `W.*` words.
 - **UI** (`frontend/src/access/`: `index.jsx` tabs, `perms.jsx`, `roles.jsx`, `users.jsx`, `ui.jsx` building blocks,
   `shared.jsx` helpers + AM_CSS, `style.js` AX_CSS; `access.jsx` keeps the Activity log and re-exports AccessTab).
   Three tabs: **Permission manager** (grouped by application, search, chips All / Owner-level / Switched off / Not

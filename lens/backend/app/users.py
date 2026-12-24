@@ -137,8 +137,8 @@ def sync(c):
     for p in people.values():
         c.execute("""
             INSERT INTO lens_users (email, name, pw_hash, role, status, live_on, approved_at, approved_by)
-            VALUES (%(email)s, %(name)s, %(hash)s, %(role)s, 'approved', %(live)s, now(), 'lens/.env')
-            ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, role = EXCLUDED.role, live_on = EXCLUDED.live_on, status = 'approved',
+            VALUES (%(email)s, %(name)s, %(hash)s, %(role)s, 'approved', false, now(), 'lens/.env')
+            ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, role = EXCLUDED.role, status = 'approved',
               pw_hash = EXCLUDED.pw_hash,
               session_ver = lens_users.session_ver + (CASE WHEN lens_users.pw_hash <> EXCLUDED.pw_hash OR lens_users.status <> 'approved'
                                                          THEN 1 ELSE 0 END),
@@ -148,6 +148,10 @@ def sync(c):
     if gone:
         c.execute("UPDATE lens_sessions SET ended_at = now(), ended_why = 'removed from lens/.env' WHERE ended_at IS NULL AND user_id = ANY(%s)",
                   ([r["id"] for r in gone],))
+    # the role on the line is the STARTING role only (2026-12-24): given once, to a person with no role yet; after that the access manager
+    # (Hyperplane ⚙ Admin → Lens admin → Access manager) decides — and Live follows the "Open Live" permission, not the line
+    from . import access
+    access.starting_roles(c)
     return {"active": len(people), "off": len(gone)}
 
 

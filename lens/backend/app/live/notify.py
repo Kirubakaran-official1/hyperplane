@@ -31,8 +31,7 @@ def for_admin(uid):
     try:
         from ..db import pool
         with pool.connection() as c:
-            r = c.execute("SELECT role FROM lens_users WHERE id = %s", (uid,)).fetchone()
-        v = bool(r and r["role"] == "admin")
+            v = bool(c.execute("SELECT 1 FROM lens_effective_permissions WHERE user_id = %s AND key = 'inbox:system'", (uid,)).fetchone())
     except Exception:                                            # noqa: BLE001 — unknown: not sent
         v = False
     _ADMIN[uid] = (v, time.time())

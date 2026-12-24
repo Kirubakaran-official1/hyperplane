@@ -4,9 +4,9 @@
 //   Sign-ins  every Lens sign-in attempt: who, when, result, device, address — filter by result, or one person's from People
 //   Fyers Data Lab   connect Fyers, test what its API allows, the bulk download, data checks (fyerslab.jsx)
 // Lens stopped = a plain "Lens is not running" here; nothing else in the dashboard depends on Lens.
-import React, { useEffect, useState } from "react";
-import { exportRows } from "./access.jsx";
-import { fmtDay } from "./access/shared.jsx";
+import React, { useCallback, useEffect, useState } from "react";
+import { exportRows, AccessTab } from "./access.jsx";
+import { fmtDay, LENS_WORDS } from "./access/shared.jsx";
 import { FyersLab, DhanAdmin, LiveFeeds } from "./fyerslab.jsx";
 
 const CSS = `
@@ -63,22 +63,22 @@ function People({ api, notify, onShowLogins }) {
   const shown = rows.filter(u => st === "all" || (st === "approved" ? u.status === "approved" : u.status !== "approved"));
   return (<>
     <div className="ln-note" id="ln-people-how">People sign in with their email, password and a code from an authenticator app — there is no sign-up.
-      Add someone on the server: <code>bash lens/deploy/user.sh add &lt;email&gt; "&lt;Full name&gt;" trader</code> (admin · trader = Live · member =
-      research only). <code>user.sh password</code> / <code>key</code> / <code>role</code> / <code>remove</code> change it; Lens follows within seconds.
+      Add someone on the server: <code>bash lens/deploy/user.sh add &lt;email&gt; "&lt;Full name&gt;" trader</code> (its role — admin · trader · member — is only the <b>starting role</b>: given once; after that <b>Access manager</b> decides what each person can use).
+      <code>user.sh password</code> / <code>key</code> / <code>remove</code> change it; Lens follows within seconds.
       Each person sees only their own quants, results, brokers and trades.</div>
     {file && file.problems && file.problems.length > 0 && <div className="ln-warn" id="ln-people-problems"><b>lens/.env:</b> {file.problems.join(" · ")}</div>}
     <div className="ln-tools">
       <div className="ln-chips" id="ln-people-filter">{[["approved", "Active"], ["off", "Removed"], ["all", "Everyone"]].map(([k, l]) =>
         <button key={k} type="button" className={st === k ? "on" : ""} onClick={() => setSt(k)}>{l}</button>)}</div>
-      <button type="button" className="ln-btn" onClick={() => exportRows("lens-people", ["Name", "Email", "Role", "Status", "Devices", "Last sign-in", "Sign-ins"],
-        shown.map(u => [u.name, u.email, ROLE[u.role] || u.role, LABEL[u.status] || u.status, u.devices, fmtDT(u.last_login_at), u.login_count]))}>⬇ Excel</button>
+      <button type="button" className="ln-btn" onClick={() => exportRows("lens-people", ["Name", "Email", "Roles", "Starting role", "Status", "Devices", "Last sign-in", "Sign-ins"],
+        shown.map(u => [u.name, u.email, (u.roles || []).join(", "), ROLE[u.role] || u.role, LABEL[u.status] || u.status, u.devices, fmtDT(u.last_login_at), u.login_count]))}>⬇ Excel</button>
     </div>
     <div className="ln-tw"><table className="ln-t" id="ln-people">
-      <thead><tr><th>Person</th><th>Role</th><th>Status</th><th className="num">Devices signed in</th><th>Last sign-in</th><th className="num">Sign-ins</th></tr></thead>
+      <thead><tr><th>Person</th><th>Roles</th><th>Status</th><th className="num">Devices signed in</th><th>Last sign-in</th><th className="num">Sign-ins</th></tr></thead>
       <tbody>{shown.map(u => (
         <tr key={u.id} data-status={u.status}>
           <td><b>{u.name}</b><small>{u.email}</small></td>
-          <td>{ROLE[u.role] || u.role}</td>
+          <td>{(u.roles || []).join(", ") || "—"}<small>starting role: {ROLE[u.role] || u.role}</small></td>
           <td><span className={`ln-st ${u.status === "approved" ? "approved" : "blocked"}`}>{LABEL[u.status] || u.status}</span></td>
           <td className="num">{u.devices}</td>
           <td>{fmtDT(u.last_login_at)}</td>
@@ -126,13 +126,16 @@ export function LensMark({ size = 18 }) {
     style={{ flexShrink: 0, display: "inline-block", verticalAlign: "middle", }}/>;
 }
 
+// the Lens access manager (2026-12-24): Hyperplane's own screens, every /api/admin/… call sent to Lens (/api/admin/lens/acc/…)
+const toLens = p => p.replace(/^\/api\/admin\/(access|roles|modules)(?=\/|$|\?)/, "/api/admin/lens/acc/$1");
 export function LensAdmin({ api, notify }) {
+  const lensAcc = useCallback((p, o) => api(toLens(p), o), [api]);
   const [sum, setSum] = useState(null), [down, setDown] = useState(""), [tab, setTab] = useState("data"), [who, setWho] = useState(null), [fst, setFst] = useState(null);
   const loadSum = () => api("/api/admin/lens/summary").then(s => { setSum(s); setDown(""); }).catch(e => setDown(e.message));
   useEffect(() => { loadSum(); }, []);
   const fs = fst && fst.settings, stored = fst ? fst.manifest.reduce((a, r) => a + (["done", "no_data"].includes(r.status) ? +r.bytes : 0), 0) : 0;
   const run = fst && fst.jobs.find(j => ["queued", "running"].includes(j.status) && ["bulk", "update", "nightly", "delete"].includes(j.kind));
-  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers login"], ["dhan", "Dhan login"], ["livefeeds", "Live feeds"], ["people", "People"], ["logins", "Sign-ins"]];
+  const tabs = [["data", "Data console"], ["update", "Up to date"], ["blocks", "Backtest data"], ["fyers", "Fyers login"], ["dhan", "Dhan login"], ["livefeeds", "Live feeds"], ["people", "People"], ["access", "Access manager"], ["logins", "Sign-ins"]];
   return (
     <div className="ln-adm" id="adm-lens">
       <style>{CSS}</style>
@@ -150,6 +153,7 @@ export function LensAdmin({ api, notify }) {
       {down ? <div className="ln-down" id="ln-down">{down}</div> : <>
         {tab === "livefeeds" && <LiveFeeds api={api} notify={notify}/>}
         {tab === "people" && <People api={api} notify={notify} onShowLogins={u => { setWho(u); setTab("logins"); }}/>}
+        {tab === "access" && <AccessTab api={lensAcc} notify={notify} words={LENS_WORDS}/>}
         {tab === "dhan" && <DhanAdmin api={api} notify={notify}/>}
         {tab === "logins" && <SignIns api={api} notify={notify} who={who} onClear={() => setWho(null)}/>}
         <FyersLab api={api} notify={notify} view={["data", "update", "blocks", "fyers"].includes(tab) ? tab : "none"} onStatus={setFst}/>

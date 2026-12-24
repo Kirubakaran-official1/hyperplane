@@ -29,6 +29,7 @@ from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -1740,6 +1741,21 @@ def lens_logins(result: str = Query("all", pattern="^(all|ok|failed)$"), user_id
 
 # Fyers Data Lab (Lens, Phase 3): connection, limits, probes, bulk download, data checks — all run by Lens's own worker
 LENS_FYERS_POST = {"settings", "connect", "code", "disconnect", "check", "consent", "jobs", "estimate", "preview"}
+
+
+# the Lens access manager (2026-12-24, owner: "the same access manager for the Lens admin as Hyperplane's"): Hyperplane's own screens
+# (frontend/src/access) read Lens's roles and permissions through here — /api/admin/lens/acc/<path> → Lens /internal/admin/acc/<path>
+@app.api_route("/api/admin/lens/acc/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def lens_access(path: str, request: Request, user=Depends(admin_user)):
+    if not re.fullmatch(r"[A-Za-z0-9_:./%-]{1,200}", path) or ".." in path:
+        raise HTTPException(404, "Not found")
+    raw = await request.body()
+    try:
+        body = json.loads(raw) if raw else None
+    except ValueError:
+        raise HTTPException(422, "Send JSON")
+    q = request.url.query
+    return await run_in_threadpool(_lens, f"/internal/admin/acc/{path}" + (f"?{q}" if q else ""), request.method, body, user["name"])
 
 
 @app.get("/api/admin/lens/fyers/status")

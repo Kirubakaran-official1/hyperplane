@@ -4,7 +4,7 @@
 // always previewed first. A row opens the customer's drawer: roles, direct grants (reason + last day), and every
 // permission with ✓ / ✗ and WHY ("via Customer Admin", "direct until 15 Nov", "switched off", "needs …").
 import React, { useEffect, useMemo, useState } from "react";
-import { AppIcon, Badge, Empty, LockIcon, btn, fmtDT, input, plural } from "./shared.jsx";
+import { AppIcon, Badge, Empty, LockIcon, btn, fmtDT, input, plural, useW } from "./shared.jsx";
 import { Chips, Drawer, Pager, PermName, PermSelect, ReviewDialog, SearchBox, useDebounced } from "./ui.jsx";
 
 const SIZE = 50;
@@ -13,6 +13,7 @@ const todayIST = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkat
 const qs = o => Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
 export function UsersTab({ acc, api, notify, reload, go, link }) {
+  const W = useW();
   const [q, setQ] = useState(""); const qd = useDebounced(q);
   const [role, setRole] = useState(""); const [perm, setPerm] = useState(""); const [direct, setDirect] = useState(""); const [owner, setOwner] = useState("");
   const [status, setStatus] = useState(""); const [sort, setSort] = useState("name"); const [page, setPage] = useState(1);
@@ -51,7 +52,7 @@ export function UsersTab({ acc, api, notify, reload, go, link }) {
         <select value={owner} onChange={e => setOwner(e.target.value)} style={input} id="us-owner" aria-label="Owner-level">
           <option value="">Owner-level: any</option><option value="true">🔒 Has owner-level access</option><option value="false">No owner-level access</option></select>
         <select value={status} onChange={e => setStatus(e.target.value)} style={input} id="us-status" aria-label="Status">
-          <option value="">Any status</option><option value="approved">Active</option><option value="pending">Pending</option><option value="blocked">Blocked</option></select>
+          <option value="">Any status</option>{W.statuses.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         {filters > 0 && <button style={btn()} onClick={() => { setQ(""); setRole(""); setPerm(""); setDirect(""); setOwner(""); setStatus(""); }} id="us-clear">✕ Clear {filters}</button>}
         <span style={{ flex: 1 }}/>
         <select value={sort} onChange={e => setSort(e.target.value)} style={input} id="us-sort" aria-label="Sort">
@@ -60,16 +61,16 @@ export function UsersTab({ acc, api, notify, reload, go, link }) {
       {(picked.size > 0 || all) && <Bulk acc={acc} api={api} notify={notify} count={count} ids={[...picked]} filter={all ? filter : null}
         onDone={() => { setPicked(new Set()); setAll(false); refresh(); }} onClear={() => { setPicked(new Set()); setAll(false); }}/>}
       {pageAll && !all && data && data.total > rows.length && (
-        <div className="ax-selall" id="us-selall">All {rows.length} on this page are ticked. <button type="button" className="am-link" onClick={() => setAll(true)} id="us-select-all">Select all {data.total.toLocaleString("en-IN")} matching customers</button></div>)}
-      {all && <div className="ax-selall on">All {data.total.toLocaleString("en-IN")} matching customers are selected. <button type="button" className="am-link" onClick={() => { setAll(false); setPicked(new Set()); }}>Clear</button></div>}
+        <div className="ax-selall" id="us-selall">All {rows.length} on this page are ticked. <button type="button" className="am-link" onClick={() => setAll(true)} id="us-select-all">Select all {data.total.toLocaleString("en-IN")} matching {W.many}</button></div>)}
+      {all && <div className="ax-selall on">All {data.total.toLocaleString("en-IN")} matching {W.many} are selected. <button type="button" className="am-link" onClick={() => { setAll(false); setPicked(new Set()); }}>Clear</button></div>}
       <div className="am-tw ax-tw">
         <table className="am-t ax-t" id="us-table">
           <thead><tr>
             <th className="am-th" style={{ width: 30 }}><input type="checkbox" checked={pageAll || all} aria-label="Select this page"
               onChange={() => { setAll(false); setPicked(s => { const x = new Set(s); pageAll ? rows.forEach(r => x.delete(r.id)) : rows.forEach(r => x.add(r.id)); return x; }); }}/></th>
-            {["Customer", "Status", "Roles", "Direct grants", "Can use", "Last login"].map(h => <th key={h} className="am-th">{h}</th>)}</tr></thead>
+            {[W.One, "Status", "Roles", "Direct grants", "Can use", "Last login"].map(h => <th key={h} className="am-th">{h}</th>)}</tr></thead>
           <tbody>
-            {rows.map(c => { const eff = new Set(c.perms); const own = c.perms.some(k => (pByKey[k] || {}).restricted); const st = STATUS[c.status] || [c.status, "var(--t3)"]; return (
+            {rows.map(c => { const eff = new Set(c.perms); const own = c.perms.some(k => (pByKey[k] || {}).restricted); const st = (W.STATUS || STATUS)[c.status] || [c.status, "var(--t3)"]; return (
               <tr key={c.id} className={`ax-row ${picked.has(c.id) || all ? "am-picked" : ""}`} onClick={() => setOpen(c.id)} data-cust={c.email}>
                 <td onClick={e => e.stopPropagation()}><input type="checkbox" checked={all || picked.has(c.id)} aria-label={`Select ${c.name}`} disabled={all}
                   onChange={() => setPicked(s => { const x = new Set(s); x.has(c.id) ? x.delete(c.id) : x.add(c.id); return x; })}/></td>
@@ -82,7 +83,7 @@ export function UsersTab({ acc, api, notify, reload, go, link }) {
                   <span className="am-appicons">{views.filter(v => eff.has(v.key)).map(v => <AppIcon key={v.key} k={v.module} size={13}/>)}</span></span></td>
                 <td>{c.last_login ? fmtDT(c.last_login) : "—"}</td>
               </tr>); })}
-            {data && !rows.length && <tr><td colSpan={7}><Empty>No customers match.</Empty></td></tr>}
+            {data && !rows.length && <tr><td colSpan={7}><Empty>{`No ${W.many} match.`}</Empty></td></tr>}
             {!data && <tr><td colSpan={7}><Empty>Loading…</Empty></td></tr>}
           </tbody>
         </table>
@@ -101,6 +102,7 @@ function GrantFields({ g, setG, acc, exclude = [] }) {
 }
 
 function Bulk({ acc, api, notify, count, ids, filter, onDone, onClear }) {
+  const W = useW();
   const [act, setAct] = useState("add_role"); const [role, setRole] = useState(""); const [perm, setPerm] = useState("");
   const [g, setG] = useState({ permission: "", reason: "", expires_on: "" });
   const [review, setReview] = useState(null); const [busy, setBusy] = useState(false);
@@ -117,12 +119,12 @@ function Bulk({ acc, api, notify, count, ids, filter, onDone, onClear }) {
   const save = async () => {
     setBusy(true);
     try { const r = await api("/api/admin/access/users/bulk", { method: "POST", json: { ...body(), confirm_owner_level: true } });
-      notify(`${what}: done for ${plural(r.matched - r.skipped, "customer")} · access changed for ${r.customers}${r.skipped ? ` · ${r.skipped} skipped` : ""}`); setReview(null); onDone(); }
+      notify(`${what}: done for ${W.n(r.matched - r.skipped)} · access changed for ${r.customers}${r.skipped ? ` · ${r.skipped} skipped` : ""}`); setReview(null); onDone(); }
     catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
   };
   return (
     <div className="am-bulk ax-bulk" id="us-bulk">
-      <b>{plural(count, "customer")} selected</b>
+      <b>{W.n(count)} selected</b>
       <select value={act} onChange={e => setAct(e.target.value)} style={input} id="bk-action" aria-label="Action">
         <option value="add_role">Add a role</option><option value="remove_role">Remove a role</option>
         <option value="grant">Give a permission directly</option><option value="revoke">Remove a direct permission</option></select>
@@ -132,7 +134,7 @@ function Bulk({ acc, api, notify, count, ids, filter, onDone, onClear }) {
       {act === "revoke" && <PermSelect perms={acc.permissions} mods={acc.modules} value={perm} onChange={setPerm} id="bk-perm"/>}
       <button style={btn(true)} disabled={!ready} onClick={preview} id="bk-review">Review</button>
       <span style={{ flex: 1 }}/><button style={btn()} onClick={onClear}>Clear selection</button>
-      {review && <ReviewDialog title={`${what} — ${plural(count, "customer")}`} summary={review.summary} busy={busy} onClose={() => setReview(null)} onConfirm={save} confirmLabel="Apply"/>}
+      {review && <ReviewDialog title={`${what} — ${W.n(count)}`} summary={review.summary} busy={busy} onClose={() => setReview(null)} onConfirm={save} confirmLabel="Apply"/>}
     </div>);
 }
 
@@ -141,6 +143,7 @@ const WHY = {
 };
 
 function UserDrawer({ cid, acc, api, notify, onClose, onChanged }) {
+  const W = useW();
   const [d, setD] = useState(null); const [busy, setBusy] = useState(false);
   const [addRole, setAddRole] = useState(""); const [g, setG] = useState({ permission: "", reason: "", expires_on: "" }); const [ask, setAsk] = useState(null);
   const load = () => api(`/api/admin/access/users/${cid}`).then(setD).catch(e => notify(e.message, "err"));
@@ -161,7 +164,7 @@ function UserDrawer({ cid, acc, api, notify, onClose, onChanged }) {
         <div className="ax-chipw" id="ud-roles">
           {d.roles.map(r => { const ro = acc.roles.find(x => x.id === r.id) || {}; return (
             <span key={r.id} className="am-chip role ax-rchip" title={`Given ${fmtDT(r.assigned_at)} by ${r.assigned_by || "—"}`}>{r.name}{ro.owner && <LockIcon size={10}/>}
-              <button type="button" aria-label={`Remove ${r.name}`} disabled={busy || d.roles.length < 2} title={d.roles.length < 2 ? "A customer keeps at least one role (block the account to stop all access)" : "Remove"}
+              <button type="button" aria-label={`Remove ${r.name}`} disabled={busy || d.roles.length < 2} title={d.roles.length < 2 ? `A ${W.one} keeps at least one role (${W.stop})` : "Remove"}
                 onClick={() => setRoles(roleIds.filter(x => x !== r.id))}>✕</button></span>); })}
         </div>
         <div className="ax-row-actions">
@@ -171,7 +174,7 @@ function UserDrawer({ cid, acc, api, notify, onClose, onChanged }) {
         </div>
       </section>
       <section className="ax-sec">
-        <h4>Direct permissions <span className="am-mut">given to this customer only</span></h4>
+        <h4>Direct permissions <span className="am-mut">{`given to this ${W.one} only`}</span></h4>
         <div className="ax-list" id="ud-grants">
           {d.grants.map(x => (
             <div key={x.key} className={`ax-li ${x.active ? "" : "dim"}`}>
@@ -187,7 +190,7 @@ function UserDrawer({ cid, acc, api, notify, onClose, onChanged }) {
         </div>
       </section>
       <section className="ax-sec">
-        <h4>What this customer can use <span className="am-mut">{held} of {d.access.length}</span></h4>
+        <h4>{`What this ${W.one} can use`} <span className="am-mut">{held} of {d.access.length}</span></h4>
         <div className="ax-eff" id="ud-access">
           {groups.map(({ m, list }) => (
             <div key={m.key} className="ax-effg"><div className="ax-effh"><AppIcon k={m.key}/> <b>{m.name}</b></div>

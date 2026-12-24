@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,6 +80,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Hyperplane LENS", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+from . import access as _rbac                                    # the access manager (2026-12-24): permissions per page, roles, direct grants
 # answers compressed (owner 2026-11-25: the builder's data list carries ~225 scripts' trading days — 3.4 MB, ~10× smaller zipped)
 app.add_middleware(GZipMiddleware, minimum_size=4096)
 
@@ -196,10 +197,15 @@ def current(request: Request):
                       "WHERE s.sid_hash = %s AND s.ended_at IS NULL AND s.expires_at > now() AND s.ver = u.session_ver", (h,)).fetchone()
         if u and u["stale"]:
             c.execute("UPDATE lens_sessions SET last_seen = now(), ip = %s WHERE sid_hash = %s", (_ip(request), h))
+        perms = _rbac.effective(c, u["id"]) if u else set()
     p = _users.get(u["email"]) if u else None
     if not u or u["status"] != "approved" or not p:
         raise HTTPException(401, "Please sign in")
-    u["role"], u["live_on"], u["sid_hash"] = p["role"], p["live"], h
+    # the access manager (2026-12-24): every signed-in request needs its page's permission (access.PATH_PERMS); Live follows "Open Live"
+    u["role"], u["perms"], u["live_on"], u["sid_hash"] = p["role"], perms, "live:view" in perms, h
+    need = _rbac.need_for(request.url.path)
+    if need and need not in perms:
+        raise HTTPException(403, "Your access does not include this page — ask your Lens administrator")
     return u
 
 
@@ -210,6 +216,9 @@ def hp_admin(request: Request):
     if len(ADMIN_KEY) < 32 or not hmac.compare_digest(key.encode(), ADMIN_KEY.encode()):
         raise HTTPException(403, "Not allowed")
     return (request.headers.get("x-hp-admin") or "Hyperplane admin")[:120]
+
+
+app.include_router(_rbac.build(hp_admin))                         # Hyperplane ⚙ Admin → Lens admin → Access manager (/internal/admin/acc/*)
 
 
 # ── sign-in: password, then the authenticator's 6-digit code; no sign-up (the people are in lens/.env) ──
@@ -345,8 +354,10 @@ def logout(request: Request, response: Response):
 
 @app.get("/api/me")
 def me(u=Depends(current)):
+    with pool.connection() as c:
+        apps = _rbac.apps_of(c, u["perms"])
     return {"id": u["id"], "name": u["name"], "email": u["email"], "phone": u["phone"], "since": u["created_at"], "live_on": bool(u.get("live_on")),
-            "role": u["role"]}
+            "role": u["role"], "perms": sorted(u["perms"]), "apps": apps}
 
 
 @app.get("/api/account/sessions")
@@ -1398,7 +1409,7 @@ def inbox_list(cat: str = Query("", pattern=r"^(|live|paper|safety|broker|data|r
                           (*args, limit)).fetchall()
         counts = c.execute("SELECT cat, count(*) AS n, count(*) FILTER (WHERE read_at IS NULL) AS unread FROM lens_inbox WHERE user_id = %s "
                            "GROUP BY cat", (u["id"],)).fetchall()
-    cats = {k: v for k, v in _ib.CATS.items() if k not in _ib.ADMIN_CATS or u["role"] == "admin"}
+    cats = {k: v for k, v in _ib.CATS.items() if k not in _ib.ADMIN_CATS or "inbox:system" in u["perms"]}
     return {"items": items, "cats": [{"key": k, "label": v, **next(({"n": x["n"], "unread": x["unread"]} for x in counts if x["cat"] == k),
                                                                        {"n": 0, "unread": 0})} for k, v in cats.items()],
             "unread": sum(x["unread"] for x in counts)}
@@ -1529,7 +1540,7 @@ def inbox_prefs(u=Depends(current)):
     from . import inbox as _ib
     with udb(u) as c:
         r = c.execute("SELECT phone, inbox FROM lens_inbox_prefs WHERE user_id = %s", (u["id"],)).fetchone()
-    adm = u["role"] == "admin"
+    adm = "inbox:system" in u["perms"]
     have, box = (r or {}).get("phone") or {}, (r or {}).get("inbox") or {}
     cats = [k for k in EVERYDAY if k not in _ib.ADMIN_CATS or adm]
     fails = []
@@ -1697,6 +1708,7 @@ def admin_users(_=Depends(hp_admin)):
     _people_sync()
     with pool.connection() as c:
         rows = c.execute("SELECT u.id, u.name, u.email, u.status, u.role, u.created_at, u.last_login_at, u.login_count, u.live_on, "
+                         "ARRAY(SELECT r.name FROM lens_user_roles ur JOIN lens_roles r ON r.id = ur.role_id WHERE ur.user_id = u.id ORDER BY r.name) AS roles, "
                          "(SELECT count(*) FROM lens_sessions s WHERE s.user_id = u.id AND s.ended_at IS NULL AND s.expires_at > now()) AS devices "
                          "FROM lens_users u ORDER BY (u.status = 'approved') DESC, u.name").fetchall()
     for r in rows:
@@ -2160,6 +2172,63 @@ def fyers_disconnect(_=Depends(hp_admin)):
     with pool.connection() as c:
         c.execute("UPDATE fyers_settings SET token_enc = '', token_at = NULL, token_bad = NULL, updated_at = now() WHERE id = 1")
     return {"ok": True}
+
+
+# ── Data login inside the Lens app (owner 2026-12-24: "the data login in the Lens app itself — in both places, admin and Lens … with the data of
+# the admin … only the admin sees it in the side nav … I can give it to others"; the phone: Hyperplane's admin is not made for it). The SAME
+# connection as Hyperplane's Lens admin (fyers_settings / dhan_settings): signing in at either place connects both. Permission "datalogin:view"
+# (owner-level) — checked in current() for every /api/datalogin path. The record names the person: "<name> (Lens)".
+def _fyers_login_view(c):
+    st = fy.settings(c)
+    return {"settings": {"app_id": st["app_id"], "secret_set": bool(st["secret_enc"]), "redirect_uri": st["redirect_uri"], "plan": st["plan"],
+                         "connected": fy.token_valid(st), "token_at": st["token_at"], "token_bad": st["token_bad"], "profile": st["profile"],
+                         "mode": st["mode"], "pin_set": bool(st["pin_enc"]), "refresh_set": bool(st["refresh_enc"]), "refresh_left": fy.refresh_left(st),
+                         "auto_note": st["auto_note"], "auto_at": st["auto_at"]},
+            "limits": {"per_sec": min(fy._CAP[1], int(fy.PLANS[st["plan"]]["per_sec"] * fy.SHARE))},
+            "usage": fy.usage(c, st["plan"]), "fyers_page": fy.FYERS_PAGE}
+
+
+def _dl_who(u):
+    return f"{u['name']} (Lens)"[:120]
+
+
+@app.get("/api/datalogin")
+def datalogin(u=Depends(current)):
+    with pool.connection() as c:
+        return {"fyers": _fyers_login_view(c), "dhan": _dhan_view(c)}
+
+
+@app.post("/api/datalogin/fyers/{action}")
+def datalogin_fyers(action: str, body: dict = Body(default={}), u=Depends(current)):
+    who = _dl_who(u)
+    if action == "settings":
+        fyers_settings(FyersSettingsIn(**body), who)
+    elif action == "check":
+        out = fyers_check(who)
+        with pool.connection() as c:
+            return {**_fyers_login_view(c), "check": out}
+    elif action == "connect":
+        return fyers_connect(who)
+    elif action == "code":
+        fyers_code(LinkIn(**body), who)
+    elif action == "disconnect":
+        fyers_disconnect(who)
+    else:
+        raise HTTPException(404, "Not found")
+    with pool.connection() as c:
+        return _fyers_login_view(c)
+
+
+@app.post("/api/datalogin/dhan/{action}")
+def datalogin_dhan(action: str, body: dict = Body(default={}), u=Depends(current)):
+    who = _dl_who(u)
+    if action == "settings":
+        return dhan_settings(DhanIn(**body), who)
+    if action == "check":
+        return dhan_check(who)
+    if action == "remove":
+        return dhan_remove(who)
+    raise HTTPException(404, "Not found")
 
 
 class ConsentIn(Model):
@@ -3594,6 +3663,8 @@ def _start_run(c, u, q):
 @app.post("/api/quants")
 def quant_new(body: QuantIn, u=Depends(current)):
     _rate("quant", str(u["id"]), 120, 3600)
+    if "commodity:view" not in u["perms"] and _session.of(str((body.strategy or {}).get("index") or ""))["kind"] == "mcx":
+        raise HTTPException(403, "Your access does not include commodity quants — ask your Lens administrator")
     moved = None
     if body.fit_dates:                                         # (a longer indicator setting needs more history than the quant swept)
         try:

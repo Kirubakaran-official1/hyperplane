@@ -15,6 +15,7 @@ import { LivePage } from "./deploy.jsx";
 import { Optimise } from "./optimise.jsx";
 import { InboxPage, InboxBell, ControlCentre } from "./inbox.jsx";
 import { PhonePush, MobileAppPop, INSTALLED, appInfo, appPushSync } from "./phone.jsx";
+import { DataLogin } from "./datalogin.jsx";
 
 const Ic = ({ d }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>;
 const NAV = [
@@ -29,7 +30,11 @@ const NAV = [
   ["/brokers", "Brokers", <Ic key="bk" d={<><path d="M9 7V3M15 7V3"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></>}/>],
   // owner 2026-12-15: the Inbox — every trade, the broker / data sign-in reminders, finished optimizations
   ["/inbox", "Inbox", <Ic key="ib" d={<><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></>}/>],
+  // owner 2026-12-24: the Fyers / Dhan data sign-in inside Lens (the same connection as Hyperplane's Lens admin) — for whoever holds "Open Data login"
+  ["/datalogin", "Data login", <Ic key="dl" d={<><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></>}/>],
 ];
+// each side-nav item's page in the access manager (Lens admin → Access manager): the menu shows only the pages the person holds (/api/me apps)
+const NAV_KEY = { "/": "dashboard", "/quants": "quants", "/commodity": "commodity", "/pm": "pm", "/live": "live", "/brokers": "brokers", "/inbox": "inbox", "/datalogin": "datalogin" };
 
 export // the finder's answers from the address (results.jsx CorrAsk): the period and Math
 function corrAsk() {
@@ -51,6 +56,7 @@ function route() {
   if ((m = p.match(/^\/runs\/(\d+)$/))) return { page: "result", run: +m[1] };
   if (p === "/pm") return { page: "pm" };
   if (p === "/brokers") return { page: "brokers" };
+  if (p === "/datalogin") return { page: "datalogin" };
   if (p === "/inbox") return { page: "inbox", n: +new URLSearchParams(window.location.search).get("n") || null };
   if (p === "/notifications") return { page: "notif" };
   if (p === "/live") return { page: "live" };
@@ -233,8 +239,9 @@ export function App({ me, onOut, reload }) {
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);
     return () => { window.removeEventListener("popstate", f); window.removeEventListener("lens-route", f); };
   }, [upd]);
-  const title = { dash: "Dashboard", quants: "Quants", build: r.live ? `Edit live quant L${r.live}` : r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox" }[r.page];
-  const active = r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
+  const title = { dash: "Dashboard", quants: "Quants", build: r.live ? `Edit live quant L${r.live}` : r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox", datalogin: "Data login" }[r.page];
+  const apps = Object.fromEntries((me.apps || []).map(a => [a.key, a.name])), can = k => k in apps;
+  const active = r.page === "datalogin" ? "/datalogin" : r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
   return (
     <div className={`shell ${mini ? "mini" : ""}`}>
       <aside className={`sn ${nav ? "open" : ""}`} aria-label="Main">
@@ -242,7 +249,7 @@ export function App({ me, onOut, reload }) {
           <button type="button" className="sn-fold" id="nav-fold" onClick={() => setMini(!mini)} aria-label={mini ? "Open the side menu" : "Fold the side menu"} title={mini ? "Open the menu" : "Fold the menu"}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               {mini ? <path d="m9 6 6 6-6 6"/> : <path d="m15 6-6 6 6 6"/>}</svg></button></div>
-        {NAV.filter(([p]) => p !== "/live" || me.live_on).map(([p, l, ic]) => <button key={p} type="button" className={`sn-it ${active === p ? "on" : ""}`} id={`nav-${l.toLowerCase()}`} title={mini ? l : undefined} onClick={() => go(p)}>{ic}<span>{l}</span></button>)}
+        {NAV.filter(([p]) => can(NAV_KEY[p])).map(([p, l, ic]) => <button key={p} type="button" className={`sn-it ${active === p ? "on" : ""}`} id={`nav-${p === "/datalogin" ? "datalogin" : l.toLowerCase()}`} title={mini ? apps[NAV_KEY[p]] || l : undefined} onClick={() => go(p)}>{ic}<span>{apps[NAV_KEY[p]] || l}</span></button>)}
         <div className="sn-foot">Backtests on minute data. Past results do not promise future returns.</div>
       </aside>
       <div className={`sn-scrim ${nav ? "on" : ""}`} onClick={() => setNav(false)}/>
@@ -251,7 +258,7 @@ export function App({ me, onOut, reload }) {
           <button type="button" className="sn-burger" onClick={() => setNav(true)} aria-label="Open menu">☰</button>
           <h2 id="page-title">{title}</h2>
           {me.live_on && <FeedLight/>}
-          <InboxBell go={go}/>
+          {can("inbox") && <InboxBell go={go}/>}
           <AccountMenu me={me} onOut={onOut} onAccount={() => setAcct(true)} dark={dark} setDark={setDark}/>
         </header>
         <main className="page" id="page">
@@ -262,6 +269,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "portfolio" && <Portfolio ids={r.ids} key={r.ids.join(",")}/>}
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
+          {r.page === "datalogin" && (can("datalogin") ? <DataLogin/> : <p className="muted" id="dl-off">Your access does not include the Data login — ask your Lens administrator.</p>)}
           {r.page === "inbox" && <InboxPage open={r.n} go={go} key={r.n || "inbox"}/>}
           {r.page === "notif" && <ControlCentre go={go}/>}
           {r.page === "live" && (me.live_on ? <LivePage id={r.id} tab={r.tab} pf={r.pf} key={`${r.id}-${r.tab}-${r.pf}`}/> : <p className="muted" id="live-off">Lens Live is not switched on for your account.</p>)}
