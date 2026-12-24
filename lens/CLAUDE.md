@@ -5348,3 +5348,25 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
   each premium sits" (`#pf-where-btn` → `#pf-where`: premiums × places, the share of trades, shaded). Checked by hand (scratchpad
   `pf_where.py`): Q811 index 50,045.50 → ATM 50,000 → 51,000 CE = OTM 10; Q732 24,912.50 → 24,900 → 24,750 CE = ITM 3. Q811's ₹310 usually
   OTM 8 (whole), OTM 11 (latest 6 months); Q732's ₹160 ITM 1. `premfind_ui.py` (+3 checks) passes.
+- **Round 2: fill speed, follows the index, stop-loss behaviour, the premium that works now** (2026-12-24, owner: "on BANKNIFTY / NIFTY every
+  strike is liquid — which fills fastest … which premium moves along with the index … sometimes the index moves a lot and the premium doesn't …
+  the stop loss hits before the index moves … 250 worked for 3 years but not now … proper graphs"). All from the contract's own minutes while
+  each trade was held (`Liq.leg`), Lens has minute bars, not ticks — estimates for comparing premiums:
+  - **Fill speed** `secs` = 60 × your quantity ÷ the entry minute's volume (cap `SECS_CAP` 600 s; no volume = none) → `speed` {secs median,
+    fast % (≤ `FAST_SECS` 5 s), none %}.
+  - **Follows the index** (`track`, pooled over every held minute of the entry day): x = the index's minute change signed for the leg (CE +,
+    PE −), y = the option's change (a missing minute takes the last price) → correlation %, `per100` = slope × 100 (₹ per 100 index points),
+    `with` / `against` = the slope on minutes the index moved for / against the leg, `late` % = the share of the reaction that came a minute
+    after (lag term over the total), `stuck` % = minutes the index moved ≥ `STUCK_MOVE` 0.04 % but the premium did not change.
+  - **Stop loss** (`stop`): SL % and trailing-SL % of trades; **early** = a stop whose index move against the leg (signal minute → exit) was
+    under `EARLY_SHARE` ½ of what that loss needs at the premium's usual slope (loss ÷ per-point slope) — the premium ran ahead of the index.
+  - **The premium that works now**: `judge(items, since, until)` per window — `recent` (6 months), `m3`, `m1`, every month (`MONTH_MIN` 2 trades,
+    windows `WIN_MIN` 3) → `timeline` [{m, best, rows {premium: [profit after liquidity, score, trades]}}] (keys written as the page writes
+    numbers, `_key`: 100.0 → "100") and `trend` {m1, m3, m6, since1, since3}.
+  - Page (`premfind.jsx`): chart tabs `#pf-ctabs` Liquidity · Fill speed · Follows the index · Stop loss · Trend over time; `LineChart` (one
+    axis, round tick steps, the key under the chart — `Legend`), `Timeline` (the best premium of each month, the last three in green, and a
+    "3-month best" line = the liquid premium with the most profit after liquidity over that month and the two before); `#pf-trend` tiles (the
+    best premium of the latest 1 / 3 / 6 months); table columns Fill ~ s, Follows %, ₹ / 100 pts (with / against on hover), Stuck %, SL hit %,
+    Early SL % (sortable). Found on the laptop: Q732 (NIFTY CE) ₹300 – 400 follow the index best (~89 %, ~₹85 per 100 points) with the fewest
+    stops and almost no early ones; ₹100: SL 33 %, early 43 %; deep ITM ₹600 fills in ~3 s but sits stuck 10.5 % of the minutes; Q811's cheaper
+    premiums track worse. Tests: `premfind_ui.py` (23 checks), `pf_r2.py` (the numbers on Q732 / Q811), `pf_shots.py` (screenshots).

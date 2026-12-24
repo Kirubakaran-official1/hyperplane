@@ -34,6 +34,10 @@ W_FILL, W_ALIVE, W_DEPTH, W_OI = 0.35, 0.25, 0.25, 0.15
 DEPTH_FULL, OI_FULL = 100.0, 50.0                              # depth counted on a log scale (1× … 100× your quantity)
 LIQUID, LIQUID_WHOLE, MIN_TRADES = 65.0, 55.0, 10
 MAX_VALUES = 40
+SECS_CAP, FAST_SECS = 600.0, 5.0                                   # estimated seconds to fill: capped at 10 minutes; "fast" = within 5 s
+STUCK_MOVE = 0.0004                                                # a minute the index moved ≥ 0.04 % of its level (BANKNIFTY ~23 pts)
+EARLY_SHARE = 0.5                                                  # an early stop: the index moved < half of what the loss needs
+MONTH_MIN, WIN_MIN = 2, 3                                          # trades a month / a 1- or 3-month window needs to name a best premium
 GRADES = ((80, "Very liquid"), (65, "Liquid"), (45, "Thin"), (0, "Illiquid"))
 
 
@@ -149,7 +153,38 @@ class Liq:
             half = max(0.5 * rng, 0.0025)                          # at least a quarter per cent: a fill is never free
             mult = 3.0 if not (v > 0) else min(3.0, max(0.5, math.sqrt(qty / v)))
             return qty * price * half * mult
-        return {"fill_in": bool(vol[em] > 0), "fill_out": bool(np.nan_to_num(bx[xm, 4]) > 0), "alive": float(np.mean(held > 0)) if len(held) else 0.0,
+        # (owner 2026-12-24, round 2) fill speed · how the premium follows the index · the stop loss — from the leg's own minutes
+        di = self.di.get(day_in)
+        sp = self.mk.spot[di, :, 3].astype(np.float64) if di is not None else None
+        s_cp = 1.0 if L["ref"][3] == "CE" else -1.0                # the index moving this way lifts this option
+        dd = 1.0 if L.get("action") != "sell" else -1.0
+        m1 = xm if b is a else n - 1                              # (a held trade: its entry day's minutes)
+        tr = None
+        if sp is not None and m1 - em >= 2:
+            c = a[max(0, em - 1): m1 + 1, 3].astype(np.float64)
+            ok = ~np.isnan(c)
+            if ok.any():
+                c = c[np.maximum.accumulate(np.where(ok, np.arange(len(c)), 0))]            # no trade in a minute: its price stays
+                S = sp[max(0, em - 1): m1 + 1]
+                y, x = np.diff(c), s_cp * np.diff(S)
+                g = ~(np.isnan(y) | np.isnan(x))
+                y, x = y[g], x[g]
+                if len(x) >= 2:
+                    big = np.abs(x) >= STUCK_MOVE * np.nanmean(np.abs(S))
+                    w, ag = dd * x > 0, dd * x < 0                # the index moving with this leg / against it
+                    xl, yl = x[:-1], y[1:]                         # the option's change one minute after the index's
+                    tr = [len(x), x.sum(), y.sum(), (x * x).sum(), (y * y).sum(), (x * y).sum(),
+                          (x[w] * y[w]).sum(), (x[w] * x[w]).sum(), (x[ag] * y[ag]).sum(), (x[ag] * x[ag]).sum(),
+                          (xl * yl).sum(), (xl * xl).sum(), int(big.sum()), int((big & (np.abs(y) < 1e-9)).sum())]
+        why = str(L.get("reason") or "")
+        s_sig = sp[max(0, em - 1)] if sp is not None else np.nan
+        s_x = sp[xm] if (sp is not None and b is a) else np.nan
+        against = -dd * s_cp * (s_x - s_sig) if np.isfinite(s_sig) and np.isfinite(s_x) else np.nan     # index points moved against the leg
+        loss = dd * (float(L["entry"]) - float(L["exit"]))         # the premium lost (₹ a unit)
+        v_in = float(vol[em])
+        return {"secs": min(SECS_CAP, 60.0 * qty / v_in) if v_in > 0 else None, "track": tr, "sl": why == "stop loss", "tsl": why == "trailing stop loss",
+                "against": float(against) if np.isfinite(against) else None, "loss": loss,
+                "fill_in": bool(vol[em] > 0), "fill_out": bool(np.nan_to_num(bx[xm, 4]) > 0), "alive": float(np.mean(held > 0)) if len(held) else 0.0,
                 "depth": float(np.nanmedian(np.nan_to_num(around, nan=0.0))) / qty if len(around) else 0.0, "oi": float(oi[em]) / qty if np.isfinite(oi[em]) else 0.0,
                 "vol_in": float(vol[em]), "qty": qty, "premium": float(L["entry"]), "pos": self.where(day_in, L),
                 "cost": cost(a, em, float(L["entry"])) + cost(bx, xm, float(L["exit"]))}
@@ -162,23 +197,21 @@ def _dd(pnls):
     return float(np.max(np.maximum.accumulate(np.concatenate([[0.0], eq]))[1:] - eq)) if len(eq) else 0.0
 
 
-def judge(trades, liq, legs_no, since=None):
-    """the trades (of one period) → the numbers of that premium"""
-    tr = list(trades)                                             # every trade: an illiquid one (no price movement) is the point here
-    if since:
-        tr = [t for t in tr if t["day"] >= since]
-    facts, pnl, pnl_after = [], [], []
-    for t in tr:
-        c = 0.0
-        for L in t["legs"]:
-            if L.get("leg") not in legs_no:
-                continue
-            f = liq.leg(t, L)
-            if f is not None:
-                facts.append(f)
-                c += f["cost"]
-        pnl.append(float(t["pnl"]))
-        pnl_after.append(float(t["pnl"]) - c)
+def collect(trades, liq, legs_no):
+    """every trade with its chosen leg(s)' facts → [{day, pnl, cost, illiquid, facts}] (read once, added up per period / month)"""
+    out = []
+    for t in trades:
+        fs = [f for L in t["legs"] if L.get("leg") in legs_no for f in [liq.leg(t, L)] if f is not None]
+        out.append({"day": t["day"], "pnl": float(t["pnl"]), "cost": sum(f["cost"] for f in fs), "illiquid": bool(t.get("illiquid")), "facts": fs})
+    return out
+
+
+def judge(items, since=None, until=None):
+    """the trades of one period → the numbers of that premium (liquidity, where it sits, fill speed, how it follows the index, the stop loss)"""
+    tr = [x for x in items if (not since or x["day"] >= since) and (not until or x["day"] <= until)]
+    facts = [f for x in tr for f in x["facts"]]
+    pnl = [x["pnl"] for x in tr]
+    pnl_after = [x["pnl"] - x["cost"] for x in tr]
     n = len(facts)
     if not n:
         return {"trades": len(tr), "legs": 0, "score": 0.0, "grade": "No data", "profit": round(sum(pnl), 2), "profit_after": round(sum(pnl_after), 2)}
@@ -198,11 +231,49 @@ def judge(trades, liq, legs_no, since=None):
     d_sc = min(1.0, math.log1p(max(0.0, depth)) / math.log1p(DEPTH_FULL))
     score = 100 * (W_FILL * fill + W_ALIVE * alive + W_DEPTH * d_sc + W_OI * min(1.0, oi / OI_FULL))
     wins = sum(1 for p in pnl_after if p > 0)
-    return {"trades": len(tr), "illiquid": sum(1 for t in tr if t.get("illiquid")), "legs": n, "score": round(score, 1), "grade": grade(score), "where": where, "fill": round(100 * fill, 1), "fill_in": round(100 * fill_in, 1),
-            "alive": round(100 * alive, 1), "depth": round(depth, 2), "oi": round(oi, 1), "premium": round(float(np.median([f["premium"] for f in facts])), 2),
-            "vol_in": round(float(np.median([f["vol_in"] for f in facts])), 0),
+    # 1 fill speed: 60 × quantity ÷ the entry minute's traded contracts (a minute with no trade: not filled in it)
+    secs = [f["secs"] for f in facts if f.get("secs") is not None]
+    speed = {"secs": round(float(np.median(secs)), 1) if secs else None, "fast": round(100 * sum(1 for v in secs if v <= FAST_SECS) / n, 1),
+             "none": round(100 * sum(1 for f in facts if f.get("secs") is None) / n, 1)}
+    # 2 how the premium follows the index (pooled minute changes while held, signed so that + = the option's own direction)
+    T = np.sum([f["track"] for f in facts if f.get("track")], axis=0) if any(f.get("track") for f in facts) else None
+    track = None
+    slope = None
+    if T is not None and T[0] >= 5:
+        N_, Sx, Sy, Sxx, Syy, Sxy = T[:6]
+        vx, vy = N_ * Sxx - Sx * Sx, N_ * Syy - Sy * Sy
+        corr = (N_ * Sxy - Sx * Sy) / math.sqrt(vx * vy) if vx > 0 and vy > 0 else None
+        slope = (N_ * Sxy - Sx * Sy) / vx if vx > 0 else None
+        withr = T[6] / T[7] if T[7] > 0 else None
+        againr = T[8] / T[9] if T[9] > 0 else None
+        lag = T[10] / T[11] if T[11] > 0 else None
+        late = (lag / (slope + lag)) if (slope and lag and slope + lag > 0 and lag > 0) else 0.0
+        track = {"corr": round(100 * corr, 1) if corr is not None else None, "per100": round(100 * slope, 1) if slope is not None else None,
+                 "with": round(100 * withr, 1) if withr is not None else None, "against": round(100 * againr, 1) if againr is not None else None,
+                 "ratio": round(againr / withr, 2) if (withr and againr is not None and withr > 0) else None,
+                 "late": round(100 * late, 1), "stuck": round(100 * T[13] / T[12], 1) if T[12] else None, "minutes": int(N_)}
+    # 3 the stop loss: how often, and how often early (the index moved < half of what that loss needs at this premium's sensitivity)
+    sls = [f for f in facts if f["sl"]]
+    early = [f for f in sls if slope and slope > 0 and f.get("against") is not None and f["against"] < EARLY_SHARE * f["loss"] / slope]
+    stop = {"sl": round(100 * len(sls) / n, 1), "tsl": round(100 * sum(1 for f in facts if f["tsl"]) / n, 1),
+            "early": round(100 * len(early) / len(sls), 1) if sls and slope else None, "n_sl": len(sls), "n_early": len(early)}
+    return {"trades": len(tr), "illiquid": sum(1 for x in tr if x["illiquid"]), "legs": n, "score": round(score, 1), "grade": grade(score), "where": where,
+            "fill": round(100 * fill, 1), "fill_in": round(100 * fill_in, 1), "alive": round(100 * alive, 1), "depth": round(depth, 2), "oi": round(oi, 1),
+            "premium": round(float(np.median([f["premium"] for f in facts])), 2), "vol_in": round(float(np.median([f["vol_in"] for f in facts])), 0),
+            "speed": speed, "track": track, "stop": stop,
             "profit": round(sum(pnl), 2), "profit_after": round(sum(pnl_after), 2), "cost": round(sum(f["cost"] for f in facts), 2),
             "max_dd_after": round(_dd(pnl_after), 2), "win_pct_after": round(100 * wins / len(pnl_after), 1) if pnl_after else 0.0}
+
+
+def _key(p):
+    """a premium as the page writes it (100.0 → "100", 100.5 → "100.5")"""
+    return str(int(p)) if float(p).is_integer() else str(p)
+
+
+def best_of(rows, key, need):
+    """the premium with the most profit after liquidity among the liquid ones of a window (row[key]) with enough trades"""
+    ok = [r for r in rows if r[key]["trades"] >= need and r[key]["score"] >= LIQUID]
+    return max(ok, key=lambda r: (r[key]["profit_after"], r[key]["score"]))["premium"] if ok else None
 
 
 def values_of(p):
@@ -237,6 +308,8 @@ def run(job, mk, lot, progress):
     vals = values_of(p)
     end = date.fromisoformat(str(base["to"]))
     since = max(date.fromisoformat(str(base["from"])), end - timedelta(days=RECENT_DAYS)).isoformat()
+    since3 = max(date.fromisoformat(str(base["from"])), end - timedelta(days=92)).isoformat()      # the latest 3 months · 1 month (the trend now)
+    since1 = max(date.fromisoformat(str(base["from"])), end - timedelta(days=31)).isoformat()
     liq = Liq(mk)
     leg0 = base["cases"][ci]["legs"][li]
     now_st = leg0.get("strike") or {}
@@ -246,8 +319,10 @@ def run(job, mk, lot, progress):
         if not progress(k, total, f"Premium ₹{x:g}" if x is not None else "Your quant as it is"):
             return None
         s = base if x is None else with_premium(base, ci, li, peer, x)
-        trades = Run(normalize(s), mk, lot).run()
-        row = {"premium": x, "whole": judge(trades, liq, legs_no), "recent": judge(trades, liq, legs_no, since)}
+        items = collect(Run(normalize(s), mk, lot).run(), liq, legs_no)
+        row = {"premium": x, "whole": judge(items), "recent": judge(items, since), "m3": judge(items, since3), "m1": judge(items, since1)}
+        for mo in sorted({it["day"][:7] for it in items}):          # every month (the best premium on the timeline)
+            row.setdefault("months", {})[mo] = {k: v for k, v in judge(items, mo + "-01", mo + "-31").items() if k in ("trades", "score", "profit_after", "grade")}
         if x is None:
             cur = row
         else:
@@ -264,7 +339,17 @@ def run(job, mk, lot, progress):
         rec = max(rows, key=lambda r: (r["recent"]["score"], r["whole"]["score"])) if rows else None
         why = ("No premium tried was liquid and profitable after liquidity in both periods — this is the most liquid one; widen the range or "
                "check the quant.") if rec else ""
-    return _clean({"premfind": {"leg": label, "leg_at": [ci, li], "pair": peer is not None, "now": now_st, "values": vals, "rows": rows, "current": cur,
+    months = sorted({mo for r in rows for mo in (r.get("months") or {})})
+    timeline = []
+    for mo in months:                                              # the best premium of each month: liquid, the most profit after liquidity
+        mrows = [{"premium": r["premium"], "x": (r.get("months") or {}).get(mo) or {"trades": 0, "score": 0, "profit_after": 0}} for r in rows]
+        timeline.append({"m": mo, "best": best_of(mrows, "x", MONTH_MIN),
+                         "rows": {_key(r["premium"]): [mr["x"].get("profit_after"), mr["x"].get("score"), mr["x"].get("trades")] for r, mr in zip(rows, mrows)}})
+    for r in rows + ([cur] if cur else []):
+        r.pop("months", None)
+    trend = {"m1": best_of(rows, "m1", WIN_MIN), "m3": best_of(rows, "m3", WIN_MIN), "m6": rec["premium"] if ok and rec else None,
+             "since1": since1, "since3": since3}
+    return _clean({"premfind": {"timeline": timeline, "trend": trend, "leg": label, "leg_at": [ci, li], "pair": peer is not None, "now": now_st, "values": vals, "rows": rows, "current": cur,
                          "recommended": rec["premium"] if rec else None, "why": why, "since": since, "from": base["from"], "to": base["to"],
                          "liquid": LIQUID, "grades": [[lo, g] for lo, g in GRADES], "weights": [W_FILL, W_ALIVE, W_DEPTH, W_OI]},
             "summary": {"tested": len(rows) + 1, "planned": total, "engine": "premium finder"}})

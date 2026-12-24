@@ -110,12 +110,64 @@ function ScoreChart({ rows, rec, now }) {
   </svg>);
 }
 
+// round 2 (owner 2026-12-24: "the premium that fills fastest … the premium that moves along with the spot … the SL hit ratio — a premium that
+// lags when the spot goes my way but falls first and hits the SL … the current trending premium … a proper graphical representation")
+const v2 = (r, per, a, b) => ((r[per] || {})[a] || {})[b];
+const niceMax = v => { const m = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(t => t >= v - 1e-9) || 10 * m; };
+const Legend = ({ items }) => <div className="pf-legend">{items.map((it, k) => <span key={k}><i style={{ background: it.dash ? "none" : it.color, borderTop: it.dash ? `2px dashed ${it.color}` : "none",
+  height: it.bar ? 10 : it.dash ? 0 : 3, width: it.bar ? 10 : 18 }}/>{it.label}</span>)}</div>;
+function LineChart({ id, rows, series, unit = "%", max, label }) {
+  const W = 760, H = 210, P = { l: 44, r: 14, t: 14, b: 34 };
+  const pts = series.map(sr => rows.map(r => [r.premium, sr.get(r)]).filter(([, y]) => y != null && isFinite(y)));
+  const ys = pts.flat().map(p => p[1]);
+  if (rows.length < 2 || !ys.length) return <p className="muted small">Not enough trades to draw it.</p>;
+  const xs = rows.map(r => r.premium), x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const y1 = max != null ? max : niceMax(Math.max(1, ...ys) * 1.05), y0 = Math.min(0, ...ys);
+  const X = v => P.l + (W - P.l - P.r) * (v - x0) / Math.max(1e-9, x1 - x0), Y = v => P.t + (H - P.t - P.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
+  const mant = y1 / 10 ** Math.floor(Math.log10(Math.max(y1, 1e-9))), parts = y0 === 0 && (Math.abs(mant - 2.5) < 1e-9 || Math.abs(mant - 5) < 1e-9) ? 5 : 4;
+  const ticks = Array.from({ length: parts + 1 }, (_, k) => y0 + k / parts * (y1 - y0));
+  return (<><svg viewBox={`0 0 ${W} ${H}`} className="pf-chart" id={id} role="img" aria-label={label}>
+    {ticks.map(v => <g key={v}><line x1={P.l} x2={W - P.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
+      <text x={P.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">{Math.round(v * 10) / 10}{unit}</text></g>)}
+    {rows.filter((_, i) => rows.length <= 12 || i % Math.ceil(rows.length / 12) === 0).map(r => <text key={r.premium} x={X(r.premium)} y={H - 14} textAnchor="middle" fontSize="11" fill="var(--t2)">₹{r.premium}</text>)}
+    {series.map((sr, k) => <g key={k}>
+      {sr.bar ? pts[k].map(([x, y]) => <rect key={x} x={X(x) - 9 + k * 10} y={Math.min(Y(y), Y(0))} width="9" height={Math.abs(Y(0) - Y(y))} rx="2" fill={sr.color}><title>₹{x} · {sr.label} {y}{unit}</title></rect>)
+        : <><path d={pts[k].map(([x, y], i) => `${i ? "L" : "M"}${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")} fill="none" stroke={sr.color} strokeWidth="2.2" strokeDasharray={sr.dash ? "6 4" : undefined}/>
+          {pts[k].map(([x, y]) => <circle key={x} cx={X(x)} cy={Y(y)} r="3.5" fill={sr.color}><title>₹{x} · {sr.label} {y}{unit}</title></circle>)}</>}</g>)}
+  </svg><Legend items={series}/></>);
+}
+const rowAt = (rows, v) => rows[String(v)] || rows[Number.isInteger(v) ? `${v}.0` : String(v)];
+function Timeline({ P }) {
+  const tl = P.timeline || [], W = 760, H = 230, Pd = { l: 52, r: 14, t: 16, b: 38 };
+  if (tl.length < 2) return <p className="muted small">Not enough months.</p>;
+  const vals = P.values, pad = (Math.max(...vals) - Math.min(...vals)) * 0.06 || 1, y0 = Math.min(...vals) - pad, y1 = Math.max(...vals) + pad;
+  // the 3-month best: the liquid premium (its months' average score ≥ 65) with the most profit after liquidity over this month and the two before
+  const roll = tl.map((t, i) => { const win = tl.slice(Math.max(0, i - 2), i + 1); let best = null, bv = -Infinity;
+    vals.forEach(v => { const xs = win.map(w => rowAt(w.rows, v)).filter(x => x && x[2] > 0); if (!xs.length) return;
+      const pa = xs.reduce((a, x) => a + (x[0] || 0), 0), sc = xs.reduce((a, x) => a + (x[1] || 0), 0) / xs.length, n = xs.reduce((a, x) => a + x[2], 0);
+      if (sc >= 65 && n >= 3 && pa > bv) { bv = pa; best = v; } }); return best; });
+  const X = i => Pd.l + (W - Pd.l - Pd.r) * i / Math.max(1, tl.length - 1), Y = v => Pd.t + (H - Pd.t - Pd.b) * (1 - (v - y0) / Math.max(1e-9, y1 - y0));
+  const line = tl.map((t, i) => (t.best != null ? [i, t.best] : null)).filter(Boolean);
+  return (<><svg viewBox={`0 0 ${W} ${H}`} className="pf-chart" id="pf-timeline" role="img" aria-label="The best premium of each month">
+    {vals.filter((_, i) => vals.length <= 8 || i % Math.ceil(vals.length / 8) === 0).map(v => <g key={v}><line x1={Pd.l} x2={W - Pd.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
+      <text x={Pd.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="11" fill="var(--t2)">₹{v}</text></g>)}
+    {tl.map((t, i) => (tl.length <= 14 || i % Math.ceil(tl.length / 14) === 0) && <text key={t.m} x={X(i)} y={H - 16} textAnchor="middle" fontSize="10.5" fill="var(--t2)">{t.m.slice(2)}</text>)}
+    <path d={line.map(([i, v], k) => `${k ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")} fill="none" stroke="var(--b2)" strokeWidth="1" strokeDasharray="3 3"/>
+    <path d={roll.map((v, i) => (v != null ? [i, v] : null)).filter(Boolean).map(([i, v], k) => `${k ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")} fill="none" stroke="var(--c2)" strokeWidth="2.6" id="pf-roll"/>
+    {tl.map((t, i) => t.best != null && <circle key={t.m} cx={X(i)} cy={Y(t.best)} r="4.5" fill={i >= tl.length - 3 ? "var(--long)" : "var(--c1)"}>
+      <title>{t.m} · best ₹{t.best} · {(rowAt(t.rows, t.best) || [])[2]} trades · after liquidity {inr((rowAt(t.rows, t.best) || [])[0])}{roll[i] != null ? ` · 3-month best ₹${roll[i]}` : ""}</title></circle>)}
+  </svg><Legend items={[{ label: "best premium of the month", color: "var(--c1)", bar: true }, { label: "the last three months", color: "var(--long)", bar: true },
+    { label: "3-month best (steadier)", color: "var(--c2)" }]}/></>);
+}
+const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Follows the index"], ["stop", "Stop loss"], ["trend", "Trend over time"]];
+
 export function PremReport({ job, q }) {
   const P = job.result.premfind, base = job.strategy.base;
-  const [grid, setGrid] = useState(false), [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const [chart, setChart] = useState("liq"), [grid, setGrid] = useState(false), [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const rec = P.rows.find(r => r.premium === P.recommended), cur = P.current;
   const nowP = P.now && P.now.by === "premium" ? +P.now.premium : null;
-  const val = (r, k) => (k === "premium" ? r.premium : k === "paid" ? r[per].premium : r[per][k]);
+  const SUB = { secs: "speed", corr: "track", per100: "track", stuck: "track", sl: "stop", early: "stop" };
+  const val = (r, k) => (k === "premium" ? r.premium : k === "paid" ? r[per].premium : SUB[k] ? v2(r, per, SUB[k], k) : r[per][k]);
   const rows = [...P.rows].sort((a, b) => sort[1] * ((val(a, sort[0]) ?? -1e18) - (val(b, sort[0]) ?? -1e18)));
   const use = async x => {
     setBusy(true); setErr(""); const w = window.open("", "_blank");
@@ -127,6 +179,11 @@ export function PremReport({ job, q }) {
   };
   const th = (k, l, t) => <th className={k === "premium" ? "" : "num"} title={t} style={{ cursor: "pointer" }} onClick={() => setSort([k, sort[0] === k ? -sort[1] : -1])}>{l}{sort[0] === k ? (sort[1] > 0 ? " ↑" : " ↓") : ""}</th>;
   const G = g => <b className={GRADE_CLS[g] || ""}>{g}</b>;
+  const nz = x => (x == null ? "—" : x);
+  const extra = r => { const sp = v2(r, per, "speed", "secs"), tk = (r[per] || {}).track || {}, st = (r[per] || {}).stop || {};
+    return <><td className="num">{sp == null ? "—" : sp < 1 ? "< 1" : sp}</td><td className="num">{nz(tk.corr)}</td>
+      <td className="num" title={tk.with != null ? `with you ₹${tk.with} · against you ₹${tk.against} per 100 points` : ""}>{nz(tk.per100)}</td><td className="num">{nz(tk.stuck)}</td>
+      <td className="num">{nz(st.sl)}</td><td className="num">{nz(st.early)}</td></>; };
   return (<>
     <div className="card c-pad" id="pf-rep">
       <div className="c-h"><h3>Premium Finder · {P.leg}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
@@ -139,7 +196,31 @@ export function PremReport({ job, q }) {
         <div><span>Profit after liquidity · recommended / now</span><b>{rec ? inr(rec.recent.profit_after) : "—"} / {inr(cur.recent.profit_after)}</b><small>latest 6 months · whole {rec ? inr(rec.whole.profit_after) : "—"} / {inr(cur.whole.profit_after)}</small></div>
       </div>
       <p className="note" id="pf-why" style={{ margin: 0 }}>{P.why}</p>
-      <ScoreChart rows={P.rows} rec={P.recommended} now={nowP}/>
+      {P.trend && <div className="pf-trend" id="pf-trend"><span>Best premium now</span>
+        {[["m1", "latest 1 month"], ["m3", "latest 3 months"], ["m6", "latest 6 months"]].map(([k, l]) => <b key={k} data-k={k}>{P.trend[k] != null ? `₹${P.trend[k]}` : "—"}<small>{l}</small></b>)}
+        <Info label="About the best premium now">Over each window: the liquid premium (score 65 or more) with the most profit after liquidity, with at least 3 trades in it.
+          A premium that was best years ago may not be the best today — the timeline under "Trend over time" shows each month's.</Info></div>}
+      <div className="seg sm pf-ctabs" id="pf-ctabs" role="tablist">{CHART_TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={chart === k} data-c={k}
+        className={chart === k ? "on" : ""} onClick={() => setChart(k)}>{l}</button>)}</div>
+      {chart === "liq" && <ScoreChart rows={P.rows} rec={P.recommended} now={nowP}/>}
+      {chart === "speed" && <><LineChart id="pf-c-speed" rows={P.rows} unit=" s" label="Estimated seconds to fill"
+        series={[{ label: "estimated seconds to fill (lower = faster)", color: "var(--c1)", bar: true, get: r => v2(r, per, "speed", "secs") }]}/>
+        <p className="muted small" style={{ margin: 0 }}>60 × your quantity ÷ the contracts traded in your entry minute — the time a market order of your size takes to be taken out at
+          that minute's pace. Lens has minute bars, not ticks: an estimate, good for comparing premiums.</p></>}
+      {chart === "track" && <><LineChart id="pf-c-track" rows={P.rows} max={100} label="How the premium follows the index"
+        series={[{ label: "moves with the index (correlation)", color: "var(--c1)", get: r => v2(r, per, "track", "corr") },
+                 { label: "stuck minutes (index moved, premium did not)", color: "var(--short)", get: r => v2(r, per, "track", "stuck") },
+                 { label: "late (moves a minute after the index)", color: "var(--t2)", dash: true, get: r => v2(r, per, "track", "late") }]}/>
+        <p className="muted small" style={{ margin: 0 }}>While each trade was held, minute by minute: how closely the option's price moved with the index (the series the quant's
+          strikes are picked by), the minutes the index moved at least 0.04 % but the premium stayed the same, and the share of its reaction that came a minute late.</p></>}
+      {chart === "stop" && <><LineChart id="pf-c-stop" rows={P.rows} label="Stop loss"
+        series={[{ label: "trades closed by the stop loss", color: "var(--short)", bar: true, get: r => v2(r, per, "stop", "sl") },
+                 { label: "of those, early (the index barely moved)", color: "var(--mixed)", bar: true, get: r => v2(r, per, "stop", "early") }]}/>
+        <p className="muted small" style={{ margin: 0 }}>An early stop: the premium fell to the stop while the index moved less than half of what that loss needs at this premium's usual
+          sensitivity — the premium ran ahead of the index against you. The table's "with you / against you" shows how much it moves per 100 index points each way.</p></>}
+      {chart === "trend" && <><Timeline P={P}/>
+        <p className="muted small" style={{ margin: 0 }}>Each dot = the best premium of that month (liquid, the most profit after liquidity, 2 trades or more); the last three months in green.
+          Hover a dot for its trades and profit.</p></>}
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="seg sm" id="pf-per">{[["recent", "Latest 6 months"], ["whole", "Whole period"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={per === k ? "on" : ""} onClick={() => setPer(k)}>{l}</button>)}</span>
         <Info label="How the liquidity score is made">0 – 100: 35 % filled in the minute (your entry minute and your exit minute both had a trade), 25 % alive while held (the share of minutes from
@@ -152,17 +233,20 @@ export function PremReport({ job, q }) {
       <div className="tw pf-tw"><table className="t" id="pf-t"><thead><tr>
         {th("premium", "Premium")}<th title="Where its contracts sat from the ATM (the index at your signal, rounded to the strike step): the usual place, then the middle 80 % of your trades">Where it sits</th>{th("score", "Liquidity")}{th("fill", "Filled in the minute", "entry and exit minute both traded")}{th("alive", "Alive while held", "share of the held minutes with a trade")}
         {th("depth", "Depth × your qty", "median contracts traded a minute ÷ your quantity")}{th("oi", "OI × your qty")}{th("paid", "Paid (median)", "the median premium paid at the entry")}
+        {th("secs", "Fill ~ s", "estimated seconds to fill your order at the entry minute's pace")}{th("corr", "Follows %", "how closely the premium moves with the index while held")}
+        {th("per100", "₹ / 100 pts", "how much the premium moves per 100 index points (with you · against you)")}{th("stuck", "Stuck %", "minutes the index moved 0.04 % or more and the premium did not")}
+        {th("sl", "SL hit %", "trades closed by the stop loss")}{th("early", "Early SL %", "of those, the index barely moved")}
         {th("trades", "Trades")}{th("illiquid", "Illiquid trades", "no price movement from entry to exit")}{th("profit", "Profit")}{th("profit_after", "Profit after liquidity")}{th("max_dd_after", "Worst fall after")}<th/></tr></thead>
         <tbody>
           <tr className="pf-now-row" data-p="now"><td><b>Now</b> <span className="muted small">{strikeTxt(P.now)}</span></td><td title={whereTip(cur[per].where)}>{whereTxt(cur[per].where)}</td><td className="num">{G(cur[per].grade)} {cur[per].score}</td>
             <td className="num">{pct(cur[per].fill)}</td><td className="num">{pct(cur[per].alive)}</td><td className="num">{cur[per].depth ?? "—"}</td><td className="num">{cur[per].oi ?? "—"}</td>
-            <td className="num">{cur[per].premium != null ? `₹${cur[per].premium}` : "—"}</td><td className="num">{cur[per].trades}</td><td className="num">{cur[per].illiquid ?? 0}</td>
+            <td className="num">{cur[per].premium != null ? `₹${cur[per].premium}` : "—"}</td>{extra(cur)}<td className="num">{cur[per].trades}</td><td className="num">{cur[per].illiquid ?? 0}</td>
             <td className="num">{inr(cur[per].profit)}</td><td className="num"><b>{inr(cur[per].profit_after)}</b></td><td className="num">{cur[per].max_dd_after != null ? inr(cur[per].max_dd_after) : "—"}</td><td/></tr>
           {rows.map(r => { const v = r[per]; return <tr key={r.premium} data-p={r.premium} className={r.premium === P.recommended ? "pf-rec-row" : ""}>
             <td><b>₹{r.premium}</b>{r.premium === P.recommended && <span className="chip pf-chip">recommended</span>}{r.premium === nowP && <span className="chip">now</span>}</td>
             <td className="pf-where-c" title={whereTip(v.where)}>{whereTxt(v.where)}</td>
             <td className="num">{G(v.grade)} {v.score}</td><td className="num">{pct(v.fill)}</td><td className="num">{pct(v.alive)}</td><td className="num">{v.depth ?? "—"}</td><td className="num">{v.oi ?? "—"}</td>
-            <td className="num">{v.premium != null ? `₹${v.premium}` : "—"}</td><td className="num">{v.trades}</td><td className="num">{v.illiquid ?? 0}</td><td className="num">{inr(v.profit)}</td>
+            <td className="num">{v.premium != null ? `₹${v.premium}` : "—"}</td>{extra(r)}<td className="num">{v.trades}</td><td className="num">{v.illiquid ?? 0}</td><td className="num">{inr(v.profit)}</td>
             <td className="num"><b className={v.profit_after >= 0 ? "up" : "down"}>{inr(v.profit_after)}</b></td><td className="num">{v.max_dd_after != null ? inr(v.max_dd_after) : "—"}</td>
             <td><button type="button" className="ghost sm" disabled={busy} onClick={() => use(r.premium)}>Use</button></td></tr>; })}
         </tbody></table></div>
