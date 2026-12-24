@@ -41,7 +41,7 @@ fn track_add(t: &mut [f64], x: f64, y: f64, xp: f64, big: bool) {
 
 /// one day · one expiry · one side.
 /// chain: f32 (S, 2, n, 6) C-contiguous (open, high, low, close, volume, oi); strikes: f64 (S); spot / fut: f64 (n) closes (NaN allowed);
-/// cp 0 = CE, 1 = PE; bands: nb premiums (their centres, `half` either side); off_max: places −off_max … +off_max (+ = out of the money);
+/// cp 0 = CE, 1 = PE; bands: nb premiums, evenly spaced (their centres, `half` = half the spacing, either side); off_max: places −off_max … +off_max (+ = out of the money);
 /// acc_a always, acc_b too when `both` (the latest months): f64 ((nb + 2·off_max + 1) · F).
 #[no_mangle]
 pub unsafe extern "C" fn lc_prem_scan(
@@ -92,10 +92,21 @@ pub unsafe extern "C" fn lc_prem_scan(
             let atm = (s0 / step).round() * step;
             let off = (sgn * (k - atm) / step).round() as i64;
             let mut gs = [usize::MAX; 2];
-            for (j, &c0) in bd.iter().enumerate() {
-                if prev >= c0 - half && prev < c0 + half {
-                    gs[0] = j;
-                    break;
+            if nb > 0 {
+                // the bands are evenly spaced (the finder's from / to / step): the band straight from the price, its neighbours checked for
+                // a price on an edge — the same answer as trying each band in turn, at any number of bands
+                let j0 = ((prev - (bd[0] - half)) / (2.0 * half)).floor();
+                if j0.is_finite() && j0 > -2.0 && j0 < nb as f64 + 1.0 {
+                    let j0 = j0 as i64;
+                    for j in [j0 - 1, j0, j0 + 1] {
+                        if j >= 0 && (j as usize) < nb {
+                            let c0 = bd[j as usize];
+                            if prev >= c0 - half && prev < c0 + half {
+                                gs[0] = j as usize;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             if off.abs() <= off_max {

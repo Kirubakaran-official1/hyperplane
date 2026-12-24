@@ -16,6 +16,7 @@ import { Optimise } from "./optimise.jsx";
 import { InboxPage, InboxBell, ControlCentre } from "./inbox.jsx";
 import { PhonePush, MobileAppPop, INSTALLED, appInfo, appPushSync } from "./phone.jsx";
 import { DataLogin } from "./datalogin.jsx";
+import { PremiumApp } from "./pfapp.jsx";
 
 const Ic = ({ d }) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>;
 const NAV = [
@@ -23,6 +24,8 @@ const NAV = [
   ["/quants", "Quants", <Ic key="q" d={<><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></>}/>],
   // round 58 (owner 2026-11-28: "another tab in Lens — Quant – Commodity"): gold, silver, crude oil … quants on MCX
   ["/commodity", "Commodity", <Ic key="c" d={<><path d="M6 3h12l3 6-9 12L3 9z"/><path d="M3 9h18"/><path d="m9 3 3 6 3-6"/><path d="m12 9 0 12"/></>}/>],
+  // owner 2026-12-25: the Premium Finder — the best premium of every script with options (its own app, no longer per quant)
+  ["/premium", "Premium Finder", <Ic key="pf" d={<><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8.5 9.5h3.5a1.5 1.5 0 0 1 0 3H9"/></>}/>],
   // owner 2026-12-02: the portfolio manager — sizes, diversification and scale for real capital
   ["/pm", "Portfolio manager", <Ic key="pm" d={<><path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15 3.4A9 9 0 0 1 20.6 9H15z"/></>}/>],
   // owner 2026-12-09: broker accounts for live orders (Flattrade, Shoonya) and data (Dhan)
@@ -34,7 +37,7 @@ const NAV = [
   ["/datalogin", "Data login", <Ic key="dl" d={<><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></>}/>],
 ];
 // each side-nav item's page in the access manager (Lens admin → Access manager): the menu shows only the pages the person holds (/api/me apps)
-const NAV_KEY = { "/": "dashboard", "/quants": "quants", "/commodity": "commodity", "/pm": "pm", "/live": "live", "/brokers": "brokers", "/inbox": "inbox", "/datalogin": "datalogin" };
+const NAV_KEY = { "/": "dashboard", "/quants": "quants", "/commodity": "commodity", "/premium": "premium", "/pm": "pm", "/live": "live", "/brokers": "brokers", "/inbox": "inbox", "/datalogin": "datalogin" };
 
 export // the finder's answers from the address (results.jsx CorrAsk): the period and Math
 function corrAsk() {
@@ -55,6 +58,7 @@ function route() {
   if ((m = p.match(/^\/quants\/(\d+)\/optimise$/))) return { page: "opt", quant: +m[1], job: +new URLSearchParams(window.location.search).get("job") || null, from: +new URLSearchParams(window.location.search).get("from") || null, corr: corrAsk(), adj: new URLSearchParams(window.location.search).get("adj") || null };
   if ((m = p.match(/^\/runs\/(\d+)$/))) return { page: "result", run: +m[1] };
   if (p === "/pm") return { page: "pm" };
+  if (p === "/premium") return { page: "premium" };
   if (p === "/brokers") return { page: "brokers" };
   if (p === "/datalogin") return { page: "datalogin" };
   if (p === "/inbox") return { page: "inbox", n: +new URLSearchParams(window.location.search).get("n") || null };
@@ -239,9 +243,9 @@ export function App({ me, onOut, reload }) {
     window.addEventListener("popstate", f); window.addEventListener("lens-route", f);
     return () => { window.removeEventListener("popstate", f); window.removeEventListener("lens-route", f); };
   }, [upd]);
-  const title = { dash: "Dashboard", quants: "Quants", build: r.live ? `Edit live quant L${r.live}` : r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox", datalogin: "Data login" }[r.page];
+  const title = { dash: "Dashboard", quants: "Quants", build: r.live ? `Edit live quant L${r.live}` : r.from ? "Copy and edit" : "Create quant", result: "Result", portfolio: "Portfolio", opt: "Optimizer", premium: "Premium Finder", pm: "Portfolio manager", brokers: "Brokers", live: "Live", inbox: "Inbox", datalogin: "Data login" }[r.page];
   const apps = Object.fromEntries((me.apps || []).map(a => [a.key, a.name])), can = k => k in apps;
-  const active = r.page === "datalogin" ? "/datalogin" : r.page === "dash" ? "/" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
+  const active = r.page === "datalogin" ? "/datalogin" : r.page === "dash" ? "/" : r.page === "premium" ? "/premium" : r.page === "pm" ? "/pm" : r.page === "brokers" ? "/brokers" : r.page === "live" ? "/live" : r.page === "inbox" || r.page === "notif" ? "/inbox" : (r.market || navMkt) === "mcx" ? "/commodity" : "/quants";
   return (
     <div className={`shell ${mini ? "mini" : ""}`}>
       <aside className={`sn ${nav ? "open" : ""}`} aria-label="Main">
@@ -249,7 +253,7 @@ export function App({ me, onOut, reload }) {
           <button type="button" className="sn-fold" id="nav-fold" onClick={() => setMini(!mini)} aria-label={mini ? "Open the side menu" : "Fold the side menu"} title={mini ? "Open the menu" : "Fold the menu"}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               {mini ? <path d="m9 6 6 6-6 6"/> : <path d="m15 6-6 6 6 6"/>}</svg></button></div>
-        {NAV.filter(([p]) => can(NAV_KEY[p])).map(([p, l, ic]) => <button key={p} type="button" className={`sn-it ${active === p ? "on" : ""}`} id={`nav-${p === "/datalogin" ? "datalogin" : l.toLowerCase()}`} title={mini ? apps[NAV_KEY[p]] || l : undefined} onClick={() => go(p)}>{ic}<span>{apps[NAV_KEY[p]] || l}</span></button>)}
+        {NAV.filter(([p]) => can(NAV_KEY[p])).map(([p, l, ic]) => <button key={p} type="button" className={`sn-it ${active === p ? "on" : ""}`} id={`nav-${p === "/datalogin" ? "datalogin" : p === "/premium" ? "premium" : l.toLowerCase()}`} title={mini ? apps[NAV_KEY[p]] || l : undefined} onClick={() => go(p)}>{ic}<span>{apps[NAV_KEY[p]] || l}</span></button>)}
         <div className="sn-foot">Backtests on minute data. Past results do not promise future returns.</div>
       </aside>
       <div className={`sn-scrim ${nav ? "on" : ""}`} onClick={() => setNav(false)}/>
@@ -267,6 +271,7 @@ export function App({ me, onOut, reload }) {
           {r.page === "build" && <Builder from={r.from} market={r.market} live={r.live} fromLive={r.lv ? { id: r.lv, v: r.lver } : null} key={`${r.live ? `L${r.live}` : r.lv ? `B${r.lv}v${r.lver || 0}` : r.from || "new"}-${r.market}`}/>}
           {r.page === "result" && <Result quant={r.quant} run={r.run} me={me} key={`${r.quant}-${r.run}`}/>}
           {r.page === "portfolio" && <Portfolio ids={r.ids} key={r.ids.join(",")}/>}
+          {r.page === "premium" && (can("premium") ? <PremiumApp/> : <p className="muted" id="pfa-off">Your access does not include the Premium Finder — ask your Lens administrator.</p>)}
           {r.page === "pm" && <PortfolioManager id={r.id} key={r.id || "list"}/>}
           {r.page === "brokers" && <Brokers/>}
           {r.page === "datalogin" && (can("datalogin") ? <DataLogin/> : <p className="muted" id="dl-off">Your access does not include the Data login — ask your Lens administrator.</p>)}

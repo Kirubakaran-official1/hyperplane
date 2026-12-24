@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -30,6 +30,7 @@ _Last updated: 2026-12-24_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-25 **Premium Finder app** (side menu, `/premium`): every script with options (indices, stocks, commodities; filters + search) with its best premium for weekly CE / PE and monthly CE / PE (monthly only where that is all there is; ended expiries marked), refreshed by one shared job after every data update; a Premium Finder form (script, CE / PE / both, weekly / monthly, automatic or from / to / step up to 200 premiums, lots, buy / sell); a report with four hover graphs (lots filling · moves with index and futures · up vs down per 100 points · where the liquidity lies) and every premium side by side. Same Rust scan; balanced (geometric) score; MCX volume read as lots. Laptop only. Open questions: remove the per-quant finder from the Optimizer? deploy?
 - 2026-12-24 **Premium Finder round 4**: the pick no longer favours the dearest premium (O2923 BANKNIFTY ₹600 – 700 → ₹320). Rust core v33 scans every stored strike and minute of each expiry (lots a minute, minutes traded, tracking vs index AND futures, falls ÷ rises = stop hunting, OI, by premium and by ITM / ATM / OTM); four marks on fixed scales (fills · tracks · stop hunting · ₹ per ₹100 of premium + profit ÷ worst fall). Page: best card with ✓ / ✗ checklist, one comparison table, one "where the liquidity lies" chart, the rest folded. Laptop only.
 - 2026-12-24 **Premium Finder round 3**: CE or PE chosen first (a straddle's legs searched apart); deep search on every stored expiry over all its stored days; one best premium + expiry at the top, best now vs best over all history, best premium by year. Laptop only (not on the server yet).
 - 2026-12-24 22:20 IST **Deployed to the server** (owner: "move all the code to production"): 8690900 — Hyperplane + Lens (api, web, engine, worker; Rust core 32 on ARM; access manager tables seeded; route audits 0 without a check). **lens-live still on its old version** (market-hours rule) — `bash lens/deploy/deploy.sh --live` outside the sessions.

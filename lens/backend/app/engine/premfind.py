@@ -327,7 +327,7 @@ def _group(r, sell, min_minutes=60):
     g = {"minutes": int(r[0]), "traded": round(100 * r[1] / r[0], 1), "lpm": round(_hist_q(h, 0.5), 1), "lpm_lo": round(_hist_q(h, 0.25), 1),
          "lpm_avg": round(r[2] / r[0], 1), "oi": round(r[3] / r[4]) if r[4] else None,
          "premium": round(r[5 + HB + 2 * TRK] / r[0], 1), "place": round(r[5 + HB + 2 * TRK + 1] / r[0], 1)}
-    for k in ("corr", "per100", "ratio", "stuck", "late"):
+    for k in ("corr", "per100", "ratio", "stuck", "late", "with", "against"):
         g[k] = ts.get(k) if ts else None
     g["corr_f"], g["per100_f"] = (tf.get("corr"), tf.get("per100")) if tf else (None, None)
     return g

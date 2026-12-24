@@ -47,6 +47,19 @@ CREATE TABLE IF NOT EXISTS bt_runs (
     ms          INT
 );
 CREATE INDEX IF NOT EXISTS bt_runs_open ON bt_runs (id) WHERE status IN ('queued', 'running');
+-- the Premium Finder app (2026-12-25): the best premium of each script · weekly / monthly · CE / PE from the market itself (engine/pfmarket.py),
+-- shared by everyone (market data, no one's quant) — read-only to the web login
+CREATE TABLE IF NOT EXISTS pf_best (
+    idx         TEXT NOT NULL,
+    kname       TEXT NOT NULL,                             -- weekly · monthly
+    cp          TEXT NOT NULL,                             -- CE · PE
+    summary     JSONB NOT NULL,
+    report      JSONB NOT NULL,
+    built_at    TEXT,                                      -- the backtest data build it read (blocks summary built_at)
+    run_id      BIGINT,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (idx, kname, cp)
+);
 -- every backtest belongs to the Lens user who ran it (owner 2026-11-21: backtests live in the Lens app); data builds have none
 ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES lens_users(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS bt_runs_user ON bt_runs (user_id, id DESC);
@@ -316,6 +329,9 @@ def _execute(run_id):
                 c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = 'Finished', ended_at = now(), ms = %s WHERE id = %s",
                           (json.dumps(out), int((time.monotonic() - t0) * 1000), run_id))
                 return
+            if r["kind"] == "pfmkt":                               # the Premium Finder app (engine/pfmarket.py, owner 2026-12-25)
+                pfmkt_job(c, r, t0)
+                return
             if r["kind"] == "tpl":                                 # the template maker / the suggestions (owner 2026-12-10)
                 tpl_job(c, r, t0)
                 return
@@ -473,6 +489,87 @@ def _tpl_threads():
         return max(1, min(8, int(machine().get("safe", {}).get("search_cores") or 1)))
     except Exception:                                             # noqa: BLE001
         return 2
+
+
+def pfmkt_job(c, r, t0):
+    """the Premium Finder app: mode "all" = every script with options, automatic premiums, each (weekly / monthly × CE / PE) into pf_best;
+    mode "one" = the person's own search (a script, CE / PE / both, from · to · step, lots) → the run's result"""
+    from .. import blocks
+    from . import pfmarket
+    from .market import Market, NoData
+    p, run_id = r["strategy"], r["id"]
+    lots = lot_sizes(c)
+    sums = blocks.summaries()
+    scripts = [p["script"]] if p.get("mode") == "one" else (p.get("scripts") or [k for k, v in sums.items() if v.get("with_options")])
+    done, res, t_load, errs = [0], [], 0.0, []
+
+    def say(text):
+        st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
+                       (round(min(0.99, done[0] / max(1, len(scripts))), 4), text, run_id)).fetchone()
+        if (st or {}).get("status") == "cancelled":
+            raise Cancelled()
+
+    class Cancelled(Exception):
+        pass
+    try:
+        for idx in scripts:
+            sm = sums.get(idx) or {}
+            if not sm.get("opt_first"):
+                done[0] += 1
+                continue
+            say(f"{idx} · reading its stored days")
+            t1 = time.monotonic()
+            try:
+                mk = Market(idx, date.fromisoformat(sm["opt_first"]), date.fromisoformat(sm["opt_last"]), warm=0, history=0)
+            except NoData:
+                done[0] += 1
+                continue
+            t_load += time.monotonic() - t1
+            lot = float(lots.get(idx) or 1)
+            if mk.N != 375:                                        # MCX: Fyers gives option volume in lots already (Crude oil's
+                lot = 1.0                                          # at-the-money call 10 Dec 2026: 133 a minute, 1.8 lakh a day)
+            if p.get("mode") == "one":
+                rng = {"from": float(p["from"]), "to": float(p["to"]), "step": float(p["step"])} if p.get("from") else None
+                cps = ("CE", "PE") if p.get("cp") in (None, "", "both") else (p["cp"],)
+                reps = pfmarket.analyse(mk, idx, lot, kinds=p.get("kinds"), cps=cps, rng=rng, ref_lots=float(p.get("lots") or 10),
+                                        side=p.get("side") or "buy", progress=say)
+                res += reps
+            else:
+                try:                                               # one script's trouble never stops the others
+                    reps = pfmarket.analyse(mk, idx, lot, progress=say)
+                except Cancelled:
+                    raise
+                except Exception as e:                             # noqa: BLE001
+                    traceback.print_exc()
+                    errs.append(f"{idx}: {e}")
+                    reps = []
+                for rep in reps:
+                    c.execute("INSERT INTO pf_best (idx, kname, cp, summary, report, built_at, run_id, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
+                              "ON CONFLICT (idx, kname, cp) DO UPDATE SET summary = EXCLUDED.summary, report = EXCLUDED.report, built_at = EXCLUDED.built_at, "
+                              "run_id = EXCLUDED.run_id, updated_at = now()",
+                              (idx, rep["kname"], rep["cp"], json.dumps(pfmarket.summary_of(rep)), json.dumps(_pf_clean(rep)), mk.built, run_id))
+                    res.append({"idx": idx, "kname": rep["kname"], "cp": rep["cp"], "best": rep.get("best")})
+            mk = None
+            give_back()
+            done[0] += 1
+    except Cancelled:
+        c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
+        return
+    ms = int((time.monotonic() - t0) * 1000)
+    if p.get("mode") == "one":
+        found = [x for x in res if x.get("best") is not None]
+        msg = f"{p['script']} · " + " · ".join(f"{x['label']} ₹{x['best']:g}" for x in found) if found else f"{p['script']} · no premium found"
+        out = _pf_clean({"pfmkt": res, "script": p["script"], "seconds": round(ms / 1000, 1), "load_s": round(t_load, 1)})
+    else:
+        msg = f"{len(scripts)} scripts · {len(res)} best premiums in {ms / 1000:.0f} s" + (f" · {len(errs)} could not be worked out" if errs else "")
+        out = {"scripts": len(scripts), "found": res, "errors": errs, "seconds": round(ms / 1000, 1)}
+    c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
+              (json.dumps(out), msg[:400], ms, run_id))
+
+
+def _pf_clean(o):
+    from .premfind import _clean
+    return _clean(o)
 
 
 def premfind_job(c, r, t0):

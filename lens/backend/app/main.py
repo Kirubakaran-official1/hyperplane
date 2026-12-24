@@ -5191,3 +5191,132 @@ def account_profile(body: ProfileIn, u=Depends(current)):
     with udb(u) as c:
         c.execute("UPDATE lens_users SET phone = %s WHERE id = %s", (body.phone, u["id"]))
     return {"ok": True}
+
+
+# ── the Premium Finder app (owner 2026-12-25: "move the premium finder into its own app … every script that has options, stock or commodity, with a
+# filter … the table brings the best premium: weekly CE / PE, monthly CE / PE … a Premium Finder button: script, CE or PE, from / to with steps")
+# engine/pfmarket.py; the best premiums of every script are shared (market data) in pf_best, refreshed by one "all" job whenever a script's
+# backtest data is newer than what pf_best read; a person's own search is a bt_runs row of kind pfmkt (mode "one").
+PF_MAX_VALUES = 200
+
+
+class PfRunIn(Model):
+    script: str = Field(min_length=1, max_length=40)
+    cp: str = Field("both", pattern="^(CE|PE|both)$")
+    from_: float | None = Field(None, alias="from", gt=0, le=1_000_000)
+    to: float | None = Field(None, gt=0, le=1_000_000)
+    step: float | None = Field(None, gt=0, le=1_000_000)
+    lots: float = Field(10, gt=0, le=10_000)
+    side: str = Field("buy", pattern="^(buy|sell)$")
+    kinds: list[str] = Field(["weekly", "monthly"], min_length=1, max_length=2)
+
+
+def _pf_scripts():
+    """every script whose backtest data holds options: name, market, group, its kinds, built_at"""
+    out = {}
+    for k, v in _blocks.summaries().items():
+        if not v.get("with_options"):
+            continue
+        g = (fy.INDICES.get(k) or {}).get("grp") or ""
+        grp = "commodity" if _session.of(k)["kind"] == "mcx" else "index" if (k in fy.BASE_INDICES or g == "index") else "stock"
+        out[k] = {"idx": k, "name": (fy.INDICES.get(k) or {}).get("name", k), "grp": grp, "weekly": bool(v.get("weekly")),
+                  "monthly": bool(v.get("monthly")), "built_at": v.get("built_at"), "opt_first": v.get("opt_first"), "opt_last": v.get("opt_last")}
+    return out
+
+
+def _pf_queue_all(c, scripts):
+    """one shared refresh job (no one's: queued through the owner login) unless one is waiting / running"""
+    busy = c.execute("SELECT id FROM bt_runs WHERE kind = 'pfmkt' AND status IN ('queued', 'running') AND strategy ->> 'mode' = 'all' LIMIT 1").fetchone()
+    if busy:
+        return busy["id"]
+    return c.execute("INSERT INTO bt_runs (kind, name, strategy) VALUES ('pfmkt', 'Premium Finder · every script', %s) RETURNING id",
+                     (json.dumps({"mode": "all", "scripts": scripts}),)).fetchone()["id"]
+
+
+@app.get("/api/pf/list")
+def pf_list(u=Depends(current)):
+    sc = _pf_scripts()
+    with pool.connection() as c:                                 # pf_best is shared; the refresh job belongs to no one
+        rows = c.execute("SELECT idx, kname, cp, summary, built_at, updated_at FROM pf_best").fetchall()
+        have = {}
+        for r in rows:
+            have.setdefault(r["idx"], {})[f"{r['kname']}_{r['cp']}"] = {**r["summary"], "built_at": r["built_at"], "at": r["updated_at"].isoformat()}
+        stale = [k for k, v in sc.items() if k not in have or any((x.get("built_at") or "") != (v["built_at"] or "") for x in have[k].values())]
+        job = c.execute("SELECT id, status, progress, message, ended_at FROM bt_runs WHERE kind = 'pfmkt' AND strategy ->> 'mode' = 'all' ORDER BY id DESC LIMIT 1").fetchone()
+        failed_lately = job and job["status"] == "failed" and job["ended_at"] and (datetime.now(fy.IST) - job["ended_at"]).total_seconds() < 3600
+        if stale and not (job and job["status"] in ("queued", "running")) and not failed_lately:   # a failed refresh waits an hour (or Refresh)
+            jid = _pf_queue_all(c, stale)
+            job = {"id": jid, "status": "queued", "progress": 0, "message": ""}
+    return {"scripts": [{**v, "cells": have.get(k, {}), "stale": k in stale} for k, v in sorted(sc.items(), key=lambda kv: (["index", "stock", "commodity"].index(kv[1]["grp"]), kv[0]))],
+            "job": job and {k: job[k] for k in ("id", "status", "progress", "message")}, "max_values": PF_MAX_VALUES}
+
+
+@app.post("/api/pf/refresh")
+def pf_refresh(u=Depends(current)):
+    with pool.connection() as c:
+        return {"id": _pf_queue_all(c, list(_pf_scripts()))}
+
+
+@app.get("/api/pf/best/{idx}/{kname}/{cp}")
+def pf_best(idx: str, kname: str, cp: str, u=Depends(current)):
+    if kname not in ("weekly", "monthly") or cp not in ("CE", "PE"):
+        raise HTTPException(404, "Not found")
+    with pool.connection() as c:
+        r = c.execute("SELECT report, updated_at FROM pf_best WHERE idx = %s AND kname = %s AND cp = %s", (idx, kname, cp)).fetchone()
+    if not r:
+        raise HTTPException(404, "Not worked out yet — it is being prepared")
+    return {"report": r["report"], "at": r["updated_at"].isoformat()}
+
+
+@app.post("/api/pf/run")
+def pf_run(body: PfRunIn, u=Depends(current)):
+    sc = _pf_scripts()
+    if body.script not in sc:
+        raise HTTPException(422, "Pick a script whose options are stored")
+    if any(k not in ("weekly", "monthly") for k in body.kinds):
+        raise HTTPException(422, "Expiry: weekly or monthly")
+    p = {"mode": "one", "script": body.script, "cp": body.cp, "lots": body.lots, "side": body.side, "kinds": body.kinds}
+    if body.from_ is not None or body.to is not None or body.step is not None:
+        if None in (body.from_, body.to, body.step):
+            raise HTTPException(422, "Give from, to and step — or none of them for the automatic range")
+        if body.to <= body.from_:
+            raise HTTPException(422, "To must be above From")
+        n = int((body.to - body.from_) / body.step + 1e-9) + 1
+        if n < 2 or n > PF_MAX_VALUES:
+            raise HTTPException(422, f"{n} premiums — between 2 and {PF_MAX_VALUES}; change the step")
+        p.update({"from": body.from_, "to": body.to, "step": body.step})
+    with udb(u) as c:
+        if c.execute("SELECT count(*) AS n FROM bt_runs WHERE kind = 'pfmkt' AND user_id = %s AND status IN ('queued', 'running')", (u["id"],)).fetchone()["n"] >= 2:
+            raise HTTPException(429, "Two searches are already running — wait for one to finish")
+        rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id) VALUES ('pfmkt', %s, %s, %s) RETURNING id",
+                        (f"Premium Finder · {body.script}", json.dumps(p), u["id"])).fetchone()["id"]
+    return {"id": rid}
+
+
+@app.get("/api/pf/runs")
+def pf_runs(u=Depends(current)):
+    with udb(u) as c:
+        rows = c.execute("SELECT id, status, progress, message, strategy, created_at, ms FROM bt_runs WHERE kind = 'pfmkt' AND user_id = %s "
+                         "ORDER BY id DESC LIMIT 30", (u["id"],)).fetchall()
+    return [{"id": r["id"], "status": r["status"], "progress": r["progress"], "message": r["message"], "script": r["strategy"].get("script"),
+             "cp": r["strategy"].get("cp"), "range": [r["strategy"].get(k) for k in ("from", "to", "step")], "at": r["created_at"].isoformat(), "ms": r["ms"]}
+            for r in rows]
+
+
+@app.get("/api/pf/runs/{rid}")
+def pf_run_get(rid: int, u=Depends(current)):
+    with udb(u) as c:
+        r = c.execute("SELECT id, status, progress, message, strategy, result, created_at FROM bt_runs WHERE id = %s AND kind = 'pfmkt' AND user_id = %s",
+                      (rid, u["id"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Not found")
+    return {k: (r[k].isoformat() if k == "created_at" else r[k]) for k in ("id", "status", "progress", "message", "strategy", "result", "created_at")}
+
+
+@app.post("/api/pf/runs/{rid}/delete")
+def pf_run_delete(rid: int, u=Depends(current)):
+    with udb(u) as c:
+        c.execute("UPDATE bt_runs SET status = 'cancelled' WHERE id = %s AND kind = 'pfmkt' AND user_id = %s AND status IN ('queued', 'running')", (rid, u["id"]))
+        n = c.execute("DELETE FROM bt_runs WHERE id = %s AND kind = 'pfmkt' AND user_id = %s AND status NOT IN ('queued', 'running')", (rid, u["id"])).rowcount
+    return {"ok": True, "deleted": n}
+

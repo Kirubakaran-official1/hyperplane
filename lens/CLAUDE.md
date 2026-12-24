@@ -5433,3 +5433,52 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
     premium — the best green — or by strike place ITM / ATM / OTM, `#pf-liq-by`; hover = lots, a slow minute, minutes traded, tracking, OI);
     everything earlier (tiles, 5 chart tabs, the full table, years, where it sits) under the closed `#pf-more` "More detail". Older reports show
     as before. Tests: `pf4_unit.py`, `pf4_run.py` (JOB=…, read-only), `pf_deep.py`, `premfind_ui.py` (+ round 4 checks).
+
+## 2026-12-25: the Premium Finder app — the best premium of every script with options (its own app, side menu "Premium Finder")
+Owner: "move the premium finder into its own app instead of per quant … a dashboard with every script that has options — index, stock,
+commodity — with filter buttons … the table shows the best premium directly: weekly CE / PE, monthly CE / PE; a script with only monthly shows
+monthly alone … a Premium Finder button at the top: script, CE or PE, from / to with steps, allow more than 40 … graphs: filling the lots,
+deviation from the spot, liquidity upward and downward … a professional UI like Hyperplane … the same Rust engine". The per-quant finder in the
+Optimizer stays for now (whether to remove it: asked).
+- **Engine** `engine/pfmarket.py` (the market itself, no quant): `windows(mk)` — weekly = days whose nearest expiry is not a monthly one,
+  monthly = days with a monthly expiry, each ≥ `MIN_DAYS` 60 (BANKNIFTY weekly = Apr – Nov 2024 → "ended"; commodities monthly only);
+  `auto_range` — the at-the-money premium (median of the last 15 days, the price line at minute 45 or the nearest stored minute — a commodity's
+  line from its futures can be empty) → from ~0.1× to 1.3× in ~30 round steps; `scan_both` — one pass, each chain read once, `core.prem_scan`
+  (Rust, round 4) per side; per premium the latest 6 months and the whole history (`_group`, now with `with` / `against` ₹ per 100 points).
+  `choose`: tiers as round 4 (tier 1 = your lots fill within a minute, ≥ 50 % minutes traded, moves with the index ≥ 50 %); marks on fixed
+  scales — **fills** (log lots a minute ÷ log(1 + 20 × lots) × minutes traded), **tracks** (index + futures correlation × (1 − stuck),
+  50 → 90 %), **stop loss** (falls ÷ rises, 0.9× full … 1.3× none), **value** (₹ moved per 100 points per ₹100 of premium, against the best
+  tried); the score = the GEOMETRIC mean of the four (each ≥ 0.05) — a plain average let "value" (highest on the cheapest premium) win where
+  tracking was weak: BANKNIFTY monthly CE all history ₹100 → ₹700, now beside ₹600 lately. `checks` = the four ✓ / ✗ lines; `analyse(mk, idx,
+  lot, kinds, cps, rng, ref_lots, side)` → a report per (weekly / monthly × CE / PE) or {none, why}; `summary_of` → the dashboard cell.
+  Range: up to `MAX_VALUES` 200 premiums. Laptop timing: NIFTY 29 s, BANKNIFTY 14 s, SENSEX 10 s, a commodity ~13 – 18 s (all stored days).
+- **MCX volume is in lots**: Fyers' MCX option volume is lots already (Crude oil's at-the-money call on 10 Dec 2026: 133 a minute, 1.8 lakh a
+  day — in barrels that would be 1,835 lots a day), so a commodity's scan uses lot = 1 (`runner.pfmkt_job`, `mk.N != 375`). Gold's options
+  move with the futures only ~30 % → tier 3 (the cheapest premium, said so).
+- **Jobs** (`runner.pfmkt_job`, bt_runs kind `pfmkt`): mode `all` = every script with options (or the stale ones) → table `pf_best` (idx,
+  kname, cp, summary, report, built_at = the data build read, run_id; shared — market data, the web login reads it through the owner pool);
+  one script's error is logged and the others go on (`result.errors`). Mode `one` = a person's search {script, cp CE / PE / both, kinds,
+  from / to / step or automatic, lots, side} → `result.pfmkt` (the reports).
+- **API** (`main.py`, all under `/api/pf`, permission `premium:view`): `GET /api/pf/list` (scripts with options from the blocks summaries —
+  group index / stock / commodity, weekly / monthly, the cells, stale = a cell read an older build; queues ONE shared refresh when stale and
+  none is waiting — not within an hour of a failed one), `POST /api/pf/refresh`, `GET /api/pf/best/{idx}/{kname}/{cp}`, `POST /api/pf/run`
+  (422: unknown script, to ≤ from, a missing step, > 200 premiums, wrong side / expiry; 429 at 2 open searches), `GET /api/pf/runs`,
+  `GET /api/pf/runs/{id}` and `POST …/delete` (own rows only).
+- **Access** (`access.py`): module `premium` "Premium Finder", permission `premium:view`, PATH_PERMS `("/api/pf", …)` (a trailing "/" never
+  matched — `need_for` adds its own), Member seed; once-flag `premium_v1` gives it to every role with quants:view.
+- **Page** `frontend/src/pfapp.jsx` (route `/premium`, `#nav-premium`): Hyperplane's format — slim band (eyebrow · title · sub · Refresh ·
+  **Premium Finder**), four tiles (scripts with options, best premiums worked out, pass all four checks, updated), the refresh job's bar,
+  filters All / Indices / Stocks / Commodities with counts + search, the table (script + group chip; Weekly CE · Weekly PE · Monthly CE ·
+  Monthly PE: the best ₹, four check dots, "ended <month>"; "—" where the script has no such expiry; hover = best now vs all history; click →
+  the report). **Your searches** (own runs: Open, delete). **Form** `#pfa-form`: script (grouped), CE / PE / both, weekly / monthly (only
+  what the script has), Automatic or From / To / Step (live count, ≤ 200), lots, buy / sell → `#pfa-run` (progress, then the report; CE and PE
+  as tabs). **Report** `PfReport`: best card (best now, all history, ended, the four checks, the score + four mark bars), Latest 6 months /
+  All history, four hover graphs (helpers exported from premfind.jsx): **How fast your N lots fill** (seconds, log scale, the minute dashed) ·
+  **Moves with the index** (index + futures lines) · **Up vs down for 100 index points** (₹ gained green / lost red; falls ÷ rises in the
+  hover) · **Where the liquidity lies** (lots a minute by strike ITM / ATM / OTM or by premium), then every premium side by side (best
+  highlighted, scrolls at 320 px). Colours: --c1 / --c2 lines (dataviz validator: blue / purple failed, blue / orange passes), --long / --short
+  bars. CSS `.pfa-*` in app.css.js.
+- Rust: `prem.rs` band lookup is constant-time for evenly spaced premiums (j0 = ⌊(price − (first − half)) ÷ 2·half⌋, checks j0 − 1 … j0 + 1).
+- Tests (scratchpad): `pfm_try.py` (NIFTY,BANKNIFTY,… — every report's pick, range, timing), `pfm_rows.py` (each premium's marks),
+  `mcx_vol.py` (raw volumes), `pfapp_ui.py` (the app end to end as the test account: menu, refresh job, cells, report, refusals, a 61-premium
+  search, phone, dark, console).

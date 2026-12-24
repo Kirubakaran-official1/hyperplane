@@ -121,9 +121,9 @@ function useWidth(ref) {
   }, []);
   return w;
 }
-const PAD = { l: 52, r: 16, t: 14, b: 32 };
-const colX = (i, n, W) => PAD.l + (W - PAD.l - PAD.r) * (i + 0.5) / n;
-function HoverChart({ id, label, n, H = 240, tip, draw }) {
+export const PAD = { l: 52, r: 16, t: 14, b: 32 };
+export const colX = (i, n, W) => PAD.l + (W - PAD.l - PAD.r) * (i + 0.5) / n;
+export function HoverChart({ id, label, n, H = 240, tip, draw }) {
   const ref = useRef(null), W = useWidth(ref), [hi, setHi] = useState(null);
   const step = (W - PAD.l - PAD.r) / Math.max(1, n);
   const move = e => {
@@ -141,14 +141,14 @@ function HoverChart({ id, label, n, H = 240, tip, draw }) {
   </div>);
 }
 // the x labels: every k-th column so that labels stay ≥ 58 px apart
-const xLabels = (n, W, text, H) => { const k = Math.max(1, Math.ceil(58 / ((W - PAD.l - PAD.r) / n)));
+export const xLabels = (n, W, text, H) => { const k = Math.max(1, Math.ceil(58 / ((W - PAD.l - PAD.r) / n)));
   return Array.from({ length: n }, (_, i) => i).filter(i => i % k === 0).map(i => <text key={i} x={colX(i, n, W)} y={H - 10} textAnchor="middle" fontSize="12" fill="var(--t2)">{text(i)}</text>); };
-const yGrid = (ticks, Y, W, fmt) => ticks.map(v => <g key={v}><line x1={PAD.l} x2={W - PAD.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
+export const yGrid = (ticks, Y, W, fmt) => ticks.map(v => <g key={v}><line x1={PAD.l} x2={W - PAD.r} y1={Y(v)} y2={Y(v)} stroke="var(--b1)" strokeDasharray="3 4"/>
   <text x={PAD.l - 8} y={Y(v) + 4} textAnchor="end" fontSize="12" fill="var(--t2)">{fmt(v)}</text></g>);
-const niceMax = v => { const m = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(t => t >= v - 1e-9) || 10 * m; };
-const tickList = (y0, y1) => { const mant = y1 / 10 ** Math.floor(Math.log10(Math.max(y1, 1e-9))), parts = y0 === 0 && (Math.abs(mant - 2.5) < 1e-9 || Math.abs(mant - 5) < 1e-9) ? 5 : 4;
+export const niceMax = v => { const m = 10 ** Math.floor(Math.log10(Math.max(v, 1e-9))); return [1, 2, 2.5, 5, 10].map(f => f * m).find(t => t >= v - 1e-9) || 10 * m; };
+export const tickList = (y0, y1) => { const mant = y1 / 10 ** Math.floor(Math.log10(Math.max(y1, 1e-9))), parts = y0 === 0 && (Math.abs(mant - 2.5) < 1e-9 || Math.abs(mant - 5) < 1e-9) ? 5 : 4;
   return Array.from({ length: parts + 1 }, (_, k) => y0 + k / parts * (y1 - y0)); };
-const Legend = ({ items }) => <div className="pf-legend">{items.map((it, k) => <span key={k}><i style={{ background: it.dash ? "none" : it.color, borderTop: it.dash ? `2px dashed ${it.color}` : "none",
+export const Legend = ({ items }) => <div className="pf-legend">{items.map((it, k) => <span key={k}><i style={{ background: it.dash ? "none" : it.color, borderTop: it.dash ? `2px dashed ${it.color}` : "none",
   height: it.bar ? 10 : it.dash ? 0 : 3, width: it.bar ? 10 : 18 }}/>{it.label}</span>)}</div>;
 
 function ScoreChart({ rows, rec, now }) {
@@ -170,7 +170,7 @@ function ScoreChart({ rows, rec, now }) {
 // round 2 (owner 2026-12-24: "the premium that fills fastest … the premium that moves along with the spot … the SL hit ratio — a premium that
 // lags when the spot goes my way but falls first and hits the SL … the current trending premium … a proper graphical representation")
 const v2 = (r, per, a, b) => ((r[per] || {})[a] || {})[b];
-function LineChart({ id, rows, series, unit = "%", max, label, tip }) {
+export function LineChart({ id, rows, series, unit = "%", max, label, tip }) {
   const n = rows.length;
   const pts = series.map(sr => rows.map((r, i) => [i, sr.get(r)]).filter(([, y]) => y != null && isFinite(y)));
   const ys = pts.flat().map(p => p[1]);
@@ -226,9 +226,9 @@ const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Fo
 // the stop loss … where the liquidity lies … keep the UI very simple, the graphs and data are still confusing"): the best card with four ✓ / ✗ lines,
 // one comparison table, one liquidity chart; the earlier charts and the full table stay under "More detail".
 const PARTS = [["fill", "Fills"], ["track", "Tracks"], ["hunt", "Stops"], ["earn", "Earns"]];
-const Checks = ({ items }) => <ul className="pf-checks" id="pf-checks">{(items || []).map(c => <li key={c.k} data-k={c.k} data-ok={c.ok ? 1 : 0} className={c.ok ? "pf-ck-y" : "pf-ck-n"}>
+export const Checks = ({ items }) => <ul className="pf-checks" id="pf-checks">{(items || []).map(c => <li key={c.k} data-k={c.k} data-ok={c.ok ? 1 : 0} className={c.ok ? "pf-ck-y" : "pf-ck-n"}>
   <i aria-hidden="true">{c.ok ? "✓" : "✗"}</i><div><b>{c.label}</b><span>{c.text}</span></div></li>)}</ul>;
-const fmtN = v => (v == null ? "—" : v >= 100 ? Math.round(v).toLocaleString("en-IN") : v);
+export const fmtN = v => (v == null ? "—" : v >= 100 ? Math.round(v).toLocaleString("en-IN") : v);
 const rs = v => (v == null ? "—" : inr(Math.round(v)));            // whole rupees in the compact tables
 function CmpTable({ P, nowP, busy, use }) {
   const rows = P.rows.filter(r => r.best);

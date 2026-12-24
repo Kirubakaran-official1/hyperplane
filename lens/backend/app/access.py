@@ -35,6 +35,7 @@ MODULES = (
     ("dashboard", "Dashboard", "The home page: your best quants, runs and live summary"),
     ("quants", "Quants", "Backtest quants: the builder, results, the Optimizer and the research tools"),
     ("commodity", "Commodity", "Commodity quants (Gold, Silver, Crude Oil … on MCX)"),
+    ("premium", "Premium Finder", "The best option premium of every script with options — weekly / monthly, CE / PE — from the market itself"),
     ("pm", "Portfolio manager", "Portfolios of quants: sizes, diversification, compounding"),
     ("live", "Live", "Live trading: paper, shadow and real orders"),
     ("brokers", "Brokers", "Broker accounts for live orders (Flattrade, Shoonya …)"),
@@ -46,6 +47,9 @@ PERMISSIONS = (
     ("dashboard:view", "Open Dashboard", "The home page with your best quants and runs", None, False),
     ("quants:view", "Open Quants", "Build and backtest quants, results, the Optimizer, templates and import / export", None, False),
     ("commodity:view", "Open Commodity", "Commodity quants on MCX (Gold, Silver, Crude Oil …)", "quants:view", False),
+    ("premium:view", "Open Premium Finder",
+     "The best premium of every script with options (indices, stocks, commodities): fills, tracking, stop-loss hunting, where the liquidity lies",
+     None, False),
     ("pm:view", "Open Portfolio manager", "Portfolios of your quants: lots, diversification, compounding, deep research", "quants:view", False),
     ("live:view", "Open Live", "Deploy quants live — paper, shadow or real orders through a broker", "quants:view", False),
     ("brokers:view", "Open Brokers", "Add and sign in broker accounts for live orders", None, False),
@@ -63,7 +67,7 @@ assert all(r is None or dict((k, q) for k, _, _, q, _ in PERMISSIONS)[r] is None
 SEED_ROLES = (
     ("Admin", "Everything, including the data login and the system notices", set(KEYS), False, True),
     ("Trader", "Research and Live trading", set(KEYS) - {"datalogin:view", "inbox:system"}, False, False),
-    ("Member", "Research only — no Live, no brokers", {"dashboard:view", "quants:view", "commodity:view", "pm:view", "inbox:view"}, True, False),
+    ("Member", "Research only — no Live, no brokers", {"dashboard:view", "quants:view", "commodity:view", "premium:view", "pm:view", "inbox:view"}, True, False),
 )
 # an API path → the permission it needs (main.current checks it on every signed-in request; the longest prefix wins)
 PATH_PERMS = (
@@ -72,6 +76,7 @@ PATH_PERMS = (
     ("/api/tpl", "quants:view"), ("/api/agent", "quants:view"), ("/api/second", "quants:view"),
     ("/api/export", "quants:view"), ("/api/import", "quants:view"),
     ("/api/portfolios", "pm:view"),
+    ("/api/pf", "premium:view"),
     ("/api/live", "live:view"),
     ("/api/brokers", "brokers:view"),
     ("/api/inbox", "inbox:view"),
@@ -143,6 +148,10 @@ def seed(c):
             for k in keys:
                 c.execute("INSERT INTO lens_role_permissions (role_id, permission) VALUES (%s, %s) ON CONFLICT DO NOTHING", (rid, k))
         c.execute("INSERT INTO lens_meta (key, val) VALUES ('access_v1', 'true') ON CONFLICT DO NOTHING")
+    if not c.execute("SELECT 1 FROM lens_meta WHERE key = 'premium_v1'").fetchone():     # once (2026-12-25): the Premium Finder page for every
+        c.execute("INSERT INTO lens_role_permissions (role_id, permission) SELECT role_id, 'premium:view' FROM lens_role_permissions "
+                  "WHERE permission = 'quants:view' ON CONFLICT DO NOTHING")             # role that can open Quants
+        c.execute("INSERT INTO lens_meta (key, val) VALUES ('premium_v1', 'true') ON CONFLICT DO NOTHING")
     starting_roles(c)
 
 
