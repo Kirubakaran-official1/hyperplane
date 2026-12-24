@@ -5313,3 +5313,31 @@ Qubit); judged on the whole quant period AND the latest 6 months.
 - Tests (scratchpad): `premfind_unit.py` (9, real blocks: rows, the quant untouched, a premium's trades = an ordinary backtest, median paid near
   ₹X, one trade's facts recomputed from the chain, scores / grades, the 6-month part, a recommendation), `premfind_bn.py` (read-only owner
   quant), `premfind_ui.py` (browser: the kind, the form, run, report, switch, sort, Use → a new quant with premium nearest ₹X, phone, console).
+
+## 2026-12-24: an adjustment reading a leg's profit / loss / price is "touched" inside the minute (Qubit / Quantman parity)
+Owner: "there is a huge difference in the strategy output — who is wrong" (Q795 vs Qubit "BN PE 3N LE Live Copy 1 Copy Exit Level Relative Strength
+Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "as like Qubit, bring the lowest point … proceed".
+- **The finding** (read-only, scratchpad `q795_cmp.py`, `q795_days.py`, `q795_diag.py`, `q795_opt.py`, `q795_opt2.py`, `q795_split.py`): entries
+  identical (132 of 137 common days: strike, minute, price); the indicators of the "Quick exit" adjustment true in Lens too; the gap = WHEN a leg's
+  profit is read. Qubit checks "leg 1 profit % ≤ −1.3" against the minute's LOW and exits at that low (2023-12-20 13:30 low 470.55 = its exit
+  13:30:29 at 470.55; 2021-12-17 09:24 low 478.00; 2024-01-08 14:27 low 450.85), and "profit % ≥ 30" against the minute's HIGH (2023-01-25: the
+  09:33 high 635.25 ≥ 632 → the second add at 09:34:14; Lens waited for a close, 09:35 → 09:36), with the indicators of the last closed minute.
+  Lens read the leg at the minute's close. 12 days, ₹47,384 of the ₹54,630 gap.
+- **The rule** (`sim.touches` / `Run.cond_touch`, kern.rs Cond kind 3 `cond_touch` / `touch_side` / `touch_live`, core VERSION 32): an
+  adjustment whose term compares a leg's profit / loss % · ₹ · points or LTP directly (a side that is just that leg number, under > < ≥ ≤) is,
+  while that leg is OPEN, worked out inside each minute: that side at the minute's low and high, counting at whichever meets the comparison;
+  every other number (indicators, the time of day) the last closed minute's (i − 1). If it fires, a leg it closes and read this way closes in
+  that minute at the price it was met at; other closes and the legs it opens as before (the next minute; no clock fill). A closed leg's
+  number is its exit's — read at the close as before (BN 3N's "the PE closed under 20 % profit": its CE entries stay 74 of 76 to the minute).
+  Exit when, transaction / daily targets and adjustments that read no leg price are unchanged. In Lens Live the same check runs as the minute
+  ends; its order goes out then, at the market.
+- **Result**: Q795 ₹4,63,698 (152 trades) vs Qubit ₹4,54,371 — the quick exits match to the minute and the rupee, the reverse CE follows
+  (2024-01-08 identical). Left: Qubit closes the added ATM PE ~15 s after opening it on 9 days (₹4,749 — Lens's three values for that exit are
+  clearly false on 13 Dec 2021: CPR width 0.207 % vs < 0.018, gap 0.77 vs > 0.8, yesterday's range 0.89 % vs > 1.7 — Qubit's own values needed),
+  small differences on the rest (₹8,426). The stored run of Q795 (2053) keeps the old number — Copy and edit shows the new one.
+- **Gates** (scratchpad `gates76.sh`, `qm_ba.sh`): engine_unit 73 · adj_unit 13 (check 6 now "the minute's high", `adj_unit.r75.py` = before) ·
+  qm_rules_unit 16 · pair49 14 · core_cmp 30 of 30 (Rust = Python on 15 feature quants + the lean run); the four Quantman comparisons (copy-1,
+  copy-2, copy-38, BN 3N) identical before / after; Q795 Rust = Python trade for trade (`q795_new.py`). core_cmp's indicator section stops on a
+  stale indicator kind (not this change).
+- **Premium Finder fix** (O2885 on CRUDEOIL Q1708, "Token NaN is invalid"): an MCX minute without volume is "no trade" (nan-safe), and the report
+  is cleaned of NaN / ∞ before it is stored (`premfind._clean`). Q1708 read-only: clean JSON, crude options "Thin" (fill 62 – 100 %).

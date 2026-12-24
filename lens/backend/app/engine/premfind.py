@@ -105,16 +105,16 @@ class Liq:
         em, xm = int(L["em"]), int(L["xm"])
         n = a.shape[0]
         em = max(0, min(n - 1, em))
-        vol, oi = a[:, 4], a[:, 5]
+        vol, oi = np.nan_to_num(a[:, 4], nan=0.0), a[:, 5]          # (a minute with no stored volume — MCX often — counts as no trade)
         if b is a:
             xm = max(em, min(n - 1, xm))
             held = vol[em: xm + 1]
         else:
             xm = max(0, min(n - 1, xm))
-            held = np.concatenate([vol[em:], b[: xm + 1, 4]])
+            held = np.concatenate([vol[em:], np.nan_to_num(b[: xm + 1, 4], nan=0.0)])
         bx = b if b is not None else a
         lo = max(0, em - 5)
-        around = np.concatenate([vol[lo: em + 6], bx[max(0, xm - 5): xm + 6, 4]])
+        around = np.concatenate([vol[lo: em + 6], np.nan_to_num(bx[max(0, xm - 5): xm + 6, 4], nan=0.0)])
         qty = max(1.0, float(L["qty"]))
 
         def cost(arr, m, price):                                  # what one fill pays for thin trading (₹)
@@ -125,7 +125,7 @@ class Liq:
             half = max(0.5 * rng, 0.0025)                          # at least a quarter per cent: a fill is never free
             mult = 3.0 if not (v > 0) else min(3.0, max(0.5, math.sqrt(qty / v)))
             return qty * price * half * mult
-        return {"fill_in": bool(vol[em] > 0), "fill_out": bool(bx[xm, 4] > 0), "alive": float(np.mean(held > 0)) if len(held) else 0.0,
+        return {"fill_in": bool(vol[em] > 0), "fill_out": bool(np.nan_to_num(bx[xm, 4]) > 0), "alive": float(np.mean(held > 0)) if len(held) else 0.0,
                 "depth": float(np.nanmedian(np.nan_to_num(around, nan=0.0))) / qty if len(around) else 0.0, "oi": float(oi[em]) / qty if np.isfinite(oi[em]) else 0.0,
                 "vol_in": float(vol[em]), "qty": qty, "premium": float(L["entry"]),
                 "cost": cost(a, em, float(L["entry"])) + cost(bx, xm, float(L["exit"]))}
@@ -181,6 +181,17 @@ def values_of(p):
     return vals
 
 
+def _clean(o):
+    """no NaN / ∞ in the report (JSON and Postgres refuse them — O2885 on CRUDEOIL, 2026-12-24): → None"""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    return o
+
+
 def run(job, mk, lot, progress):
     """the search → the report (progress(done, total, text) → False = stop)"""
     base, p = job["base"], job["premfind"]
@@ -221,7 +232,7 @@ def run(job, mk, lot, progress):
         rec = max(rows, key=lambda r: (r["recent"]["score"], r["whole"]["score"])) if rows else None
         why = ("No premium tried was liquid and profitable after liquidity in both periods — this is the most liquid one; widen the range or "
                "check the quant.") if rec else ""
-    return {"premfind": {"leg": label, "leg_at": [ci, li], "pair": peer is not None, "now": now_st, "values": vals, "rows": rows, "current": cur,
+    return _clean({"premfind": {"leg": label, "leg_at": [ci, li], "pair": peer is not None, "now": now_st, "values": vals, "rows": rows, "current": cur,
                          "recommended": rec["premium"] if rec else None, "why": why, "since": since, "from": base["from"], "to": base["to"],
                          "liquid": LIQUID, "grades": [[lo, g] for lo, g in GRADES], "weights": [W_FILL, W_ALIVE, W_DEPTH, W_OI]},
-            "summary": {"tested": len(rows) + 1, "planned": total, "engine": "premium finder"}}
+            "summary": {"tested": len(rows) + 1, "planned": total, "engine": "premium finder"}})

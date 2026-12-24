@@ -130,6 +130,25 @@ def reads_legs(c):
     return bool(c) and any(has(t["left"]) or has(t["right"]) for t in c["terms"])
 
 
+# an adjustment reading a leg's profit / loss / price is "touched" inside the minute (owner 2026-12-24, Q795 vs Qubit "BN PE 3N LE Live Copy 1"):
+# Qubit / Quantman checks such a leg number against every price the leg traded in the minute — a "profit % ≤ −1.3" against the minute's LOW
+# (2023-12-20: 13:30 low 470.55 = its exit 13:30:29 at 470.55; 2021-12-17 09:24 low 478.00; 2024-01-08 14:27 low 450.85), a "profit % ≥ 30" against
+# its HIGH (2023-01-25: the 09:33 high 635.25 ≥ 632 → the second add at 09:34:14; the close only at 09:35) — while the indicators and the time
+# of day are the last closed minute's. When it fires, the leg it read is closed in that minute at that very price; legs it opens come at the
+# next minute, as before. Exit when, the transaction / daily targets and adjustments reading nothing of a leg's price are unchanged.
+PRICE_FIELDS = ("profit_pct", "loss_pct", "profit_amount", "loss_amount", "profit_pts", "loss_pts", "ltp")
+
+
+def touches(c):
+    """the legs whose profit / loss / price a condition compares directly (a side that is just that leg number, under > < ≥ ≤) — the
+    condition is touched inside the minute while one of them is OPEN (a closed leg's number is its exit's: nothing moves in the minute —
+    BN 3N's "the PE closed under 20 % profit" stays read at the close, as Quantman: its CE entries 74 of 76 to the minute)"""
+    if not c:
+        return frozenset()
+    return frozenset(t[k]["leg"] for t in c["terms"] for k in ("left", "right") if isinstance(t.get(k), dict) and "leg" in t[k]
+                     and t[k].get("field") in PRICE_FIELDS and t["op"] in ("above", "below", "at_or_above", "at_or_below"))
+
+
 def has_clock(c):
     """True when a condition reads the time of day"""
     def has(o):
@@ -316,6 +335,7 @@ class Run:
         # Exit when and the adjustments: all minutes at once, unless they read a leg's numbers (then minute by minute: None)
         self.exit = [cond(c["exit"]) if c["exit"] and not reads_legs(c["exit"]) else None for c in strat["cases"]]
         self.adj = [[None if reads_legs(a["when"]) else cond(a["when"]) for a in c.get("adjustments") or []] for c in strat["cases"]]
+        self.adj_touch = [[touches(a["when"]) for a in c.get("adjustments") or []] for c in strat["cases"]]      # (checked inside the minute)
         # owner 2026-11-25 ("BN 3N - 1 live"): Quantman reads the time of day as a minute starts and fills such an order at that minute's first
         # price (its "time = 15:14" exits: the 15:14 open, 17 of 20) — an order a condition makes only because of the clock fills at the next
         # minute's open; an order on a candle's close, at that close. The same conditions read with the time of day one minute earlier tell the
@@ -788,15 +808,16 @@ class Run:
         days = self.mk.days
         return float((days[d1].toordinal() - days[d0].toordinal()) * 1440 + (u1 - u0))
 
-    def leg_value(self, L, field, u):
-        """a leg's number at the close of minute u (owner 2026-11-24 — the Tradetron list); NaN when it does not apply yet"""
+    def leg_value(self, L, field, u, at=3):
+        """a leg's number at the close of minute u (owner 2026-11-24 — the Tradetron list); NaN when it does not apply yet. at = the price of
+        the minute it is read at: 3 the close · 2 the low · 1 the high (a touched adjustment, touches())"""
         N = self.N
         g = self._di * N + u
         if L is None or g < L["eg"]:
             return 0.0 if field in ("entered", "exited", "exited_profit", "exited_loss", "moved_to_cost", "sl_trails") else np.nan
         closed = not L["open"] and L["xg"] is not None and g >= L["xg"]
         d, e = L["dir"], L["entry"]
-        ltp = self.price(L, u, 3)
+        ltp = self.price(L, u, at)
         pts = d * ((L["exit"] if closed else ltp) - e)
         v = {"profit_pts": pts, "loss_pts": -pts, "profit_amount": pts * L["qty"], "loss_amount": -pts * L["qty"],
              "profit_pct": 100 * pts / e if e else np.nan, "loss_pct": -100 * pts / e if e else np.nan, "entry_price": e,
@@ -819,6 +840,45 @@ class Run:
         if arr is None:
             arr = self._ops[id(o)] = self.operand(o)
         return float(arr[i])
+
+    def cond_touch(self, c, i, by_no, u, mem, key):
+        """a touched adjustment inside minute u (touches()): a side that is a leg's profit / loss / price is read at the minute's low and high and
+        counts at whichever meets the comparison; every other number is the last closed minute's (i − 1). → (true?, {leg no: the price it was
+        met at}) — only the terms that came out true record their leg's price (the same as kern.rs cond_touch)"""
+        cur, picks = None, {}
+        for k, t in enumerate(c["terms"]):
+            op = t["op"]
+            sides = []
+            for side in ("left", "right"):
+                o = t[side]
+                if "leg" in o and o.get("field") in PRICE_FIELDS and op in ("above", "below", "at_or_above", "at_or_below"):
+                    L = by_no.get(o["leg"])
+                    lo, hi = self.leg_value(L, o["field"], u, 2), self.leg_value(L, o["field"], u, 1)
+                    want_max = (op in ("above", "at_or_above")) == (side == "left")      # left > right: the larger left (smaller right) meets it
+                    if np.isnan(lo) or np.isnan(hi):
+                        val, px = (hi if np.isnan(lo) else lo), None
+                    else:
+                        use_hi = (hi >= lo) == want_max
+                        val = hi if use_hi else lo
+                        px = (self.price(L, u, 1) if use_hi else self.price(L, u, 2)) if L is not None and L["open"] else None
+                    sides.append((val, (o["leg"], px)))
+                else:
+                    sides.append((self.sval(o, i - 1, by_no, u), None))
+            (a, pa), (b, pb) = sides
+            prev, mem[(key, k)] = mem.get((key, k)), (a, b)
+            if np.isnan(a) or np.isnan(b):
+                v = False
+            elif op in ("crosses_above", "crosses_below"):
+                v = bool(prev) and not (np.isnan(prev[0]) or np.isnan(prev[1])) and (prev[0] <= prev[1] and a > b if op == "crosses_above" else prev[0] >= prev[1] and a < b)
+            else:
+                v = {"above": a > b, "below": a < b, "at_or_above": a >= b, "at_or_below": a <= b, "equal": abs(a - b) < 1e-9,
+                     "is_true": a >= 0.5, "is_false": a < 0.5}[op]
+            if v:
+                for pk in (pa, pb):
+                    if pk and pk[1] is not None:
+                        picks[pk[0]] = float(pk[1])
+            cur = v if k == 0 else (cur and v) if c["joins"][k - 1] == "AND" else (cur or v)
+        return bool(cur), picks
 
     def cond_at(self, c, arr, i, by_no, u, mem, key, noclk=False):
         """a condition at minute u: from its all-minutes array, or worked out now from the legs' numbers (noclk: the time of day a minute earlier)"""
@@ -978,15 +1038,28 @@ class Run:
                 return v, hit, stop_day
             self.reenter(legs, by_no, di, u, v)
             for k, a in enumerate(adjs):                           # adjustments: once a trade, their orders at the next minute's open
-                if done[k] or not self.cond_at(a["when"], self.adj[ci][k], base + u, by_no, u, mem, f"adj{k}"):
+                if done[k]:
                     continue
+                picks = None
+                tl = self.adj_touch[ci][k]
+                if tl and any(by_no.get(n) is not None and by_no[n]["open"] for n in tl):    # touched inside the minute (touches(), 2026-12-24)
+                    ok, picks = self.cond_touch(a["when"], base + u, by_no, u, mem, f"adj{k}")
+                    if not ok:
+                        continue
+                    clk = False
+                else:
+                    if not self.cond_at(a["when"], self.adj[ci][k], base + u, by_no, u, mem, f"adj{k}"):
+                        continue
+                    clk = self.by_clock(a["when"], self.adj_nc[ci][k], base + u, by_no, u, mem, f"adj{k}")
                 done[k] = True
-                clk = self.by_clock(a["when"], self.adj_nc[ci][k], base + u, by_no, u, mem, f"adj{k}")
                 for x in a["actions"]:
                     if x["do"] == "close":
                         L = by_no.get(x["leg"])
                         if L and L["open"]:
-                            self.close(L, self.fill(L, v, clk), v, a["name"])
+                            if picks and x["leg"] in picks:        # the leg the touched condition read: in this minute, at that price
+                                self.close(L, picks[x["leg"]], u, a["name"])
+                            else:
+                                self.close(L, self.fill(L, v, clk), v, a["name"])
                     else:
                         L = self.open_leg(x["leg"], di, u, v, at_open=clk)
                         if L:

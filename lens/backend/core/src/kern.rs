@@ -147,7 +147,7 @@ struct Term {
 }
 
 struct Cond {
-    kind: i32, // 0 none (false) · 1 an all-minutes array · 2 worked out minute by minute
+    kind: i32, // 0 none (false) · 1 an all-minutes array · 2 worked out minute by minute · 3 touched inside the minute (sim.touches, 2026-12-24)
     clock: bool,
     arr: usize,
     nc: bool,
@@ -589,6 +589,11 @@ impl<'a> K<'a> {
 
     /// sim.Run.leg_value
     fn leg_value(&self, no: i64, field: i32, u: i64) -> f64 {
+        self.leg_value_at(no, field, u, 3)
+    }
+
+    /// sim.Run.leg_value(…, at): the leg's number at the minute's close (3), low (2) or high (1)
+    fn leg_value_at(&self, no: i64, field: i32, u: i64, at: usize) -> f64 {
         let row = self.by(no);
         let g = self.di * self.nm + u;
         if row < 0 || g < self.g(row as usize, EG) as i64 {
@@ -601,7 +606,7 @@ impl<'a> K<'a> {
         let xg = self.g(i, XG);
         let closed = !self.open(i) && xg >= 0.0 && g >= xg as i64;
         let (d, e, qty) = (self.g(i, DIR), self.g(i, ENTRY), self.g(i, QTY));
-        let ltp = self.price(i, u, 3);
+        let ltp = self.price(i, u, at);
         let pts = d * ((if closed { self.g(i, EXIT) } else { ltp }) - e);
         match field {
             0 => if e != 0.0 { 100.0 * pts / e } else { f64::NAN },
@@ -715,6 +720,85 @@ impl<'a> K<'a> {
                     _ => ph != 0.0 && !(p0.is_nan() || p1.is_nan()) && p0 >= p1 && a < b,
                 }
             };
+            cur = if k == 0 { v } else if t.join == 0 { cur && v } else { cur || v };
+        }
+        cur
+    }
+
+    /// one side of a touched term (sim.Run.cond_touch): a side that is just a leg's profit / loss / price (fields 0 – 5, 8) under > < ≥ ≤ is read
+    /// at the minute's low and high and counts at whichever meets the comparison → (value, leg no, the price) — any other side is the last
+    /// closed minute's (i − 1) → (value, −1, NaN)
+    fn touch_side(&self, nodes: &[Node], left: bool, op: i32, i: usize, u: i64) -> (f64, i64, f64) {
+        if nodes.len() == 1 && op <= 3 {
+            if let Node::Leg(no, f) = nodes[0] {
+                if f <= 5 || f == 8 {
+                    let lo = self.leg_value_at(no, f, u, 2);
+                    let hi = self.leg_value_at(no, f, u, 1);
+                    if lo.is_nan() || hi.is_nan() {
+                        return (if lo.is_nan() { hi } else { lo }, no, f64::NAN);
+                    }
+                    let want_max = (op == 0 || op == 2) == left;
+                    let use_hi = (hi >= lo) == want_max;
+                    let row = self.by(no);
+                    let px = if row >= 0 && self.open(row as usize) { self.price(row as usize, u, if use_hi { 1 } else { 2 }) } else { f64::NAN };
+                    return (if use_hi { hi } else { lo }, no, px);
+                }
+            }
+        }
+        (self.eval(nodes, i.saturating_sub(1), u, false), -1, f64::NAN)
+    }
+
+    /// a touched condition is touched only while a leg whose profit / loss / price it compares is open (sim.Run.manage_py: touches())
+    fn touch_live(&self, c: &Cond) -> bool {
+        c.terms.iter().any(|t| {
+            t.op <= 3 && [&t.left, &t.right].iter().any(|nodes| {
+                nodes.len() == 1 && matches!(nodes[0], Node::Leg(no, f) if (f <= 5 || f == 8) && { let r = self.by(no); r >= 0 && self.open(r as usize) })
+            })
+        })
+    }
+
+    /// sim.Run.cond_touch: every term read (no shortcut — the prices of the true terms are recorded, the same as Python), left to right;
+    /// picks = (leg no, the price it was met at) of the true terms, the later one of a leg winning
+    fn cond_touch(&self, c: &Cond, i: usize, u: i64, picks: &mut Vec<(i64, f64)>) -> bool {
+        picks.clear();
+        let mut cur = false;
+        for (k, t) in c.terms.iter().enumerate() {
+            let (a, na, pa) = self.touch_side(&t.left, true, t.op, i, u);
+            let (b, nb, pb) = self.touch_side(&t.right, false, t.op, i, u);
+            let m = (c.slot * self.case.maxt + k) * 3;
+            let (ph, p0, p1) = unsafe { (*self.mem.add(m), *self.mem.add(m + 1), *self.mem.add(m + 2)) };
+            unsafe {
+                *self.mem.add(m) = 1.0;
+                *self.mem.add(m + 1) = a;
+                *self.mem.add(m + 2) = b;
+            }
+            let v = if t.op == 9 {
+                true
+            } else if t.op == 10 {
+                false
+            } else if a.is_nan() || b.is_nan() {
+                false
+            } else {
+                match t.op {
+                    0 => a > b,
+                    1 => a < b,
+                    2 => a >= b,
+                    3 => a <= b,
+                    4 => (a - b).abs() < 1e-9,
+                    5 => a >= 0.5,
+                    6 => a < 0.5,
+                    7 => ph != 0.0 && !(p0.is_nan() || p1.is_nan()) && p0 <= p1 && a > b,
+                    _ => ph != 0.0 && !(p0.is_nan() || p1.is_nan()) && p0 >= p1 && a < b,
+                }
+            };
+            if v {
+                if na >= 0 && !pa.is_nan() {
+                    picks.push((na, pa));
+                }
+                if nb >= 0 && !pb.is_nan() {
+                    picks.push((nb, pb));
+                }
+            }
             cur = if k == 0 { v } else if t.join == 0 { cur && v } else { cur || v };
         }
         cur
@@ -839,6 +923,7 @@ impl<'a> K<'a> {
         let case = self.case;
         let base = self.di * self.nm;
         let mut live = std::mem::take(&mut self.live);
+        let mut picks: Vec<(i64, f64)> = Vec::new();
         self.last_u = m0 - 1;
         for u in m0..=end {
             self.last_u = u;
@@ -902,17 +987,27 @@ impl<'a> K<'a> {
             self.reenter(u, v)?;
             for (k, a) in case.adjs.iter().enumerate() {
                 let done = unsafe { *self.done.add(k) != 0 };
-                if done || !self.cond_at(&a.cond, gi, u) || (a.gate >= 0 && !unsafe { on(self.ptrs[a.gate as usize], gi, self.bits) }) {
+                if done {
+                    continue;
+                }
+                let touch = a.cond.kind == 3 && self.touch_live(&a.cond);   // touched inside the minute while a leg it reads is open (sim.touches)
+                let ok = if touch { self.cond_touch(&a.cond, gi, u, &mut picks) } else { self.cond_at(&a.cond, gi, u) };
+                if !ok || (a.gate >= 0 && !unsafe { on(self.ptrs[a.gate as usize], gi, self.bits) }) {
                     continue;
                 }
                 unsafe { *self.done.add(k) = 1 };
-                let clk = self.by_clock(&a.cond, gi, u);
+                let clk = if touch { false } else { self.by_clock(&a.cond, gi, u) };
                 for (x, &(what, no)) in a.actions.iter().enumerate() {
                     if what == 0 {
                         let row = self.by(no);
                         if row >= 0 && self.open(row as usize) {
-                            let p = self.fill(row as usize, v, clk);
-                            self.close(row as usize, p, v, R_ADJ + k as f64);
+                            let pick = if touch { picks.iter().rev().find(|&&(n, _)| n == no).map(|&(_, p)| p) } else { None };
+                            if let Some(px) = pick {
+                                self.close(row as usize, px, u, R_ADJ + k as f64);     // the leg it read: in this minute, at that price
+                            } else {
+                                let p = self.fill(row as usize, v, clk);
+                                self.close(row as usize, p, v, R_ADJ + k as f64);
+                            }
                         }
                     } else {
                         self.ask(1, k as i32, x as i32, u, v, clk)?;
