@@ -5378,3 +5378,26 @@ Index Is Ab": Lens ₹5,09,001 / 152 trades vs Qubit ₹4,54,371 / 153), then "a
     worst premium of that tab (Most / Least liquid · Fastest / Slowest fill · Follows the index best / Most stuck minutes · Fewest / Most stop
     losses · Most early stops or "none") — one or two premiums by name, more as "N premiums, ₹a to ₹b". The long notes moved behind (i). Test
     `pf_hover.py` (every tab: full width, the card on hover and gone on leaving, the stats line; WW=430 for a phone).
+- **Round 3: CE / PE apart, the deep search, one best premium** (2026-12-24, owner: "the split for the PE and CE … CE and PE work slightly
+  differently, ask CE or PE before the run … the deep search across all the data … at the end I need the best premium"):
+  - **Side first** (`PremSetup`): "Which side? CE · PE" (only the sides the quant has; one side → chosen), then the leg when that side has
+    more than one. Runs are always `split`: `option_legs(s, split=True)` lists every option leg on its own, so a straddle / strangle's CE and
+    PE are searched apart (the other leg keeps its strike); "Use ₹X" on a split pair removes the `pair` link (`withPremium(…, kind, split)`)
+    so the builder does not copy one leg's premium to the other.
+  - **Deep search** (`PremIn.deep`, default on in the form): the API (`_premfind_start`) works out a set per expiry in `premfind.EXPIRIES`
+    (this week, next week, this month, next month) — the searched leg moved to that expiry, `date_window` = all its stored days after the
+    warm-up (a pair's other script narrows it too), kept when ≥ `MIN_SET_DAYS` 120 trading days. `runner.premfind_job` loads one Market per
+    set's dates (reused when equal, the chains let go between) → `premfind.run_set` per set (rows, recommendation, timeline, **years** —
+    the best premium of each year, `YEAR_MIN` 5 trades — and `trend.whole` = the best over all its history).
+  - **The final pick** (`premfind.run`): each expiry's own recommendation (liquid now ≥ 65 and over its whole history ≥ 55, earning after
+    liquidity over the whole history), then the one earning the most after liquidity in the latest 6 months; ties → the quant's own expiry;
+    an expiry whose data stopped > `STALE_DAYS` 31 before the others (BANKNIFTY's weeklies, ended Nov 2024) is shown "data ended" and never
+    picked. Report: the best set's fields at the top level (older pages work) + `sets`, `best_set`, `best` {premium, kind, label, now, whole,
+    profits, score}, `split`, `cp`, `own_kind`.
+  - **Page**: `#pf-best` (the best CE / PE premium, its expiry, best now, best over all of history, its profit after liquidity, Use it) →
+    `#pf-sets` (one row per expiry: stored months, best now, best over its history, its pick, profit 6 months / all; click = that expiry's
+    numbers below) → the tiles … → `#pf-years` (best premium by year + all years). Found on the laptop: Q732 (NIFTY CE, Nov 2019 – Dec 2026,
+    9 premiums × 3 expiries in 16 s): by year ₹100 (2020 – 22) → ₹150 → ₹200 → ₹250 → ₹300 (2026); best over all history ₹150, best now
+    and the pick ₹300 on this week's expiry. Q731 (BANKNIFTY PE, a NIFTY pair: from Jan 2024): ₹550 on its own monthly expiry, best over the
+    history ₹650. Tests: `pf_deep.py` (API: one set per stored expiry, the pick = the rule, never an ended expiry, years add up to all;
+    Q / LEG / RG / DEEP), `premfind_ui.py` (30 checks).

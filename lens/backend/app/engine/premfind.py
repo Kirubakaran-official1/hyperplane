@@ -45,14 +45,15 @@ def grade(score):
     return next(g for lo, g in GRADES if score >= lo)
 
 
-def option_legs(s):
-    """the option legs a finder can work on: [(case index, leg index, its pair partner or None, a label)]"""
+def option_legs(s, split=False):
+    """the option legs a finder can work on: [(case index, leg index, its pair partner or None, a label)] — split: every leg on its own
+    (a straddle / strangle's CE and PE searched apart)"""
     out = []
     for ci, c in enumerate(s.get("cases") or []):
         for li, l in enumerate(c.get("legs") or []):
             if l.get("segment") != "option" or (l.get("strike") or {}).get("by") == "ind":
                 continue
-            peer = next((k for k, x in enumerate(c["legs"]) if k != li and l.get("pair") and x.get("pair") == l.get("pair")), None)
+            peer = None if split else next((k for k, x in enumerate(c["legs"]) if k != li and l.get("pair") and x.get("pair") == l.get("pair")), None)
             if peer is not None and peer < li:
                 continue
             lab = f"{c.get('name') + ' · ' if len(s['cases']) > 1 else ''}Leg {li + 1}{f' + {peer + 1}' if peer is not None else ''} · " \
@@ -295,34 +296,51 @@ def _clean(o):
     return o
 
 
-def run(job, mk, lot, progress):
-    """the search → the report (progress(done, total, text) → False = stop)"""
-    base, p = job["base"], job["premfind"]
-    ci, li = p["leg"]
-    legs = option_legs(base)
-    hit = next((x for x in legs if x[0] == ci and x[1] == li), None)
-    if hit is None:
-        raise ValueError("Pick an option leg of this quant")
-    _, _, peer, label = hit
+# (owner 2026-12-24, round 3: "CE and PE work slightly differently — ask CE or PE before the run … the deep search across all the data … at the
+# end I need the best premium"): a pair's CE and PE are searched apart (`split`), and with `sets` the leg is searched on each stored expiry over
+# its own whole stored dates; the final pick is one premium on one expiry.
+EXPIRIES = ("current_week", "next_week", "current_month", "next_month")
+EXP_LABEL = {"current_week": "This week's expiry", "next_week": "Next week's expiry", "current_month": "This month's expiry",
+             "next_month": "Next month's expiry"}
+YEAR_MIN = 5                                                       # trades a year needs to name its best premium
+STALE_DAYS = 31                                                    # an expiry ending this long before the others is not "now"
+MIN_SET_DAYS = 120                                                 # an expiry needs this many stored trading days to be searched
+
+
+def set_dates(base, st, ci, li):
+    """the quant on one search set: its dates, and the searched leg on that expiry"""
+    s = copy.deepcopy(base)
+    if st:
+        s["from"], s["to"] = st["from"], st["to"]
+        if st.get("kind"):
+            s["cases"][ci]["legs"][li]["expiry"] = st["kind"]
+    return s
+
+
+def _row_of(rows, x):
+    return next((r for r in rows if r["premium"] == x), None)
+
+
+def run_set(base, ci, li, peer, vals, st, mk, lot, prog):
+    """one expiry over its dates → that set's rows, recommendation, timeline, years, trend (None = stopped)"""
+    b = set_dates(base, st, ci, li)
     legs_no = {li + 1} | ({peer + 1} if peer is not None else set())
-    vals = values_of(p)
-    end = date.fromisoformat(str(base["to"]))
-    since = max(date.fromisoformat(str(base["from"])), end - timedelta(days=RECENT_DAYS)).isoformat()
-    since3 = max(date.fromisoformat(str(base["from"])), end - timedelta(days=92)).isoformat()      # the latest 3 months · 1 month (the trend now)
-    since1 = max(date.fromisoformat(str(base["from"])), end - timedelta(days=31)).isoformat()
+    end, first = date.fromisoformat(str(b["to"])), date.fromisoformat(str(b["from"]))
+    since = max(first, end - timedelta(days=RECENT_DAYS)).isoformat()
+    since3 = max(first, end - timedelta(days=92)).isoformat()      # the latest 3 months · 1 month (the trend now)
+    since1 = max(first, end - timedelta(days=31)).isoformat()
     liq = Liq(mk)
-    leg0 = base["cases"][ci]["legs"][li]
-    now_st = leg0.get("strike") or {}
     rows, cur = [], None
-    total = len(vals) + 1
-    for k, x in enumerate([None] + vals):
-        if not progress(k, total, f"Premium ₹{x:g}" if x is not None else "Your quant as it is"):
+    for x in [None] + vals:
+        if not prog(f"₹{x:g}" if x is not None else "your quant as it is"):
             return None
-        s = base if x is None else with_premium(base, ci, li, peer, x)
+        s = b if x is None else with_premium(b, ci, li, peer, x)
         items = collect(Run(normalize(s), mk, lot).run(), liq, legs_no)
         row = {"premium": x, "whole": judge(items), "recent": judge(items, since), "m3": judge(items, since3), "m1": judge(items, since1)}
         for mo in sorted({it["day"][:7] for it in items}):          # every month (the best premium on the timeline)
             row.setdefault("months", {})[mo] = {k: v for k, v in judge(items, mo + "-01", mo + "-31").items() if k in ("trades", "score", "profit_after", "grade")}
+        for y in sorted({it["day"][:4] for it in items}):           # every year (best in history, year by year)
+            row.setdefault("years", {})[y] = {k: v for k, v in judge(items, y + "-01-01", y + "-12-31").items() if k in ("trades", "score", "profit_after", "grade")}
         if x is None:
             cur = row
         else:
@@ -339,17 +357,80 @@ def run(job, mk, lot, progress):
         rec = max(rows, key=lambda r: (r["recent"]["score"], r["whole"]["score"])) if rows else None
         why = ("No premium tried was liquid and profitable after liquidity in both periods — this is the most liquid one; widen the range or "
                "check the quant.") if rec else ""
-    months = sorted({mo for r in rows for mo in (r.get("months") or {})})
-    timeline = []
-    for mo in months:                                              # the best premium of each month: liquid, the most profit after liquidity
-        mrows = [{"premium": r["premium"], "x": (r.get("months") or {}).get(mo) or {"trades": 0, "score": 0, "profit_after": 0}} for r in rows]
-        timeline.append({"m": mo, "best": best_of(mrows, "x", MONTH_MIN),
-                         "rows": {_key(r["premium"]): [mr["x"].get("profit_after"), mr["x"].get("score"), mr["x"].get("trades")] for r, mr in zip(rows, mrows)}})
+
+    def by(key, need):                                             # the best premium of each month / year
+        out = []
+        for p in sorted({p for r in rows for p in (r.get(key) or {})}):
+            pr = [{"premium": r["premium"], "x": (r.get(key) or {}).get(p) or {"trades": 0, "score": 0, "profit_after": 0}} for r in rows]
+            out.append({"m" if key == "months" else "y": p, "best": best_of(pr, "x", need),
+                        "rows": {_key(r["premium"]): [mr["x"].get("profit_after"), mr["x"].get("score"), mr["x"].get("trades")] for r, mr in zip(rows, pr)}})
+        return out
+    timeline, years = by("months", MONTH_MIN), by("years", YEAR_MIN)
     for r in rows + ([cur] if cur else []):
         r.pop("months", None)
+        r.pop("years", None)
+    whole_ok = [r for r in rows if r["whole"]["score"] >= LIQUID_WHOLE and r["whole"]["trades"] >= MIN_TRADES]
     trend = {"m1": best_of(rows, "m1", WIN_MIN), "m3": best_of(rows, "m3", WIN_MIN), "m6": rec["premium"] if ok and rec else None,
+             "whole": max(whole_ok, key=lambda r: (r["whole"]["profit_after"], r["whole"]["score"]))["premium"] if whole_ok else None,
              "since1": since1, "since3": since3}
-    return _clean({"premfind": {"timeline": timeline, "trend": trend, "leg": label, "leg_at": [ci, li], "pair": peer is not None, "now": now_st, "values": vals, "rows": rows, "current": cur,
-                         "recommended": rec["premium"] if rec else None, "why": why, "since": since, "from": base["from"], "to": base["to"],
-                         "liquid": LIQUID, "grades": [[lo, g] for lo, g in GRADES], "weights": [W_FILL, W_ALIVE, W_DEPTH, W_OI]},
-            "summary": {"tested": len(rows) + 1, "planned": total, "engine": "premium finder"}})
+    kind = b["cases"][ci]["legs"][li].get("expiry")
+    return {"kind": kind, "label": EXP_LABEL.get(kind, kind), "from": b["from"], "to": b["to"], "rows": rows, "current": cur,
+            "recommended": rec["premium"] if rec else None, "ok": bool(ok), "why": why, "since": since, "timeline": timeline, "years": years,
+            "trend": trend}
+
+
+def run(job, market_for, lot, progress):
+    """the search → the report (market_for(set) → the Market of that set's dates; progress(done, total, text) → False = stop)"""
+    base, p = job["base"], job["premfind"]
+    ci, li = p["leg"]
+    split = bool(p.get("split"))
+    hit = next((x for x in option_legs(base, split) if x[0] == ci and x[1] == li), None)
+    if hit is None:
+        raise ValueError("Pick an option leg of this quant")
+    _, _, peer, label = hit
+    vals = values_of(p)
+    sets_in = p.get("sets") or [None]
+    total, done = len(sets_in) * (len(vals) + 1), [0]
+    sets = []
+    for st in sets_in:
+        mk = market_for(st)
+        lab = EXP_LABEL.get((st or {}).get("kind"), "")
+
+        def prog(text, lab=lab):
+            ok_ = progress(done[0], total, f"{lab + ' · ' if lab and len(sets_in) > 1 else ''}{text}")
+            done[0] += 1
+            return ok_
+        res = run_set(base, ci, li, peer, vals, st, mk, lot, prog)
+        if res is None:
+            return None
+        sets.append(res)
+    # the final pick: on every expiry its own recommendation (liquid now and over its whole stored history, earning after liquidity in both);
+    # among those the one with the most profit after liquidity in the latest 6 months; none qualified → the most liquid one
+    # an expiry whose stored data stopped more than a month before the others (BANKNIFTY's weeklies, ended Nov 2024) has no "now": shown, never picked
+    last = max(date.fromisoformat(str(x["to"])) for x in sets)
+    for x in sets:
+        x["ended"] = date.fromisoformat(str(x["to"])) < last - timedelta(days=STALE_DAYS)
+    own = base["cases"][ci]["legs"][li].get("expiry")
+    ranked = [k for k, s in enumerate(sets) if s["recommended"] is not None and not s["ended"]] or \
+             [k for k, s in enumerate(sets) if s["recommended"] is not None]
+    good = [k for k in ranked if sets[k]["ok"]]
+    if good:                                                        # ties (the same contract on two expiries): the quant's own expiry first
+        bi = max(good, key=lambda k: (_row_of(sets[k]["rows"], sets[k]["recommended"])["recent"]["profit_after"], sets[k]["kind"] == own,
+                                      _row_of(sets[k]["rows"], sets[k]["recommended"])["recent"]["score"]))
+    elif ranked:
+        bi = max(ranked, key=lambda k: (_row_of(sets[k]["rows"], sets[k]["recommended"])["recent"]["score"],
+                                        _row_of(sets[k]["rows"], sets[k]["recommended"])["whole"]["score"]))
+    else:
+        bi = 0
+    B = sets[bi]
+    leg0 = base["cases"][ci]["legs"][li]
+    best = None
+    if B["recommended"] is not None:
+        r = _row_of(B["rows"], B["recommended"])
+        best = {"premium": B["recommended"], "kind": B["kind"], "label": B["label"], "ok": B["ok"], "from": B["from"], "to": B["to"],
+                "now": B["trend"]["m6"], "whole": B["trend"]["whole"], "recent_profit": r["recent"]["profit_after"], "whole_profit": r["whole"]["profit_after"],
+                "score": r["recent"]["score"], "grade": r["recent"]["grade"], "others": len(sets) - 1}
+    return _clean({"premfind": {**B, "sets": sets, "best_set": bi, "best": best, "leg": label, "leg_at": [ci, li], "pair": peer is not None,
+                                "split": split, "cp": leg0.get("cp"), "own_kind": leg0.get("expiry"), "now": leg0.get("strike") or {}, "values": vals,
+                                "liquid": LIQUID, "grades": [[lo, g] for lo, g in GRADES], "weights": [W_FILL, W_ALIVE, W_DEPTH, W_OI]},
+                   "summary": {"tested": done[0], "planned": total, "engine": "premium finder", "sets": len(sets)}})

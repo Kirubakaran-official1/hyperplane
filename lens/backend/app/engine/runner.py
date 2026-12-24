@@ -483,26 +483,42 @@ def premfind_job(c, r, t0):
     job, run_id = r["strategy"], r["id"]
     s = normalize(job["base"])
     lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
-    mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=s["warmup"]["days"], history=HISTORY)
-    mk.lots = lot_sizes(c)
-    mk.keep(int(machine()["safe"]["keep_gb"] * 1e9))                       # every premium reads the same days' chains: kept once when they fit
+    lots, (ci, li) = lot_sizes(c), job["premfind"]["leg"]
+    held = {"key": None, "mk": None}
+
+    def market_for(st):                                                   # one expiry's dates (the deep search: each expiry its own) → its Market
+        s2 = normalize(premfind.set_dates(job["base"], st, ci, li))
+        key = (s2["index"], s2["from"], s2["to"], s2["warmup"]["days"])
+        if held["key"] == key:
+            return held["mk"]
+        if held["mk"] is not None:
+            held["mk"].keep(0)
+            held["mk"] = None
+            give_back()
+        mk = Market(s2["index"], date.fromisoformat(s2["from"]), date.fromisoformat(s2["to"]), warm=s2["warmup"]["days"], history=HISTORY)
+        mk.lots = lots
+        mk.keep(int(machine()["safe"]["keep_gb"] * 1e9))                   # every premium reads the same days' chains: kept once when they fit
+        held.update(key=key, mk=mk)
+        return mk
 
     def progress(done, total, text):
         st = c.execute("UPDATE bt_runs SET progress = %s, message = %s WHERE id = %s RETURNING status",
                        (round(done / max(1, total), 4), f"{text} · {done} of {total} premiums tested", run_id)).fetchone()
         return (st or {}).get("status") != "cancelled"
     try:
-        res = premfind.run(job, mk, lot, progress)
+        res = premfind.run(job, market_for, lot, progress)
     finally:
-        mk.keep(0)
+        if held["mk"] is not None:
+            held["mk"].keep(0)
     if res is None:
         c.execute("UPDATE bt_runs SET message = 'Stopped', ended_at = now() WHERE id = %s", (run_id,))
         return
     ms = int((time.monotonic() - t0) * 1000)
     res["summary"]["seconds"] = round(ms / 1000, 1)
     pf = res["premfind"]
-    msg = (f"{len(pf['rows'])} premiums tested in {ms / 1000:.0f} s · recommended ₹{pf['recommended']:g}" if pf["recommended"] is not None
-           else f"{len(pf['rows'])} premiums tested in {ms / 1000:.0f} s")
+    nset = len(pf.get("sets") or [1])
+    what = f"{len(pf['rows'])} premiums{f' × {nset} expiries' if nset > 1 else ''} tested in {ms / 1000:.0f} s"
+    msg = f"{what} · best ₹{pf['best']['premium']:g}{(' · ' + pf['best']['label'].lower()) if nset > 1 else ''}" if pf.get("best") else what
     c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
               (json.dumps(res), msg, ms, run_id))
 

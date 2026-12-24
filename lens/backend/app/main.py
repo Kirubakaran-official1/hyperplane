@@ -4795,6 +4795,8 @@ class PremIn(Model):                                                  # the Prem
     from_: float = Field(alias="from", gt=0, le=100_000)
     to: float = Field(gt=0, le=100_000)
     step: float = Field(gt=0, le=100_000)
+    split: bool = False                                                 # a pair's CE and PE searched apart (owner: "CE and PE work differently")
+    deep: bool = False                                                  # every stored expiry, each over its whole stored dates
 
 
 class OptIn(Model):
@@ -5036,7 +5038,7 @@ def _premfind_start(c, q, body, u):
     p = body.premfind
     if p is None:
         raise HTTPException(422, "Pick the option leg and the premiums to try")
-    legs = {(ci, li) for ci, li, _, _ in _pf.option_legs(q["strategy"])}
+    legs = {(ci, li) for ci, li, _, _ in _pf.option_legs(q["strategy"], p.split)}
     if tuple(p.leg) not in legs:
         raise HTTPException(422, "Pick an option leg of this quant (a leg on an indicator's contract keeps it)")
     if p.to < p.from_:
@@ -5049,7 +5051,25 @@ def _premfind_start(c, q, body, u):
     if c.execute("SELECT 1 FROM bt_runs WHERE user_id = %s AND kind = 'optimise' AND status IN ('queued', 'running')", (u["id"],)).fetchone():
         raise HTTPException(429, "One search at a time — let the running one finish, or stop it")
     base = q["strategy"] if body.slippage_pct is None else {**q["strategy"], "options": {**(q["strategy"].get("options") or {}), "slippage_pct": body.slippage_pct}}
-    job = {"base": base, "knobs": [], "method": "premfind", "premfind": {"leg": list(p.leg), "from": p.from_, "to": p.to, "step": p.step},
+    sets = None
+    if p.deep:                                                      # the deep search: every expiry stored for the index, each over its own dates
+        ci, li = p.leg
+        sets = []
+        for kind in _pf.EXPIRIES:
+            try:
+                ns = _strat.normalize(_pf.set_dates(base, {"kind": kind, "from": base["from"], "to": base["to"]}, ci, li))
+                w = date_window(ns)
+            except (HTTPException, ValueError, _strat.Invalid):
+                continue
+            if not w:
+                continue
+            n_days = sum(1 for d in _blocks.trading_days(ns["index"]) if w[0] <= str(d) <= w[1])
+            if n_days >= _pf.MIN_SET_DAYS:
+                sets.append({"kind": kind, "from": w[0], "to": w[1], "days": n_days})
+        if not sets:
+            raise HTTPException(422, "No expiry of this index has enough stored option data for a deep search — switch the deep search off")
+    job = {"base": base, "knobs": [], "method": "premfind", "premfind": {"leg": list(p.leg), "from": p.from_, "to": p.to, "step": p.step,
+                                                                        "split": p.split, "sets": sets},
            "goals": [], "target": "score", "request": body.model_dump(by_alias=True)}
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
                     (f"Premium Finder: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]

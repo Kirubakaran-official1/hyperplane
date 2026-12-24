@@ -6,24 +6,29 @@ import { api, inr, Info } from "./ui.jsx";
 import { go } from "./app.jsx";
 
 // the option legs it can work on (a straddle / strangle pair together) — the same as premfind.option_legs
-export function optionLegs(s) {
+export function optionLegs(s, split = false) {
   const out = [];
   (s.cases || []).forEach((c, ci) => (c.legs || []).forEach((l, li) => {
     if (l.segment !== "option" || (l.strike || {}).by === "ind") return;
-    const peer = l.pair ? c.legs.findIndex((x, k) => k !== li && x.pair === l.pair) : -1;
+    const peer = l.pair && !split ? c.legs.findIndex((x, k) => k !== li && x.pair === l.pair) : -1;
     if (peer >= 0 && peer < li) return;
     out.push({ ci, li, peer: peer >= 0 ? peer : null, label: `${s.cases.length > 1 ? `${c.name} · ` : ""}Leg ${li + 1}${peer >= 0 ? ` + ${peer + 1}` : ""} · ${l.action === "sell" ? "Sell" : "Buy"} ${l.cp}`, leg: l });
   }));
   return out;
 }
-export function withPremium(base, ci, li, peer, x) {
-  const s = JSON.parse(JSON.stringify(base));
+// kind: the expiry the finder chose (the deep search) · split: a pair's CE and PE took their own premiums → the pair link goes (else the builder
+// would copy one leg's change to the other)
+export function withPremium(base, ci, li, peer, x, kind = null, split = false) {
+  const s = JSON.parse(JSON.stringify(base)), legs = s.cases[ci].legs;
   [li, ...(peer != null ? [peer] : [])].forEach(k => {
-    const leg = s.cases[ci].legs[k], st = leg.strike || {};
+    const leg = legs[k], st = leg.strike || {};
     leg.strike = { by: "premium", premium: +x, side: st.by === "premium" && ["nearest", "below", "above"].includes(st.side) ? st.side : "nearest" };
+    if (kind) leg.expiry = kind;
   });
+  if (split && legs[li].pair) { const id = legs[li].pair; legs.forEach(l => { if (l.pair === id) delete l.pair; }); }
   return s;
 }
+const EXP_SHORT = { current_week: "this week", next_week: "next week", current_month: "this month", next_month: "next month" };
 const strikeTxt = st => !st ? "—" : st.by === "premium" ? `premium ${st.side === "below" ? "at or below" : st.side === "above" ? "at or above" : "nearest"} ₹${st.premium}`
   : st.by === "atm" ? "ATM" : st.by === "itm" || st.by === "otm" ? `${st.by.toUpperCase()} ${st.n}` : st.by;
 const nice = x => [1, 2, 5, 10, 20, 25, 50, 100].find(t => t >= x) || 100;
@@ -36,15 +41,21 @@ function range0(l) {
 }
 
 export function PremSetup({ q, slip, setSlip, onStarted }) {
-  const legs = useMemo(() => optionLegs(q.strategy), [q]);
-  const [pick, setPick] = useState(0), [rg, setRg] = useState(() => legs.length ? range0(legs[0].leg) : { from: 20, to: 400, step: 20 });
+  // owner 2026-12-24: "CE and PE work slightly differently — ask CE or PE before the run": the side first (only the sides the quant has; a pair's
+  // two legs are searched apart), then the leg when the side has more than one
+  const all = useMemo(() => optionLegs(q.strategy, true), [q]);
+  const sides = ["CE", "PE"].filter(cp => all.some(l => l.leg.cp === cp));
+  const [cp, setCp] = useState(sides.length === 1 ? sides[0] : null), [deep, setDeep] = useState(true);
+  const legs = all.filter(l => l.leg.cp === cp);
+  const [pick, setPick] = useState(0), [rg, setRg] = useState(() => (cp && legs.length ? range0(legs[0].leg) : { from: 20, to: 400, step: 20 }));
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const L = legs[pick];
+  const chooseSide = x => { setCp(x); setPick(0); const l = all.find(y => y.leg.cp === x); if (l) setRg(range0(l.leg)); };
   const vals = []; for (let v = +rg.from; v <= +rg.to + 1e-9 && vals.length <= 41 && +rg.step > 0; v += +rg.step) vals.push(Math.round(v * 100) / 100);
-  if (!legs.length) return <div className="card c-pad" id="pf-none"><p className="muted" style={{ margin: 0 }}>This quant has no option leg — the Premium Finder works on option legs.</p></div>;
+  if (!all.length) return <div className="card c-pad" id="pf-none"><p className="muted" style={{ margin: 0 }}>This quant has no option leg — the Premium Finder works on option legs.</p></div>;
   const start = async () => {
     setBusy(true); setErr("");
-    try { const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: { knobs: [], method: "premfind", slippage_pct: +slip || 0, premfind: { leg: [L.ci, L.li], from: +rg.from, to: +rg.to, step: +rg.step } } }); onStarted(r.id); }
+    try { const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: { knobs: [], method: "premfind", slippage_pct: +slip || 0, premfind: { leg: [L.ci, L.li], from: +rg.from, to: +rg.to, step: +rg.step, split: true, deep } } }); onStarted(r.id); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="card c-pad" id="pf-setup">
@@ -55,19 +66,28 @@ export function PremSetup({ q, slip, setSlip, onStarted }) {
         Those make a liquidity score from 0 to 100. It also works out what thin trading would have cost you (half the minute's high – low range at each
         fill, more when your order is big against that minute's volume, three times when nothing traded) and shows the profit after it. It judges the
         whole period and the latest 6 months, and recommends the most liquid premium that still earns in both.</Info></div>
-    <label className="fld"><span>Option leg</span><select id="pf-leg" value={pick} onChange={e => { const i = +e.target.value; setPick(i); setRg(range0(legs[i].leg)); }}>
-      {legs.map((l, i) => <option key={i} value={i}>{l.label} · now {strikeTxt(l.leg.strike)}</option>)}</select></label>
+    <div className="fld"><span>Which side?</span><span className="row" style={{ gap: 8, alignItems: "center" }}><span className="seg" id="pf-side">{["CE", "PE"].map(x => <button key={x} type="button" data-v={x} className={cp === x ? "on" : ""}
+      disabled={!sides.includes(x)} title={sides.includes(x) ? "" : `This quant has no ${x} leg`} onClick={() => chooseSide(x)}>{x}</button>)}</span>
+      <Info label="Why CE and PE apart">Calls and puts of the same premium sit at different distances from the index and trade differently, so each side is
+        searched on its own. A straddle or strangle's CE and PE get their own best premium — run the finder once for each side.</Info></span></div>
+    {!cp && <p className="note" id="pf-side-ask" style={{ margin: 0 }}>Choose CE or PE to start.</p>}
+    {cp && legs.length > 1 && <label className="fld"><span>{cp} leg</span><select id="pf-leg" value={pick} onChange={e => { const i = +e.target.value; setPick(i); setRg(range0(legs[i].leg)); }}>
+      {legs.map((l, i) => <option key={i} value={i}>{l.label} · now {strikeTxt(l.leg.strike)}</option>)}</select></label>}
+    {cp && legs.length === 1 && <p className="muted small" id="pf-leg1" style={{ margin: 0 }}>{L.label} · now {strikeTxt(L.leg.strike)} · expiry: {EXP_SHORT[L.leg.expiry] || L.leg.expiry}</p>}
+    <label className="pf-deep" id="pf-deep-l"><input type="checkbox" id="pf-deep" checked={deep} onChange={e => setDeep(e.target.checked)}/>
+      <span><b>Deep search</b> — every expiry stored for {q.strategy.index} (this week, next week, this month, next month), each over all its stored days,
+        then one best premium. Off: only your quant's expiry and dates.</span></label>
     <div className="row pf-rng"><span className="muted small">Premiums to try</span>
       <span className="rng">₹<input id="pf-from" type="number" step="any" min="1" value={rg.from} onChange={e => setRg({ ...rg, from: e.target.value })} aria-label="From"/>→
         ₹<input id="pf-to" type="number" step="any" min="1" value={rg.to} onChange={e => setRg({ ...rg, to: e.target.value })} aria-label="To"/>step
         ₹<input id="pf-step" type="number" step="any" min="1" value={rg.step} onChange={e => setRg({ ...rg, step: e.target.value })} aria-label="Step"/></span>
       <b className={vals.length > 40 ? "down" : ""} id="pf-n">{vals.length} premiums</b></div>
-    {L.peer != null && <p className="muted small" style={{ margin: 0 }}>Legs {L.li + 1} and {L.peer + 1} are a pair: both take the same premium.</p>}
+    {L && L.leg.pair && <p className="muted small" id="pf-pairnote" style={{ margin: 0 }}>This {cp} leg is half of a pair: only it changes; the other leg keeps its own strike.</p>}
     <label className="fld"><span>Slippage %</span><input id="pf-slip" type="number" min="0" max="5" step="0.05" value={slip} onChange={e => setSlip(e.target.value)} style={{ width: 90 }}/></label>
-    <p className="note" style={{ margin: 0 }}>It judges every premium on the whole period ({q.strategy.from} → {q.strategy.to}) and on the latest 6 months. Your quant keeps the
+    <p className="note" style={{ margin: 0 }}>It judges every premium on {deep ? "everything stored" : `the whole period (${q.strategy.from} → ${q.strategy.to})`}, year by year, and on the latest 6 months. Your quant keeps the
       ordinary "premium nearest ₹X" rule — the finder only tells you which ₹X trades well. Nothing changes in your quant: "Use this premium" makes a new one.</p>
     {err && <div className="err-box" role="alert">{err}</div>}
-    <div className="row"><button type="button" className="primary" id="pf-start" disabled={busy || vals.length < 2 || vals.length > 40} onClick={start}>{busy ? "Starting…" : `Find the best premium · ${vals.length} premiums`}</button></div>
+    <div className="row"><button type="button" className="primary" id="pf-start" disabled={busy || !L || vals.length < 2 || vals.length > 40} onClick={start}>{busy ? "Starting…" : `Find the best ${cp || ""} premium · ${vals.length} premiums`}</button></div>
   </div>);
 }
 
@@ -203,18 +223,21 @@ const secsTxt = v => (v < 1 ? "under 1 s" : `about ${v} s`);
 const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Follows the index"], ["stop", "Stop loss"], ["trend", "Trend over time"]];
 
 export function PremReport({ job, q }) {
-  const P = job.result.premfind, base = job.strategy.base;
+  const P0 = job.result.premfind, base = job.strategy.base, sets = P0.sets || null, B = P0.best;
+  const [si, setSi] = useState(P0.best_set ?? 0);
+  const P = sets ? { ...P0, ...sets[si] } : P0;                    // the expiry on screen (the deep search: one set per expiry)
   const [chart, setChart] = useState("liq"), [grid, setGrid] = useState(false), [per, setPer] = useState("recent"), [sort, setSort] = useState(["premium", 1]), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const rec = P.rows.find(r => r.premium === P.recommended), cur = P.current;
   const nowP = P.now && P.now.by === "premium" ? +P.now.premium : null;
   const SUB = { secs: "speed", corr: "track", per100: "track", stuck: "track", sl: "stop", early: "stop" };
   const val = (r, k) => (k === "premium" ? r.premium : k === "paid" ? r[per].premium : SUB[k] ? v2(r, per, SUB[k], k) : r[per][k]);
   const rows = [...P.rows].sort((a, b) => sort[1] * ((val(a, sort[0]) ?? -1e18) - (val(b, sort[0]) ?? -1e18)));
-  const use = async x => {
+  const use = async (x, kind = P.kind) => {
     setBusy(true); setErr(""); const w = window.open("", "_blank");
     try {
-      const [ci, li] = P.leg_at, peer = optionLegs(base).find(l => l.ci === ci && l.li === li)?.peer ?? null;
-      const r = await api("/api/quants", { method: "POST", json: { name: `${q.name} · premium ₹${x}`.slice(0, 80), folder_id: q.folder_id, strategy: withPremium(base, ci, li, peer, x), run: true, fit_dates: true } });
+      const [ci, li] = P.leg_at, peer = optionLegs(base, !!P0.split).find(l => l.ci === ci && l.li === li)?.peer ?? null, k2 = kind && kind !== P0.own_kind ? kind : null;
+      const nm = `${q.name} · ${P0.cp ? P0.cp + " " : ""}premium ₹${x}${k2 ? ` · ${EXP_SHORT[k2] || k2}` : ""}`.slice(0, 80);
+      const r = await api("/api/quants", { method: "POST", json: { name: nm, folder_id: q.folder_id, strategy: withPremium(base, ci, li, peer, x, k2, !!P0.split), run: true, fit_dates: true } });
       if (w) w.location.href = `/quants/${r.id}`; else go(`/quants/${r.id}`);
     } catch (e) { if (w) w.close(); setErr(e.message); } finally { setBusy(false); }
   };
@@ -227,7 +250,29 @@ export function PremReport({ job, q }) {
       <td className="num">{nz(st.sl)}</td><td className="num">{nz(st.early)}</td></>; };
   return (<>
     <div className="card c-pad" id="pf-rep">
-      <div className="c-h"><h3>Premium Finder · {P.leg}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
+      <div className="c-h"><h3>Premium Finder · {P.leg}{sets && sets.length > 1 ? ` · ${P.label}` : ""}</h3><span className="muted small">your quant now: {strikeTxt(P.now)} · whole period {P.from} → {P.to} · latest 6 months from {P.since}</span></div>
+      {B && <div className={`pf-best${B.ok ? "" : " weak"}`} id="pf-best">
+        <div className="pf-best-main"><span>The best {P0.cp || ""} premium</span><b id="pf-best-p">₹{B.premium}</b>
+          {sets && sets.length > 1 && <em id="pf-best-k">{B.label}</em>}</div>
+        <div className="pf-best-facts">
+          <div><span>Best now (latest 6 months)</span><b>{B.now != null ? `₹${B.now}` : "—"}</b></div>
+          <div><span>Best over all of history</span><b id="pf-best-hist">{B.whole != null ? `₹${B.whole}` : "—"}</b><small>{B.from} → {B.to}</small></div>
+          <div><span>Its profit after liquidity</span><b>{inr(B.recent_profit)}</b><small>latest 6 months · all {inr(B.whole_profit)}</small></div>
+          <div><span>Liquidity now</span><b>{B.score}</b><small>{B.grade}</small></div>
+        </div>
+        <div className="pf-best-go"><button type="button" className="primary" id="pf-use-best" disabled={busy} onClick={() => use(B.premium, B.kind)}>Use ₹{B.premium} as a new quant</button>
+          <Info label="How the best premium is chosen">On every expiry: the premium that is liquid now (score 65+) and over all its stored history (55+), earns after
+            liquidity over the whole history, and earns the most after liquidity in the latest 6 months. Then, between the expiries, the one that earns the most in
+            the latest 6 months. {B.ok ? "" : "No premium met all of it — this is the most liquid one."}</Info></div>
+      </div>}
+      {sets && sets.length > 1 && <div className="tw" id="pf-sets"><table className="t"><thead><tr><th>Expiry</th><th>Stored</th><th className="num">Best now</th>
+        <th className="num">Best over its history</th><th className="num">Its pick</th><th className="num">Its profit after liquidity · 6 months / all</th></tr></thead>
+        <tbody>{sets.map((x, k) => { const r = x.rows.find(y => y.premium === x.recommended);
+          return (<tr key={k} data-k={x.kind} className={`${k === si ? "on" : ""}${k === P0.best_set ? " pf-rec-row" : ""}`} style={{ cursor: "pointer" }} onClick={() => setSi(k)}>
+            <td><b>{x.label}</b>{k === P0.best_set && <span className="chip pf-chip">best</span>}{x.kind === P0.own_kind && <span className="muted small"> · your quant's</span>}</td>
+            <td className="muted small" style={{ whiteSpace: "nowrap" }}>{x.from.slice(0, 7)} → {x.to.slice(0, 7)}{x.ended && <b className="warn"> · data ended — not a choice for now</b>}</td><td className="num">{x.trend.m6 != null ? `₹${x.trend.m6}` : "—"}</td><td className="num">{x.trend.whole != null ? `₹${x.trend.whole}` : "—"}</td>
+            <td className="num"><b>{x.recommended != null ? `₹${x.recommended}` : "—"}</b></td><td className="num">{r ? `${inr(r.recent.profit_after)} / ${inr(r.whole.profit_after)}` : "—"}</td></tr>); })}</tbody></table>
+        <p className="muted small" style={{ margin: "4px 0 0" }}>Click an expiry to see its numbers below.</p></div>}
       <div className="pf-tiles">
         <div className="ok" id="pf-rec"><span>Recommended premium</span><b>{rec ? `₹${rec.premium}` : "—"}</b>
           <small>{rec ? <>latest 6 months {G(rec.recent.grade)} ({rec.recent.score}) · whole {G(rec.whole.grade)} ({rec.whole.score}) · usually <b id="pf-rec-where">{posTxt((rec.recent.where || rec.whole.where || {}).typical)}</b></> : "none"}</small></div>
@@ -241,6 +286,11 @@ export function PremReport({ job, q }) {
         {[["m1", "latest 1 month"], ["m3", "latest 3 months"], ["m6", "latest 6 months"]].map(([k, l]) => <b key={k} data-k={k}>{P.trend[k] != null ? `₹${P.trend[k]}` : "—"}<small>{l}</small></b>)}
         <Info label="About the best premium now">Over each window: the liquid premium (score 65 or more) with the most profit after liquidity, with at least 3 trades in it.
           A premium that was best years ago may not be the best today — the timeline under "Trend over time" shows each month's.</Info></div>}
+      {P.years && P.years.length > 0 && <div className="pf-years" id="pf-years"><span>Best premium by year</span>
+        {P.years.map(y => { const r = y.best != null ? rowAt(y.rows, y.best) || [] : [];
+          return <b key={y.y} data-y={y.y} title={y.best != null ? `${y.y}: ₹${y.best} · ${r[2]} trades · profit after liquidity ${inr(r[0])}` : `${y.y}: too few trades`}>
+            {y.best != null ? `₹${y.best}` : "—"}<small>{y.y}{y.best != null ? ` · ${r[2]} trades` : ""}</small></b>; })}
+        {P.trend && P.trend.whole != null && <b className="all" data-y="all">₹{P.trend.whole}<small>all years</small></b>}</div>}
       <div className="seg sm pf-ctabs" id="pf-ctabs" role="tablist">{CHART_TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={chart === k} data-c={k}
         className={chart === k ? "on" : ""} onClick={() => setChart(k)}>{l}</button>)}</div>
       {chart === "liq" && <><Stats id="pf-s-liq" items={[["Most liquid", ...ext(P.rows, r => r[per].score, true, v => `score ${v}`)],
