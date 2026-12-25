@@ -5508,3 +5508,11 @@ premium?"
   trade too thinly to judge (1 of 3 checks).
 - Tests: `pfapp_ui.py` (45 pass; the only console entries are the test's own 422 refusals), `pf_deep.py` (per-quant: each expiry's pick =
   the most liquid that passes the checks, 3 checks, no earn), `pfm_try.py` (prints each kind's top-liquidity premiums beside the pick).
+
+## 2026-12-25 (later): the per-quant Premium Finder removed from the Optimizer
+Owner: "remove the per-quant Premium Finder from the Optimizer" (the Premium Finder app does the job). `optimise.jsx`: "How to optimize" has no
+Premium Finder choice (Genetic optimization · Genetic mutation · Adjustment research · I choose the numbers); `PremSetup` no longer used; an Edit
+of an older finder run opens the normal setup and older finder runs have no "Edit and run again". `main.py`: `method: "premfind"` → 422 "The
+Premium Finder has its own app now — open Premium Finder in the side menu" (`_premfind_start` kept, unused). Older finder runs still open their
+report (`PremReport`); `engine/premfind.py` stays (pfmarket / runner use its helpers; a queued run still finishes). Test: scratchpad
+`pf_removed_ui.py` (6: refusal, no choice, old run opens, no Edit, console).

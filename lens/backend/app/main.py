@@ -4871,8 +4871,8 @@ def quant_optimise(qid: int, body: OptIn, u=Depends(current)):
             return _smart_start(c, q, body, u)
         if body.method == "adjres":
             return _adjres_start(c, q, body, u)
-        if body.method == "premfind":
-            return _premfind_start(c, q, body, u)
+        if body.method == "premfind":                                    # owner 2026-12-25: removed from the Optimizer — its own app now
+            raise HTTPException(422, "The Premium Finder has its own app now — open Premium Finder in the side menu")
         if body.second:
             raise HTTPException(422, "A second script is used by the genetic optimization, the genetic mutation, the adjustment research's Mutation "
                                      "and the LENS Agent — the manual optimizer only tries the numbers you choose")
