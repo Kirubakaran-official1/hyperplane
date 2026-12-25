@@ -5482,3 +5482,29 @@ Optimizer stays for now (whether to remove it: asked).
 - Tests (scratchpad): `pfm_try.py` (NIFTY,BANKNIFTY,… — every report's pick, range, timing), `pfm_rows.py` (each premium's marks),
   `mcx_vol.py` (raw volumes), `pfapp_ui.py` (the app end to end as the test account: menu, refresh job, cells, report, refusals, a 61-premium
   search, phone, dark, console).
+
+## 2026-12-25 (later): the most liquid premium is the best — no profit; stopped expiries; table padding; full-page reports
+Owner: "the table indentation is wrong · the pop-up is not taking the whole page · it always chooses the highest profit premium … which has
+the more liquid is the best, not the profit … remove the profit from the calculation · BN doesn't have the weekly — how does it show a best
+premium?"
+- **The rule, both finders** (the app `pfmarket.choose` and the Optimizer's per-quant `premfind.choose`): the best premium = the most liquid
+  one among those that pass "Tracks the index" (app: corr ≥ `OK_TRACK` 70 %; per-quant: index and futures ≥ TRACK_OK) and "Does not hunt the
+  stop loss" (app: falls ≤ OK_RATIO 1.1× as fast as it rises; per-quant: + early stops ≤ EARLY_OK) — both checks first, else one, else any
+  (`gates`). Liquidity = lots in an average minute = the median minute's lots × the share of minutes with a trade, STRAIGHT (a log scale made
+  1,386 and 1,704 lots a minute look alike and tracking decided); ties (thin GOLD / SILVER: 0 lots in the median minute) → the share of
+  minutes with a trade, then the lower premium. The score shown = liquidity against the most liquid premium tried (100 = the most liquid).
+  Removed: the app's "move" (₹ per ₹100 of premium) mark and its check "Moves well for its price"; the per-quant "earn" mark (rop / pdd), its
+  profit gates (`profit_after > 0`), "Earns well", and `best_of`'s ranking by rop (now the liquidity score, ≥ the trades needed). 3 checks;
+  the page's dots / KPI "Pass every check" / PARTS (Liquidity · Tracks index · Stop loss) follow `summary.n`. `_hist_q` reads between the
+  histogram bin's edges (no more 48.4-lot ties).
+- **Stopped expiries**: a kind whose stored window ended > STALE_DAYS before the newest day gets no best premium — `analyse` →
+  `{none, stopped: <last day>, why: "BANKNIFTY has no weekly options now — they stopped in Nov 2024"}`; the dashboard cell "No weekly now ·
+  stopped Nov 2024", the script "monthly only", the form offers monthly only, the KPI "with weekly and monthly" leaves it out (`live()`).
+- **Page**: `.pfa-t` fixed layout (`colgroup`: script 23 %, data-up-to 13 %), padding 10 × 18 px, the date column right-aligned; the report
+  and a search's run open full page (`Modal full` → `.modal.pfa-full` 100vw × 100vh, body scroll locked); the big "/100" number removed (the
+  best is always 100); the side-by-side column "Liquidity".
+- Picks now (laptop, 25 Dec): NIFTY weekly ₹100 CE / ₹100 PE (6,594 / 6,714 lots a minute), monthly ₹260 / ₹240; BANKNIFTY monthly ₹600 / ₹600,
+  weekly none; SENSEX weekly ₹325 / ₹320, monthly ₹300 / ₹320; CRUDEOIL ₹300 / ₹300, CRUDEOILM ₹300 / ₹300; GOLD / SILVER big contracts
+  trade too thinly to judge (1 of 3 checks).
+- Tests: `pfapp_ui.py` (45 pass; the only console entries are the test's own 422 refusals), `pf_deep.py` (per-quant: each expiry's pick =
+  the most liquid that passes the checks, 3 checks, no earn), `pfm_try.py` (prints each kind's top-liquidity premiums beside the pick).

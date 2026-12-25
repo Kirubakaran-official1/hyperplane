@@ -17,14 +17,16 @@ const monYr = d => (d ? new Date(d).toLocaleDateString("en-IN", { month: "short"
 const day = d => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—");
 const countOf = (a, b, s) => (a > 0 && b > a && s > 0 ? Math.floor((b - a) / s + 1e-9) + 1 : 0);
 
+const live = (s, k) => s[k] && !((s.cells[`${k}_CE`] || {}).stopped || (s.cells[`${k}_PE`] || {}).stopped);   // a stopped expiry = none now
 function Cell({ s, has, busy, onOpen, id }) {
+  if (s && s.stopped) return <span className="pfa-na pfa-stop" id={id} title={s.why || ""}>No weekly now<small>stopped {monYr(s.stopped)}</small></span>;
   if (!has) return <span className="pfa-na">—</span>;
   if (!s) return <span className={`pfa-na ${busy ? "pfa-wait" : ""}`}>{busy ? "Working out…" : "Not worked out yet"}</span>;
   if (s.none || s.best == null) return <span className="pfa-na" title={s.why || ""}>No premium found</span>;
-  const tip = `Best now ${rupee(s.best)} · best over all history ${rupee(s.best_whole)} · ${s.ok} of 4 checks pass`;
+  const n = s.n || 3, tip = `Best now ${rupee(s.best)} · best over all history ${rupee(s.best_whole)} · ${s.ok} of ${n} checks pass`;
   return (<button type="button" className="pfa-cell" id={id} onClick={onOpen} title={tip}>
     <b>{rupee(s.best)}</b>
-    <span className="pfa-dots" aria-label={`${s.ok} of 4 checks pass`}>{[0, 1, 2, 3].map(k => <i key={k} className={k < s.ok ? "y" : ""}/>)}<small>{s.ok}/4</small></span>
+    <span className="pfa-dots" aria-label={`${s.ok} of ${n} checks pass`}>{Array.from({ length: n }, (_, k) => <i key={k} className={k < s.ok ? "y" : ""}/>)}<small>{s.ok}/{n}</small></span>
     {s.ended && <em>ended {monYr(s.to)}</em>}</button>);
 }
 
@@ -40,8 +42,8 @@ export function PremiumApp() {
   if (!d) return err ? <p className="err" id="pfa-err">{err}</p> : <div className="card c-pad muted" id="pfa-loading">Getting the scripts ready…</div>;
   const all = d.scripts, cnt = k => (k === "all" ? all.length : all.filter(s => s.grp === k).length);
   const shown = all.filter(s => (f === "all" || s.grp === f) && (!q || `${s.idx} ${s.name}`.toLowerCase().includes(q.toLowerCase())));
-  const cells = all.flatMap(s => COLS.filter(([k]) => s[k]).map(([k, cp]) => s.cells[`${k}_${cp}`]));
-  const done = cells.filter(c => c && !c.none && c.best != null), pass = done.filter(c => c.ok === 4).length;
+  const cells = all.flatMap(s => COLS.filter(([k]) => live(s, k)).map(([k, cp]) => s.cells[`${k}_${cp}`]));
+  const done = cells.filter(c => c && !c.none && c.best != null), pass = done.filter(c => c.ok === (c.n || 3)).length;
   const last = all.flatMap(s => Object.values(s.cells).map(c => c.at)).filter(Boolean).sort().pop();
   return (<div className="pfa" id="pfa">
     <header className="pfa-band">
@@ -53,9 +55,9 @@ export function PremiumApp() {
     </header>
     {err && <p className="err">{err}</p>}
     <div className="pfa-kpis" id="pfa-kpis">
-      <div className="pfa-k"><span>Scripts with options</span><b>{all.length}</b><small>{all.filter(s => s.weekly && s.monthly).length} with weekly and monthly</small></div>
+      <div className="pfa-k"><span>Scripts with options</span><b>{all.length}</b><small>{all.filter(s => live(s, "weekly") && live(s, "monthly")).length} with weekly and monthly</small></div>
       <div className="pfa-k"><span>Best premiums worked out</span><b>{done.length}<i> / {cells.length}</i></b><small>weekly and monthly · CE and PE</small></div>
-      <div className="pfa-k ok"><span>Pass all four checks</span><b>{pass}</b><small>fills · tracks · stop loss · value</small></div>
+      <div className="pfa-k ok"><span>Pass every check</span><b>{pass}</b><small>liquid · tracks the index · no stop-loss hunting</small></div>
       <div className="pfa-k"><span>Updated</span><b className="sm">{last ? fmtDT(last) : "—"}</b><small>{busy ? "updating now" : "after every data update"}</small></div>
     </div>
     {busy && <div className="pfa-job" id="pfa-job" role="status"><div><b>Working out the best premiums</b><span>{d.job.message || "waiting to start"}</span></div>
@@ -65,17 +67,19 @@ export function PremiumApp() {
         <div className="seg" id="pfa-filter">{FILTERS.map(([k, l]) => <button key={k} type="button" data-v={k} className={f === k ? "on" : ""} onClick={() => setF(k)}>{l} <span className="pfa-n">{cnt(k)}</span></button>)}</div>
         <input type="search" id="pfa-q" placeholder="Search a script" value={q} onChange={e => setQ(e.target.value)} aria-label="Search a script"/>
         <Info label="How the best premium is chosen" wide>Every stored day and minute of each expiry is read. For each premium it measures how fast 10 lots fill,
-          how closely it moves with the index and its futures, whether it falls faster than it rises (stop-loss hunting) and how much it moves for its price.
-          The best premium is the one that does well on all four — the latest six months decide; the best over all history is shown on hover.</Info>
+          how closely it moves with the index and its futures, and whether it falls faster than it rises (stop-loss hunting). The best premium is the most
+          liquid one that also follows the index and does not hunt the stop loss — profit plays no part. The latest six months decide; the best over all
+          history is shown on hover. An expiry that has stopped (BANKNIFTY weekly since Nov 2024) gets no best premium.</Info>
       </div>
       <div className="tw"><table className="pfa-t" id="pfa-t">
-        <thead><tr><th>Script</th>{COLS.map(([k, cp]) => <th key={k + cp} className="c">{KN[k]} {cp}</th>)}<th>Data up to</th></tr></thead>
+        <colgroup><col className="pfa-c0"/>{COLS.map(([k, cp]) => <col key={k + cp}/>)}<col className="pfa-c5"/></colgroup>
+        <thead><tr><th>Script</th>{COLS.map(([k, cp]) => <th key={k + cp} className="c">{KN[k]} {cp}</th>)}<th className="r">Data up to</th></tr></thead>
         <tbody>{shown.map(s => <tr key={s.idx} data-idx={s.idx}>
           <td><div className="pfa-sym"><b>{s.idx}</b><span className={`pfa-g g-${s.grp}`}>{GRP[s.grp]}</span></div>
-            {s.name !== s.idx && <small className="muted">{s.name}</small>}{!s.weekly && <small className="muted">monthly only</small>}</td>
+            {s.name !== s.idx && <small className="muted">{s.name}</small>}{!live(s, "weekly") && <small className="muted">monthly only</small>}</td>
           {COLS.map(([k, cp]) => <td key={k + cp} className="c"><Cell s={s.cells[`${k}_${cp}`]} has={s[k]} busy={busy} id={`pfa-${s.idx}-${k}-${cp}`}
             onOpen={() => setOpen({ idx: s.idx, kname: k, cp })}/></td>)}
-          <td className="muted small">{day(s.opt_last)}{s.stale && !busy ? <div className="pfa-stale">newer data — Refresh</div> : null}</td></tr>)}
+          <td className="muted small r">{day(s.opt_last)}{s.stale && !busy ? <div className="pfa-stale">newer data — Refresh</div> : null}</td></tr>)}
           {!shown.length && <tr><td colSpan={6} className="muted">{all.length ? "No script matches." : "No script has options stored yet."}</td></tr>}</tbody></table></div>
       <p className="pfa-key muted small"><span className="pfa-dots"><i className="y"/></span> a check passes · click a premium for its graphs · the best now comes from the latest six months</p>
     </div>
@@ -97,10 +101,11 @@ export function PremiumApp() {
   </div>);
 }
 
-function Modal({ title, sub, onClose, wide, children, foot, id }) {
+function Modal({ title, sub, onClose, wide, full, children, foot, id }) {
   useEffect(() => { const k = e => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  return (<div className="modal-back" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-    <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" id={id}>
+  useEffect(() => { if (!full) return undefined; const b = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = b; }; }, [full]);
+  return (<div className={`modal-back ${full ? "pfa-fullb" : ""}`} onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div className={`modal ${wide ? "wide" : ""} ${full ? "pfa-full" : ""}`} role="dialog" aria-modal="true" id={id}>
       <div className="modal-h"><h3>{title}{sub && <small className="pfa-msub">{sub}</small>}</h3><button type="button" className="pfa-x" onClick={onClose} aria-label="Close">×</button></div>
       <div className="modal-b">{children}</div>{foot && <div className="modal-f">{foot}</div>}</div></div>);
 }
@@ -109,7 +114,7 @@ function FinderForm({ scripts, max, onClose, onStarted }) {
   const [idx, setIdx] = useState(scripts[0] ? scripts[0].idx : ""), [cp, setCp] = useState("both"), [kinds, setKinds] = useState(null);
   const [auto, setAuto] = useState(true), [a, setA] = useState(""), [b, setB] = useState(""), [st, setSt] = useState("");
   const [lots, setLots] = useState("10"), [side, setSide] = useState("buy"), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
-  const sc = scripts.find(s => s.idx === idx) || {}, avail = ["weekly", "monthly"].filter(k => sc[k]);
+  const sc = scripts.find(s => s.idx === idx) || {}, avail = sc.idx ? ["weekly", "monthly"].filter(k => live(sc, k)) : [];
   const ks = (kinds || avail).filter(k => avail.includes(k)), n = countOf(+a, +b, +st);
   const rangeErr = auto ? "" : !(+a > 0 && +b > 0 && +st > 0) ? "Give from, to and step" : +b <= +a ? "To must be above From" : n > max ? `${n} premiums — at most ${max}; make the step bigger` : n < 2 ? "At least 2 premiums" : "";
   const go = () => {
@@ -125,14 +130,14 @@ function FinderForm({ scripts, max, onClose, onStarted }) {
       <label className="pfa-fl"><span><i>1</i>Script</span>
         <select id="pfa-f-script" value={idx} onChange={e => { setIdx(e.target.value); setKinds(null); }}>
           {groups.map(([g, l]) => <optgroup key={g} label={g === "index" ? "Indices" : g === "stock" ? "Stocks" : "Commodities"}>
-            {l.map(s => <option key={s.idx} value={s.idx}>{s.idx}{s.name !== s.idx ? ` · ${s.name}` : ""}{!s.weekly ? " (monthly only)" : ""}</option>)}</optgroup>)}</select></label>
+            {l.map(s => <option key={s.idx} value={s.idx}>{s.idx}{s.name !== s.idx ? ` · ${s.name}` : ""}{!live(s, "weekly") ? " (monthly only)" : ""}</option>)}</optgroup>)}</select></label>
       <div className="pfa-fl"><span><i>2</i>Option</span>
         <div className="seg" id="pfa-f-cp">{[["CE", "CE"], ["PE", "PE"], ["both", "CE and PE"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={cp === k ? "on" : ""} onClick={() => setCp(k)}>{l}</button>)}</div></div>
       <div className="pfa-fl"><span><i>3</i>Expiry</span>
         <div className="seg" id="pfa-f-kind">{["weekly", "monthly"].map(k => <button key={k} type="button" data-v={k} disabled={!avail.includes(k)} className={ks.includes(k) ? "on" : ""}
           title={avail.includes(k) ? "" : `No ${k} options stored for ${idx}`}
           onClick={() => setKinds(ks.includes(k) ? ks.filter(x => x !== k) : [...ks, k])}>{KN[k]}</button>)}</div>
-        {!avail.includes("weekly") && <small className="muted">{idx} has monthly options only.</small>}</div>
+        {!avail.includes("weekly") && <small className="muted">{idx} has monthly options only{sc.weekly ? " now (its weekly options stopped)" : ""}.</small>}</div>
       <div className="pfa-fl"><span><i>4</i>Premiums to test</span>
         <div className="seg" id="pfa-f-auto">{[[true, "Automatic"], [false, "I choose"]].map(([k, l]) => <button key={l} type="button" data-v={String(k)} className={auto === k ? "on" : ""} onClick={() => setAuto(k)}>{l}</button>)}</div>
         {auto ? <small className="muted">About 30 round premiums from far out of the money up to just above the money — worked out for each expiry and side.</small>
@@ -150,7 +155,7 @@ function FinderForm({ scripts, max, onClose, onStarted }) {
 function BestModal({ o, onClose }) {
   const [r, setR] = useState(null), [err, setErr] = useState("");
   useEffect(() => { api(`/api/pf/best/${o.idx}/${o.kname}/${o.cp}`).then(x => setR(x.report)).catch(e => setErr(e.message)); }, []);
-  return (<Modal wide title={`${o.idx} · ${KN[o.kname]} ${o.cp}`} sub="the best premium and why" onClose={onClose} id="pfa-best">
+  return (<Modal full title={`${o.idx} · ${KN[o.kname]} ${o.cp}`} sub="the best premium and why" onClose={onClose} id="pfa-best">
     {err ? <p className="err">{err}</p> : !r ? <p className="muted">Loading…</p> : <PfReport rep={r}/>}</Modal>);
 }
 
@@ -164,7 +169,7 @@ function RunModal({ id, onClose }) {
   const reps = ((r && r.result && r.result.pfmkt) || []).filter(x => !x.none);
   const none = ((r && r.result && r.result.pfmkt) || []).filter(x => x.none);
   const p = r ? r.strategy || {} : {};
-  return (<Modal wide title={r ? `P${id} · ${p.script}` : `P${id}`} sub={r && r.status === "done" ? r.message : ""} onClose={onClose} id="pfa-run">
+  return (<Modal full title={r ? `P${id} · ${p.script}` : `P${id}`} sub={r && r.status === "done" ? r.message : ""} onClose={onClose} id="pfa-run">
     {err ? <p className="err">{err}</p> : !r ? <p className="muted">Loading…</p>
       : ["queued", "running"].includes(r.status) ? <div className="pfa-job" id="pfa-run-job"><div><b>{r.status === "queued" ? "Waiting to start" : "Reading every stored day and minute"}</b>
           <span>{r.message || ""}</span></div><div className="pfa-bar"><i style={{ width: `${Math.round(100 * (r.progress || 0))}%` }}/></div></div>
@@ -178,7 +183,7 @@ function RunModal({ id, onClose }) {
 }
 
 // ── one expiry and side: the best premium, the four checks, four graphs and the comparison table
-const PARTS = [["fill", "Fills"], ["track", "Tracks"], ["hunt", "Stop loss"], ["move", "Value"]];
+const PARTS = [["fill", "Liquidity"], ["track", "Tracks index"], ["hunt", "Stop loss"]];
 export function PfReport({ rep }) {
   const [per, setPer] = useState("recent");
   const key = per === "recent" ? "best" : "best_whole", pick = per === "recent" ? rep.best : rep.best_whole;
@@ -194,7 +199,7 @@ export function PfReport({ rep }) {
         <span className="pfa-hist">Over all history: <b id="pfa-whole">{rupee(rep.best_whole)}</b></span>
         {rep.ended && <span className="chip wait" id="pfa-ended">{rep.kname} options ended {monYr(rep.to)}</span>}</div>
       <div className="pfa-hero-m"><Checks items={rep.checks}/><p className="muted small" style={{ margin: 0 }}>{rep.why}</p></div>
-      <div className="pfa-hero-r" id="pfa-parts"><span className="pfa-score"><b>{rep.score != null ? Math.round(rep.score) : "—"}</b><small>/ 100</small></span>
+      <div className="pfa-hero-r" id="pfa-parts">
         {PARTS.map(([k, l]) => <div key={k} className="pfa-pt" data-k={k}><span>{l}</span><i><em style={{ width: `${parts[k] || 0}%` }}/></i><b>{parts[k] ?? "—"}</b></div>)}</div>
     </div>
     <div className="pfa-rbar">
@@ -268,7 +273,7 @@ function CmpTable({ rows, pick, lots }) {
   useEffect(() => { const box = ref.current, el = box && box.querySelector("tr.pfa-pick");     // inside the table only — the window stays put
     if (el) box.scrollTop = Math.max(0, el.offsetTop - box.clientHeight / 2); }, [pick]);
   return (<div className="card c-pad" id="pfa-cmp"><div className="pfa-gh"><h4>Every premium side by side</h4><span className="muted small">the best one highlighted · a dash = left out (fills too slowly or does not follow the index)</span></div>
-    <div className="tw pfa-cmpw" ref={ref}><table className="pfa-ct"><thead><tr><th>Premium</th><th className="r">Score</th><th className="r">{lots} lots fill in</th><th className="r">Lots a minute</th>
+    <div className="tw pfa-cmpw" ref={ref}><table className="pfa-ct"><thead><tr><th>Premium</th><th className="r" title="Lots in an average minute against the most liquid premium tried (100 = the most liquid)">Liquidity</th><th className="r">{lots} lots fill in</th><th className="r">Lots a minute</th>
       <th className="r">Minutes traded</th><th className="r">With index</th><th className="r">With futures</th><th className="r">Falls ÷ rises</th><th className="r">₹ for 100 points</th></tr></thead>
       <tbody>{rows.map(r => <tr key={r.premium} className={r.premium === pick ? "pfa-pick" : r.s.score == null ? "pfa-out" : ""} data-p={r.premium}>
         <td><b>₹{r.premium}</b>{r.premium === pick && <span className="chip ok pfa-tag">best</span>}</td><td className="r">{r.s.score != null ? Math.round(r.s.score) : "—"}</td>

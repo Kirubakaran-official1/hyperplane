@@ -301,7 +301,7 @@ def judge(items, since=None, until=None):
 #     months and the whole period — and profit ÷ worst fall; never in ₹, which a dearer premium always wins).
 #     Gates: profit after liquidity in the whole period and the latest 6 months, enough trades, the quant's lots fill within a minute in the market.
 OFF_MAX = 40                                                       # strike places scanned around the ATM (as stored: ±20 or ±40)
-W_BEST = {"fill": 0.25, "track": 0.25, "hunt": 0.25, "earn": 0.25}
+W_BEST = {"fill": 0.5, "track": 0.25, "hunt": 0.25}            # owner 2026-12-25: "the more liquid is the best, not the profit" — no profit part
 FILL_OK_SECS, TRACK_OK, HUNT_OK, EARLY_OK = 60.0, 70.0, 1.10, 30.0     # the checklist's ✓ lines
 FILL_HEAD = 20.0                                                   # full marks for fills: 20 × the quant's lots trade a minute (log scale)
 TRACK_LO, TRACK_HI = 50.0, 90.0                                    # tracking: 50 % = 0 … 90 % = full
@@ -309,12 +309,18 @@ HUNT_GOOD, HUNT_BAD, EARLY_BAD = 0.9, 1.3, 60.0                    # falls ÷ ri
 
 
 def _hist_q(h, q):
-    """a quantile of lots a minute from the scan's histogram (bin b = floor(4 · log2(1 + lots)), the bin's middle)"""
+    """a quantile of lots a minute from the scan's histogram (bin b = floor(4 · log2(1 + lots))), read between the bin's edges in proportion
+    to the minutes before it (2026-12-25: the bin's middle gave the same 48.4 lots to eight neighbouring premiums — no way to tell the most liquid)"""
     tot = float(h.sum())
     if tot <= 0:
         return 0.0
-    b = int(np.searchsorted(np.cumsum(h), q * tot))
-    return 0.0 if b == 0 else float(2 ** ((b + 0.5) / 4) - 1)
+    cum = np.cumsum(h)
+    b = int(np.searchsorted(cum, q * tot))
+    if b == 0:
+        return 0.0
+    before = float(cum[b - 1]) if b > 0 else 0.0
+    f = min(1.0, max(0.0, (q * tot - before) / float(h[b]))) if h[b] > 0 else 0.5
+    return float(2 ** ((b + f) / 4) - 1)
 
 
 def _group(r, sell, min_minutes=60):
@@ -396,12 +402,11 @@ def choose(rows, lots_needed, per=None):
 
     def passes(r, tier):
         rc, wh, b = (r[per] if per else r["recent"]), r["whole"], r[key]["raw"]
-        if rc["trades"] < MIN_TRADES or wh["profit_after"] <= 0:
+        if rc["trades"] < MIN_TRADES:                              # enough trades to judge — profit is never a condition (owner 2026-12-25)
             return False
         if tier >= 2:
             return True
-        fills = b["secs"] is not None and b["secs"] <= FILL_OK_SECS and (b["traded"] is None or b["traded"] >= 50)
-        return rc["profit_after"] > 0 and fills
+        return b["secs"] is not None and b["secs"] <= FILL_OK_SECS and (b["traded"] is None or b["traded"] >= 50)
     tier = next((t for t in (1, 2) if any(passes(r, t) for r in rows)), 3)
     pool = [r for r in rows if tier == 3 or passes(r, tier)]
     if tier == 3:
@@ -410,28 +415,29 @@ def choose(rows, lots_needed, per=None):
         return None, False, tier
     R_ = [r[key]["raw"] for r in pool]
     clip = lambda x: max(0.0, min(1.0, x))                          # noqa: E731
-    fill = [clip(math.log1p(x["lpm"]) / math.log1p(FILL_HEAD * lots_needed)) * (x["traded"] or 0) / 100 if x["lpm"] is not None else 0.5 for x in R_]
+    flow = [(x["lpm"] or 0) * (x["traded"] or 0) / 100 for x in R_]  # lots in an average minute — straight, not a log scale (owner 2026-12-25)
+    top = max(flow or [0])
+    fill = [clip(f / top) if (x["lpm"] is not None and top > 0) else 0.0 for f, x in zip(flow, R_)]
     track = [clip((x["track"] - TRACK_LO) / (TRACK_HI - TRACK_LO)) if x["track"] is not None else 0.5 for x in R_]
     hunt = [0.6 * (clip((HUNT_BAD - x["ratio"]) / (HUNT_BAD - HUNT_GOOD)) if x["ratio"] is not None else 0.5)
             + 0.4 * (clip(1 - x["early"] / EARLY_BAD) if x["early"] is not None else 1.0) for x in R_]
-
-    def vs_best(f):                                                # each premium against the best premium tried (≤ 0 → 0)
-        xs = [f(x) for x in R_]
-        top = max([v for v in xs if v is not None] or [0])
-        return [clip(v / top) if (v is not None and top > 0) else 0.0 for v in xs]
-    earn = ([(a + b) / 2 for a, b in zip(vs_best(lambda x: x["rop"]), vs_best(lambda x: x["pdd"]))] if per else
-            [(a + b + c) / 3 for a, b, c in zip(vs_best(lambda x: x["rop"]), vs_best(lambda x: x["rop_whole"]), vs_best(lambda x: x["pdd"]))])
     for k, r in enumerate(pool):
-        parts = {"fill": fill[k], "track": track[k], "hunt": hunt[k], "earn": earn[k]}
+        x = R_[k]
+        parts = {"fill": fill[k], "track": track[k], "hunt": hunt[k]}
         r[key]["parts"] = {a: round(100 * v) for a, v in parts.items()}
-        r[key]["score"] = round(100 * sum(W_BEST[a] * v for a, v in parts.items()), 1)
+        cs = [v for v in (x.get("corr"), x.get("corr_f")) if v is not None]
+        r[key]["gates"] = int(bool(cs) and min(cs) >= TRACK_OK) + int((x.get("ratio") is None or x["ratio"] <= HUNT_OK)
+                                                                      and (x.get("early") is None or x["early"] <= EARLY_OK))
+        r[key]["score"] = round(100 * fill[k], 1)                  # the score = liquidity against the most liquid premium tried
         r[key]["pool"] = True
-    rec = max(pool, key=lambda r: (r[key]["score"], r[key]["parts"]["earn"]))
+    # the best = the most liquid premium among those that follow the index and do not hunt the stop loss (owner 2026-12-25: "the more liquid is
+    # the best, not the profit")
+    rec = max(pool, key=lambda r: (r[key]["gates"], flow[pool.index(r)], R_[pool.index(r)]["traded"] or 0, -r["premium"]))
     return rec, tier == 1, tier
 
 
 def checks(r, lots_needed):
-    """the best card's four ✓ / ✗ lines, in plain numbers"""
+    """the best card's three ✓ / ✗ lines, in plain numbers (no profit line — owner 2026-12-25)"""
     b = r["best"]["raw"]
     st = (r["recent"].get("stop") or {})
     lots = f"{lots_needed:g} lot{'s' if lots_needed != 1 else ''}"
@@ -452,13 +458,9 @@ def checks(r, lots_needed):
             if b.get("corr") is not None else "not enough data")
     h_t = (f"falls {b['ratio']:g}× as fast as it rises" if b.get("ratio") is not None else "speed not known") + \
           (f" · early stops {st['early']:g}% of its stop losses" if st.get("early") is not None else " · no early stop losses")
-    rop, ropw = b.get("rop"), b.get("rop_whole")
-    e_t = (f"₹{rop:g} earned per ₹100 of premium in the latest 6 months" if rop is not None else "no trades lately") + \
-          (f" · ₹{ropw:g} over all of history" if ropw is not None else "")
     return [{"k": "fill", "label": "Fills fast", "ok": bool(b.get("secs") is not None and b["secs"] <= FILL_OK_SECS and (b.get("traded") or 0) >= 50), "text": fill_t},
             {"k": "track", "label": "Tracks the index", "ok": bool(cs and min(cs) >= TRACK_OK), "text": tr_t},
-            {"k": "hunt", "label": "Does not hunt the stop loss", "ok": bool((b.get("ratio") is None or b["ratio"] <= HUNT_OK) and (st.get("early") is None or st["early"] <= EARLY_OK)), "text": h_t},
-            {"k": "earn", "label": "Earns well", "ok": bool(r["recent"]["profit_after"] > 0 and r["whole"]["profit_after"] > 0), "text": e_t}]
+            {"k": "hunt", "label": "Does not hunt the stop loss", "ok": bool((b.get("ratio") is None or b["ratio"] <= HUNT_OK) and (st.get("early") is None or st["early"] <= EARLY_OK)), "text": h_t}]
 
 
 def _key(p):
@@ -467,10 +469,10 @@ def _key(p):
 
 
 def best_of(rows, key, need):
-    """the premium that earned the most per ₹100 of premium (after liquidity) among the liquid, profitable ones of a window (row[key]) with enough
-    trades — per ₹100, not in ₹: a dearer premium makes more ₹ a point and would always win (round 4)"""
-    ok = [r for r in rows if r[key]["trades"] >= need and r[key]["score"] >= LIQUID and r[key].get("profit_after", 0) > 0 and r[key].get("rop") is not None]
-    return max(ok, key=lambda r: (r[key]["rop"], r[key]["score"]))["premium"] if ok else None
+    """the most liquid premium of a window (row[key]: its liquidity score) among those with enough trades — profit plays no part (owner
+    2026-12-25: "the more liquid is the best, not the profit")"""
+    ok = [r for r in rows if r[key]["trades"] >= need and r[key].get("score") is not None]
+    return max(ok, key=lambda r: (r[key]["score"], -r["premium"]))["premium"] if ok else None
 
 
 def values_of(p):
@@ -557,13 +559,10 @@ def run_set(base, ci, li, peer, vals, st, mk, lot, prog):
     if rec:
         rec["checks"] = checks(rec, lots_needed)
         bb = rec["best"]["parts"]
-        why = {1: "Fills fast, tracks the index, earns after the cost of thin trading in the latest 6 months and over the whole period — and has the "
-                  "best balance of the four checks among the premiums that pass them.",
-               2: "No premium both filled within a minute and earned in the latest 6 months; this one earned over the whole period and has the best "
-                  "balance of the four checks.",
-               3: "No premium tried earned after the cost of thin trading over the whole period — this is the best balance of the four checks; widen "
-                  "the range or check the quant."}[tier]
-        strong = [lab for k, lab in (("fill", "fills"), ("track", "tracking"), ("hunt", "stop losses"), ("earn", "earnings")) if bb[k] >= 75]
+        why = {1: "The most liquid premium that fills your lots within a minute, follows the index and does not hunt the stop loss.",
+               2: "No premium filled your lots within a minute — this is the most liquid of the rest that follows the index.",
+               3: "Too few trades at every premium to judge well — this is the most liquid of what is there; widen the range or check the quant."}[tier]
+        strong = [lab for k, lab in (("fill", "fills"), ("track", "tracking"), ("hunt", "stop losses")) if bb[k] >= 75]
         if strong:
             why += f" Strongest on {', '.join(strong)}."
         if len(vals) > 2 and rec["premium"] in (vals[0], vals[-1]):
@@ -615,8 +614,8 @@ def run(job, market_for, lot, progress):
         if res is None:
             return None
         sets.append(res)
-    # the final pick: on every expiry its own recommendation (the four checks, round 4); the expiries' picks are then put side by side on the same
-    # four checks (fills · tracks · stop hunting · ₹ per ₹100 of premium) — ties: the quant's own expiry first
+    # the final pick: on every expiry its own recommendation (the checks); the expiries' picks are then put side by side on the same
+    # three checks (liquidity · tracks · stop hunting — no profit, owner 2026-12-25) — ties: the quant's own expiry first
     # an expiry whose stored data stopped more than a month before the others (BANKNIFTY's weeklies, ended Nov 2024) has no "now": shown, never picked
     last = max(date.fromisoformat(str(x["to"])) for x in sets)
     for x in sets:
@@ -626,7 +625,7 @@ def run(job, market_for, lot, progress):
              [k for k, s in enumerate(sets) if s["recommended"] is not None]
     good = [k for k in ranked if sets[k]["ok"]]
     pool = good or ranked
-    if len(pool) > 1:                                               # each expiry's own pick, side by side: the same four checks across them
+    if len(pool) > 1:                                               # each expiry's own pick, side by side: the same checks across them
         cands = [dict(_row_of(sets[k]["rows"], sets[k]["recommended"]), _set=k) for k in pool]
         top, _, _ = choose(cands, sets[pool[0]]["lots_needed"])
         tops = [c for c in cands if c.get("best", {}).get("score") == (top or {}).get("best", {}).get("score")] if top else []

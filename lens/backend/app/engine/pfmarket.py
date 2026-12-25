@@ -8,12 +8,12 @@ No quant here: the market itself. For one script, one expiry kind (weekly = the 
 nearest monthly) and each side (CE, PE), the Rust scan (core.prem_scan, prem.rs) reads every stored strike's every minute of every stored day →
 per premium band (the candidates ± half a step) and per strike place (ATM ± 40): lots traded a minute (median and a slow minute), minutes with a
 trade, OI, how the premium moved with the index and the futures (correlation, ₹ per 100 points as the index rises / falls, stuck minutes).
-The best premium = four marks, 25 % each, on fixed scales (premfind round 4's, the "earns" mark — which needs a quant — replaced by the market's own):
-  fills   log(1 + lots a minute) ÷ log(1 + 20 × the lots you trade) × the minutes with a trade
+The best premium = the most liquid one that also follows the index (≥ 70 %) and does not hunt the stop loss (falls ≤ 1.1× as fast as it
+rises) — owner 2026-12-25: "the more liquid is the best, not the profit". No profit or value part. Marks shown:
+  fills   lots that trade in an average minute (median minute's lots × minutes with a trade) ÷ the most liquid premium tried's = the score
   tracks  the index and futures correlation × (1 − stuck minutes), 50 % → 90 %
   stops   falls ÷ rises: how much faster it falls when the index turns against a buyer than it rises when it helps (0.9× full … 1.3× none);
           for a seller the other way round
-  moves   ₹ it moves per 100 index points for every ₹100 of premium (its leverage), against the best premium tried — cheaper premiums move more
           per rupee, dearer ones fill and track better: the balance is the point
 Eligible: minutes with a trade ≥ 50 %, your lots fill within a minute, moves with the index ≥ 50 % (else the best of the rest, said so).
 Judged on the latest 6 months; the whole stored history is shown beside it.
@@ -29,8 +29,9 @@ from .premfind import OFF_MAX, STUCK_MOVE, _group
 RECENT_DAYS = 183
 MAX_VALUES = 200
 FILL_HEAD, TRACK_LO, TRACK_HI, HUNT_GOOD, HUNT_BAD = 20.0, 50.0, 90.0, 0.9, 1.3
-W = {"fill": 0.25, "track": 0.25, "hunt": 0.25, "move": 0.25}
+W = {"fill": 0.5, "track": 0.25, "hunt": 0.25}      # owner 2026-12-25: "the more liquid is the best, not the profit" — liquidity leads, no value / profit part
 OK_TRADED, OK_SECS, OK_CORR, OK_RATIO = 50.0, 60.0, 50.0, 1.10
+OK_TRACK = 70.0                                     # "Tracks the index": moves with it at least 70 % (a gate for the best premium)
 MIN_DAYS, STALE_DAYS = 60, 31
 KINDS = (("weekly", "current_week"), ("monthly", "current_month"))
 LABEL = {"weekly": "Weekly", "monthly": "Monthly"}
@@ -160,19 +161,23 @@ def choose(rows, ref_lots, per="recent"):
         return None, None
     pool = [r for r in rows if passes(r, tier)]
     clip = lambda x: max(0.0, min(1.0, x))                          # noqa: E731
-    top_lev = max([r[key]["raw"]["lev"] for r in pool if r[key]["raw"]["lev"] is not None] or [0])
+    # liquidity = lots that trade in an average minute (the median minute's lots × the share of minutes with a trade), against the most liquid
+    # premium tried — straight, not on a log scale (owner 2026-12-25: "which has the more liquid is the best, not the profit"; on a log scale
+    # 1,386 and 1,704 lots a minute looked the same and tracking decided)
+    flow = lambda b: (b["lpm"] or 0) * (b["traded"] or 0) / 100     # noqa: E731
+    top = max([flow(r[key]["raw"]) for r in pool] or [0])
     for r in pool:
         b = r[key]["raw"]
-        parts = {"fill": clip(math.log1p(b["lpm"] or 0) / math.log1p(FILL_HEAD * ref_lots)) * (b["traded"] or 0) / 100,
+        parts = {"fill": clip(flow(b) / top) if top > 0 else 0.0,
                  "track": clip((b["track"] - TRACK_LO) / (TRACK_HI - TRACK_LO)) if b["track"] is not None else 0.5,
-                 "hunt": clip((HUNT_BAD - b["ratio"]) / (HUNT_BAD - HUNT_GOOD)) if b["ratio"] is not None else 0.5,
-                 "move": clip(b["lev"] / top_lev) if (b["lev"] is not None and top_lev > 0) else 0.0}
+                 "hunt": clip((HUNT_BAD - b["ratio"]) / (HUNT_BAD - HUNT_GOOD)) if b["ratio"] is not None else 0.5}
         r[key]["parts"] = {k: round(100 * v) for k, v in parts.items()}
-        # a balanced score — the geometric mean of the four marks (each at least 0.05): one weak mark pulls the score down, so a premium must
-        # be decent at all four (a plain average let "moves well for its price", highest on the cheapest premium, win where tracking was weak)
-        r[key]["score"] = round(100 * math.exp(sum(W[k] * math.log(max(0.05, v)) for k, v in parts.items())), 1)
+        r[key]["gates"] = int(b["corr"] is not None and b["corr"] >= OK_TRACK) + int(b["ratio"] is not None and b["ratio"] <= OK_RATIO)
+        r[key]["score"] = round(100 * parts["fill"], 1)            # the score = liquidity against the most liquid premium tried
         r[key]["pool"] = True
-    return max(pool, key=lambda r: (r[key]["score"], r[key]["parts"]["track"])), tier
+    # the best = the most liquid premium among those that follow the index and do not hunt the stop loss (both checks; else one; else any)
+    # (thin markets — GOLD / SILVER options — trade nothing in the median minute: then the share of minutes with a trade decides)
+    return max(pool, key=lambda r: (r[key]["gates"], flow(r[key]["raw"]), r[key]["raw"]["traded"] or 0, -r["premium"])), tier
 
 
 def _n(v):
@@ -196,14 +201,12 @@ def checks(r, ref_lots, side):
     return [
         {"k": "fill", "label": "Fills fast", "ok": bool(sec is not None and sec <= OK_SECS and (b.get("traded") or 0) >= OK_TRADED),
          "text": f"{lots} fill in {when} · {_n(b['lpm'])} lots trade a minute · a trade in {b['traded']:g}% of minutes" if when else "not enough market data"},
-        {"k": "track", "label": "Tracks the index", "ok": bool(b.get("corr") is not None and b["corr"] >= 70),
+        {"k": "track", "label": "Tracks the index", "ok": bool(b.get("corr") is not None and b["corr"] >= OK_TRACK),
          "text": (f"moves with the index {b['corr']:g}%" + (f" · with the futures {b['corr_f']:g}%" if b.get("corr_f") is not None else "")
                   + (f" · stuck {g['stuck']:g}% of big index moves" if g.get("stuck") is not None else "")) if b.get("corr") is not None else "not enough data"},
         {"k": "hunt", "label": "Does not hunt the stop loss", "ok": bool(b.get("ratio") is not None and b["ratio"] <= OK_RATIO),
          "text": (f"falls {b['ratio']:g}× as fast as it rises" + (f" · ₹{abs(up):g} up / ₹{abs(dn):g} down per 100 index points" if up is not None and dn is not None else ""))
          if b.get("ratio") is not None else "not enough data"},
-        {"k": "move", "label": "Moves well for its price", "ok": bool((r["best"]["parts"] or {}).get("move", 0) >= 50),
-         "text": f"₹{b['lev']:g} move per 100 index points for every ₹100 of premium" if b.get("lev") is not None else "not enough data"},
     ]
 
 
@@ -226,6 +229,10 @@ def analyse(mk, idx, lot, kinds=None, cps=("CE", "PE"), rng=None, ref_lots=10.0,
         frm, to = mk.days[i0].isoformat(), mk.days[i1].isoformat()
         since = max(mk.days[i0], mk.days[i1] - timedelta(days=RECENT_DAYS)).isoformat()
         ended = (mk.days[last] - mk.days[i1]).days > STALE_DAYS
+        if ended:                                                  # owner 2026-12-25: "BN doesn't have the weekly — how does it show a best
+            out += [{"idx": idx, "kname": kname, "cp": cp, "none": True, "stopped": to, "from": frm,   # premium?" (NSE stopped it in Nov 2024)
+                     "why": f"{idx} has no {kname} options now — they stopped in {mk.days[i1]:%b %Y}"} for cp in cps]
+            continue
         rngs = {cp: (rng or auto_range(mk, kind, cp, i1)) for cp in cps}
         groups = {}                                                # one scan per distinct range (automatic ranges differ per side)
         for cp in cps:
@@ -255,7 +262,7 @@ def analyse(mk, idx, lot, kinds=None, cps=("CE", "PE"), rng=None, ref_lots=10.0,
                        "values": vals, "rows": rows, "places": places, "best": rec["premium"] if rec else None, "tier": tier,
                        "best_whole": recw["premium"] if recw else None, "checks": checks(rec, ref_lots, side) if rec else None,
                        "score": rec["best"]["score"] if rec else None, "parts": rec["best"]["parts"] if rec else None,
-                       "why": {1: "Fills your lots within a minute, trades most minutes and moves with the index — the best balance of the four checks.",
+                       "why": {1: "Fills your lots within a minute, trades most minutes and moves with the index — the most liquid premium that also follows the index and does not hunt the stop loss.",
                                2: "No premium filled your lots within a minute — this one moves with the index and has the best balance of the rest.",
                                3: "No premium moved with the index at least half the time — this is the best of what is there."}.get(tier, "")}
                 out.append(rep)
@@ -265,9 +272,9 @@ def analyse(mk, idx, lot, kinds=None, cps=("CE", "PE"), rng=None, ref_lots=10.0,
 def summary_of(rep):
     """the dashboard's cell: the best premium and its headline numbers"""
     if rep.get("none") or rep.get("best") is None:
-        return {"none": True, "why": rep.get("why")}
+        return {"none": True, "why": rep.get("why"), "stopped": rep.get("stopped")}
     r = next(x for x in rep["rows"] if x["premium"] == rep["best"])
     b = r["best"]["raw"]
     return {"best": rep["best"], "best_whole": rep["best_whole"], "score": rep["score"], "tier": rep["tier"], "ended": rep["ended"], "to": rep["to"],
             "lpm": b["lpm"], "secs": b["secs"], "corr": b["corr"], "corr_f": b["corr_f"], "ratio": b["ratio"], "lev": b["lev"],
-            "ok": sum(1 for c in rep["checks"] or [] if c["ok"])}
+            "ok": sum(1 for c in rep["checks"] or [] if c["ok"]), "n": len(rep["checks"] or [])}

@@ -65,7 +65,7 @@ export function PremSetup({ q, slip, setSlip, onStarted }) {
         of the minutes you held it did it trade at all (the rest is a stale price), how much traded a minute against your quantity, and its open interest.
         Those make a liquidity score from 0 to 100. It also works out what thin trading would have cost you (half the minute's high – low range at each
         fill, more when your order is big against that minute's volume, three times when nothing traded) and shows the profit after it. It judges the
-        whole period and the latest 6 months, and recommends the most liquid premium that still earns in both.</Info></div>
+        whole period and the latest 6 months, and recommends the most liquid premium that also follows the index and does not hunt the stop loss — profit plays no part.</Info></div>
     <div className="fld"><span>Which side?</span><span className="row" style={{ gap: 8, alignItems: "center" }}><span className="seg" id="pf-side">{["CE", "PE"].map(x => <button key={x} type="button" data-v={x} className={cp === x ? "on" : ""}
       disabled={!sides.includes(x)} title={sides.includes(x) ? "" : `This quant has no ${x} leg`} onClick={() => chooseSide(x)}>{x}</button>)}</span>
       <Info label="Why CE and PE apart">Calls and puts of the same premium sit at different distances from the index and trade differently, so each side is
@@ -225,7 +225,7 @@ const CHART_TABS = [["liq", "Liquidity"], ["speed", "Fill speed"], ["track", "Fo
 // round 4 (owner 2026-12-24: "the best high-liquid premium — fills lots of lots in very little time, tracks the index (spot and futures), does not hunt
 // the stop loss … where the liquidity lies … keep the UI very simple, the graphs and data are still confusing"): the best card with four ✓ / ✗ lines,
 // one comparison table, one liquidity chart; the earlier charts and the full table stay under "More detail".
-const PARTS = [["fill", "Fills"], ["track", "Tracks"], ["hunt", "Stops"], ["earn", "Earns"]];
+const PARTS = [["fill", "Liquidity"], ["track", "Tracks"], ["hunt", "Stops"]];
 export const Checks = ({ items }) => <ul className="pf-checks" id="pf-checks">{(items || []).map(c => <li key={c.k} data-k={c.k} data-ok={c.ok ? 1 : 0} className={c.ok ? "pf-ck-y" : "pf-ck-n"}>
   <i aria-hidden="true">{c.ok ? "✓" : "✗"}</i><div><b>{c.label}</b><span>{c.text}</span></div></li>)}</ul>;
 export const fmtN = v => (v == null ? "—" : v >= 100 ? Math.round(v).toLocaleString("en-IN") : v);
@@ -233,7 +233,7 @@ const rs = v => (v == null ? "—" : inr(Math.round(v)));            // whole ru
 function CmpTable({ P, nowP, busy, use }) {
   const rows = P.rows.filter(r => r.best);
   const rb = r => (r.best || {}).raw || {};
-  return (<div className="tw pf-tw" id="pf-cmp"><table className="t"><thead><tr><th>Premium</th><th title="25 % each: fills · tracks · stop losses · earns">Score</th>
+  return (<div className="tw pf-tw" id="pf-cmp"><table className="t"><thead><tr><th>Premium</th><th title="Liquidity against the most liquid premium tried (100 = the most liquid) — no profit">Liquidity</th>
     <th className="num" title="median contracts (in lots) traded a minute at this premium, every stored strike — latest 6 months">Lots a minute</th>
     <th className="num" title="your lots, at that pace">Your order fills in</th>
     <th className="num" title="how closely the premium moved with the index · with the futures, minute by minute (100 % = always together)">Moves with index · futures</th>
@@ -319,7 +319,7 @@ export function PremReport({ job, q }) {
       </div>
       {P.trend && <div className="pf-trend" id="pf-trend"><span>Best premium now</span>
         {[["m1", "latest 1 month"], ["m3", "latest 3 months"], ["m6", "latest 6 months"]].map(([k, l]) => <b key={k} data-k={k}>{P.trend[k] != null ? `₹${P.trend[k]}` : "—"}<small>{l}</small></b>)}
-        <Info label="About the best premium now">Over each window: among the liquid premiums (score 65 or more) that made money after liquidity with at least 3 trades, the one that earned the most per ₹100 of premium.
+        <Info label="About the best premium now">Over each window: among the premiums with at least 3 trades, the most liquid one.
           A premium that was best years ago may not be the best today — the timeline under "Trend over time" shows each month's.</Info></div>}
       {P.years && P.years.length > 0 && <div className="pf-years" id="pf-years"><span>Best premium by year</span>
         {P.years.map(y => { const r = y.best != null ? rowAt(y.rows, y.best) || [] : [];
@@ -361,7 +361,7 @@ export function PremReport({ job, q }) {
             return { title: `₹${r.premium} premium`, rows: [["Trades", n], ["Stop loss hit", t.n_sl != null ? `${t.n_sl} of ${n} · ${t.sl}%` : "—"],
               ["Early stops", t.n_sl ? `${t.n_early} of ${t.n_sl}${t.early != null ? ` · ${t.early}%` : ""}` : "—"], ["Trailing stop hit", pct(t.tsl)]] }; }}/></>}
       {chart === "trend" && <><Stats id="pf-s-trend" items={[]}
-          info="Each dot = the best premium of that month (liquid, profitable after liquidity, the most earned per ₹100 of premium, 2 trades or more); the last three months are green. One month alone jumps around — follow the orange 3-month line."/>
+          info="Each dot = the best premium of that month (the most liquid, 2 trades or more); the last three months are green. One month alone jumps around — follow the orange 3-month line."/>
         <Timeline P={P}/></>}
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="seg sm" id="pf-per">{[["recent", "Latest 6 months"], ["whole", "Whole period"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={per === k ? "on" : ""} onClick={() => setPer(k)}>{l}</button>)}</span>
@@ -412,12 +412,10 @@ export function PremReport({ job, q }) {
         </div>}
         <div className="pf-best-go"><button type="button" className="primary" id="pf-use-best" disabled={busy} onClick={() => use(B.premium, B.kind)}>Use ₹{B.premium} as a new quant</button>
           {v4 ? <Info label="How the best premium is chosen">Every premium tried is backtested with your quant, and the market itself is scanned: every stored strike, every minute
-            of each expiry. Each premium gets four marks (25 % each, on fixed scales): <b>fills</b> — lots traded a minute at that premium (full marks at 20 × your lots) and the
-            minutes with a trade; <b>tracks</b> — how closely it moved with the index and the futures (50 % → 90 %), less the minutes it stayed stuck; <b>stop losses</b> — how
+            of each expiry. Each premium gets three marks: <b>liquidity</b> — the lots that trade in an average minute at that premium against the most liquid premium tried; <b>tracks</b> — how closely it moved with the index and the futures (50 % → 90 %), less the minutes it stayed stuck; <b>stop losses</b> — how
             much faster it falls when the index turns against you than it rises when it helps (0.9× = full, 1.3× = none), and the stop losses hit while the index had barely
-            moved; <b>earns</b> — rupees after the cost of thin trading per ₹100 of premium (latest 6 months and all history) and profit ÷ worst fall, against the best premium
-            tried. Never rupees alone — a dearer premium always makes more rupees a point. Only premiums that earn after liquidity in both periods, have enough trades and fill your lots
-            within a minute can be the best. Between expiries the same four marks decide. {B.ok ? "" : "No premium met every condition — this is the best of the rest."}</Info>
+            moved. Profit plays no part — the best premium is simply the most liquid one among those that follow the index and do not hunt the stop loss. Premiums with
+            enough trades that fill your lots within a minute come first. Between expiries the same marks decide. {B.ok ? "" : "No premium met every condition — this is the best of the rest."}</Info>
           : <Info label="How the best premium is chosen">On every expiry: the premium that is liquid now (score 65+) and over all its stored history (55+), earns after
             liquidity over the whole history, and earns the most after liquidity in the latest 6 months. Then, between the expiries, the one that earns the most in
             the latest 6 months. {B.ok ? "" : "No premium met all of it — this is the most liquid one."}</Info>}</div>
