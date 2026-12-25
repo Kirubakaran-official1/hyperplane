@@ -5516,3 +5516,16 @@ of an older finder run opens the normal setup and older finder runs have no "Edi
 Premium Finder has its own app now — open Premium Finder in the side menu" (`_premfind_start` kept, unused). Older finder runs still open their
 report (`PremReport`); `engine/premfind.py` stays (pfmarket / runner use its helpers; a queued run still finishes). Test: scratchpad
 `pf_removed_ui.py` (6: refusal, no choice, old run opens, no Edit, console).
+
+## 2026-12-25 (later): the best point — the cheapest premium that fills about as fast as the fastest
+Owner (screenshot of search P3010, BANKNIFTY monthly CE ₹750 picked): "don't include the premium which gives more gain … I need the best premium
+which fills fast … how many seconds to fill … 300 to 500 is better for BN … some best point to identify the premium". Profit was already out;
+₹750 won by liquidity alone (100 lots: ₹525 2 min 3 s … ₹600 1 min 58 s … ₹750 2 min 0 s — every premium from ₹525 up fills in ~2 minutes,
+the last few seconds are noise). `pfmarket.choose` now: among the premiums passing the most of the two checks (tracks the index, no stop
+hunting — `gates`), the fastest fill time (`secs` = 60 × lots ÷ the median minute's lots), then the CHEAPEST premium within `FILL_TOL` 10 % of
+it (`rec[key]["fastest"]`); no fill time anywhere (thin GOLD / SILVER) → the most minutes with a trade. P3010 again: CE ₹525 (2 min 3 s; the
+fastest ₹750 2 min 0 s), PE ₹500 (2 min 4 s; ₹600 1 min 55 s). Report: `fill` ("100 lots fill in 2 min 3 s", `pfmarket.dur`) under the big
+premium (`#pfa-fillt`) and `why` saying the fastest premium and its time; dashboard cells show "10 lots in 13 s" (`.pfa-cfill`, summary
+`fill` / `ref_lots`). The dashboard's own picks are for its reference lots (10): with few lots many premiums fill at once, so the cheaper one
+wins (NIFTY weekly ₹60, under a second) — the form gives the answer for the owner's own lots. Tests: `pf_knee.py` (P3010's search, the rule
+checked row by row), `pfapp_ui.py` (47 pass).

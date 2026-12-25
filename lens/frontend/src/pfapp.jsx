@@ -18,6 +18,8 @@ const day = d => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", 
 const countOf = (a, b, s) => (a > 0 && b > a && s > 0 ? Math.floor((b - a) / s + 1e-9) + 1 : 0);
 
 const live = (s, k) => s[k] && !((s.cells[`${k}_CE`] || {}).stopped || (s.cells[`${k}_PE`] || {}).stopped);   // a stopped expiry = none now
+const dur = x => x == null ? "—" : x < 1 ? "under 1 s" : x < 60 ? `${Math.round(x)} s` : x >= 3600 ? "over 1 h"
+  : `${Math.floor(Math.round(x) / 60)} min${Math.round(x) % 60 ? ` ${Math.round(x) % 60} s` : ""}`;          // seconds in words (pfmarket.dur)
 function Cell({ s, has, busy, onOpen, id }) {
   if (s && s.stopped) return <span className="pfa-na pfa-stop" id={id} title={s.why || ""}>No weekly now<small>stopped {monYr(s.stopped)}</small></span>;
   if (!has) return <span className="pfa-na">—</span>;
@@ -27,6 +29,7 @@ function Cell({ s, has, busy, onOpen, id }) {
   return (<button type="button" className="pfa-cell" id={id} onClick={onOpen} title={tip}>
     <b>{rupee(s.best)}</b>
     <span className="pfa-dots" aria-label={`${s.ok} of ${n} checks pass`}>{Array.from({ length: n }, (_, k) => <i key={k} className={k < s.ok ? "y" : ""}/>)}<small>{s.ok}/{n}</small></span>
+    {s.secs != null && <small className="pfa-cfill" title={s.fill || ""}>{s.ref_lots ? `${s.ref_lots} lots` : "fills"} in {dur(s.secs)}</small>}
     {s.ended && <em>ended {monYr(s.to)}</em>}</button>);
 }
 
@@ -195,6 +198,7 @@ export function PfReport({ rep }) {
       <div className="pfa-hero-l">
         <span className="pfa-eyebrow">{rep.idx} · {rep.label} · {rep.side === "sell" ? "sell" : "buy"}</span>
         <b className="pfa-big" id="pfa-big">{rupee(rep.best)}</b>
+        {rep.fill && <span className="pfa-fillt" id="pfa-fillt">{rep.fill}</span>}
         <span className="muted small">the best premium now · latest six months</span>
         <span className="pfa-hist">Over all history: <b id="pfa-whole">{rupee(rep.best_whole)}</b></span>
         {rep.ended && <span className="chip wait" id="pfa-ended">{rep.kname} options ended {monYr(rep.to)}</span>}</div>

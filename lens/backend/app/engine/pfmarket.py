@@ -8,8 +8,9 @@ No quant here: the market itself. For one script, one expiry kind (weekly = the 
 nearest monthly) and each side (CE, PE), the Rust scan (core.prem_scan, prem.rs) reads every stored strike's every minute of every stored day →
 per premium band (the candidates ± half a step) and per strike place (ATM ± 40): lots traded a minute (median and a slow minute), minutes with a
 trade, OI, how the premium moved with the index and the futures (correlation, ₹ per 100 points as the index rises / falls, stuck minutes).
-The best premium = the most liquid one that also follows the index (≥ 70 %) and does not hunt the stop loss (falls ≤ 1.1× as fast as it
-rises) — owner 2026-12-25: "the more liquid is the best, not the profit". No profit or value part. Marks shown:
+The best premium = among those that follow the index (≥ 70 %) and do not hunt the stop loss (falls ≤ 1.1× as fast as it rises), the
+CHEAPEST that fills your lots within 10 % of the fastest fill time (owner 2026-12-25: "the best premium which fills fast"; past that point a
+dearer premium fills no faster). No profit or value part. Marks shown:
   fills   lots that trade in an average minute (median minute's lots × minutes with a trade) ÷ the most liquid premium tried's = the score
   tracks  the index and futures correlation × (1 − stuck minutes), 50 % → 90 %
   stops   falls ÷ rises: how much faster it falls when the index turns against a buyer than it rises when it helps (0.9× full … 1.3× none);
@@ -31,6 +32,7 @@ MAX_VALUES = 200
 FILL_HEAD, TRACK_LO, TRACK_HI, HUNT_GOOD, HUNT_BAD = 20.0, 50.0, 90.0, 0.9, 1.3
 W = {"fill": 0.5, "track": 0.25, "hunt": 0.25}      # owner 2026-12-25: "the more liquid is the best, not the profit" — liquidity leads, no value / profit part
 OK_TRADED, OK_SECS, OK_CORR, OK_RATIO = 50.0, 60.0, 50.0, 1.10
+FILL_TOL = 0.10                                     # the best point: the cheapest premium that fills within 10 % of the fastest one
 OK_TRACK = 70.0                                     # "Tracks the index": moves with it at least 70 % (a gate for the best premium)
 MIN_DAYS, STALE_DAYS = 60, 31
 KINDS = (("weekly", "current_week"), ("monthly", "current_month"))
@@ -176,8 +178,35 @@ def choose(rows, ref_lots, per="recent"):
         r[key]["score"] = round(100 * parts["fill"], 1)            # the score = liquidity against the most liquid premium tried
         r[key]["pool"] = True
     # the best = the most liquid premium among those that follow the index and do not hunt the stop loss (both checks; else one; else any)
-    # (thin markets — GOLD / SILVER options — trade nothing in the median minute: then the share of minutes with a trade decides)
-    return max(pool, key=lambda r: (r[key]["gates"], flow(r[key]["raw"]), r[key]["raw"]["traded"] or 0, -r["premium"])), tier
+    # the best point (owner 2026-12-25: "the best premium which fills fast … 300 to 500 itself is better for BN, not 700"): among the premiums
+    # passing the most checks, the fastest fill time, then the CHEAPEST premium that fills within FILL_TOL of it — past that point a dearer
+    # premium fills no faster (BANKNIFTY monthly CE, 100 lots: ₹525 2 min 3 s … ₹750 2 min 0 s → ₹525). No profit, no value.
+    g = max(r[key]["gates"] for r in pool)
+    top_g = [r for r in pool if r[key]["gates"] == g]
+    timed = [r for r in top_g if r[key]["raw"]["secs"] is not None]
+    if timed:
+        fast = min(timed, key=lambda r: (r[key]["raw"]["secs"], r["premium"]))
+        near = [r for r in timed if r[key]["raw"]["secs"] <= fast[key]["raw"]["secs"] * (1 + FILL_TOL)]
+        rec = min(near, key=lambda r: r["premium"])
+        rec[key]["fastest"] = [fast["premium"], fast[key]["raw"]["secs"]]
+        return rec, tier
+    # thin markets (GOLD / SILVER options trade nothing in the median minute): the share of minutes with a trade decides
+    return max(top_g, key=lambda r: (flow(r[key]["raw"]), r[key]["raw"]["traded"] or 0, -r["premium"])), tier
+
+
+def dur(secs):
+    """seconds in words: 0.4 → "under a second", 45 → "45 s", 123 → "2 min 3 s", 4000 → "over an hour"
+    """
+    if secs is None:
+        return "—"
+    if secs < 1:
+        return "under a second"
+    if secs < 60:
+        return f"{secs:.0f} s"
+    if secs >= 3600:
+        return "over an hour"
+    m, x = divmod(int(round(secs)), 60)
+    return f"{m} min {x} s" if x else f"{m} min"
 
 
 def _n(v):
@@ -262,11 +291,32 @@ def analyse(mk, idx, lot, kinds=None, cps=("CE", "PE"), rng=None, ref_lots=10.0,
                        "values": vals, "rows": rows, "places": places, "best": rec["premium"] if rec else None, "tier": tier,
                        "best_whole": recw["premium"] if recw else None, "checks": checks(rec, ref_lots, side) if rec else None,
                        "score": rec["best"]["score"] if rec else None, "parts": rec["best"]["parts"] if rec else None,
-                       "why": {1: "Fills your lots within a minute, trades most minutes and moves with the index — the most liquid premium that also follows the index and does not hunt the stop loss.",
-                               2: "No premium filled your lots within a minute — this one moves with the index and has the best balance of the rest.",
-                               3: "No premium moved with the index at least half the time — this is the best of what is there."}.get(tier, "")}
+                       "fill": _fill_words(rec, ref_lots), "why": _why(rec, ref_lots, tier)}
                 out.append(rep)
     return out
+
+
+def _fill_words(rec, ref_lots):
+    b = (rec or {}).get("best", {}).get("raw") or {}
+    return f"{ref_lots:g} lot{'s' if ref_lots != 1 else ''} fill in {dur(b.get('secs'))}" if b.get("secs") is not None else None
+
+
+def _why(rec, ref_lots, tier):
+    """one plain line: how fast it fills and why not a dearer premium"""
+    if not rec:
+        return ""
+    b, f = rec["best"]["raw"], rec["best"].get("fastest")
+    lots = f"{ref_lots:g} lot{'s' if ref_lots != 1 else ''}"
+    if b.get("secs") is None:
+        return "Too little trading at every premium to time a fill — this one trades in the most minutes."
+    t = f"Fills your {lots} in {dur(b['secs'])}"
+    if f and f[0] != rec["premium"]:
+        t += f" — the fastest premium, ₹{f[0]:g}, takes {dur(f[1])}, so paying more fills no faster"
+    elif f:
+        t += " — the fastest of all the premiums tried"
+    t += ". It moves with the index and does not hunt the stop loss." if rec["best"].get("gates") == 2 else \
+         ". It passes one of the two other checks — the others pass fewer." if rec["best"].get("gates") == 1 else ". No premium passes the other checks."
+    return t + ("" if tier != 3 else " No premium moves with the index at least half the time.")
 
 
 def summary_of(rep):
@@ -276,5 +326,5 @@ def summary_of(rep):
     r = next(x for x in rep["rows"] if x["premium"] == rep["best"])
     b = r["best"]["raw"]
     return {"best": rep["best"], "best_whole": rep["best_whole"], "score": rep["score"], "tier": rep["tier"], "ended": rep["ended"], "to": rep["to"],
-            "lpm": b["lpm"], "secs": b["secs"], "corr": b["corr"], "corr_f": b["corr_f"], "ratio": b["ratio"], "lev": b["lev"],
+            "lpm": b["lpm"], "secs": b["secs"], "fill": rep.get("fill"), "ref_lots": rep.get("ref_lots"), "corr": b["corr"], "corr_f": b["corr_f"], "ratio": b["ratio"], "lev": b["lev"],
             "ok": sum(1 for c in rep["checks"] or [] if c["ok"]), "n": len(rep["checks"] or [])}
