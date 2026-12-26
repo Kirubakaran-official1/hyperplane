@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 
-from . import auto as A, core, genmut as G, optimise as O, sweep
+from . import auto as A, core, genestore as GS, genmut as G, optimise as O, sweep
 from .sim import Run, reads_legs
 from .strategy import Invalid, _clock_seconds, normalize
 
@@ -44,6 +44,9 @@ def _sigs():
     L.lc_gm_free.argtypes, L.lc_gm_free.restype = [p], None
     if hasattr(L, "lc_gm_targets"):
         L.lc_gm_targets.argtypes, L.lc_gm_targets.restype = [p, d, d], i
+    L.lc_gm_cap.argtypes, L.lc_gm_cap.restype = [p, C.c_double], None
+    if hasattr(L, "lc_gm_strong"):
+        L.lc_gm_strong.argtypes, L.lc_gm_strong.restype = [p, p, z], i
     L.lc_gm_eval.argtypes, L.lc_gm_eval.restype = [p, p, p, z, z, p, p, p], i
     L.lc_gm_opt.argtypes, L.lc_gm_opt.restype = [p, i, i64], None
     L.lc_gm_stats.argtypes, L.lc_gm_stats.restype = [p, p], None
@@ -84,18 +87,37 @@ def _genes_chunk(ks, P=None):
         n = normalize(s)
     except Invalid:
         return {}
-    r = Run(n, P.mk, P.lot)
     lo, hi = P._lohi
-    out = {}
+    out, keys = {}, {}
+    if P._store and len(n["cases"][0]["entry"]["terms"]) == len(ks):
+        inds = {x["id"]: x for x in n["indicators"]}
+        for j, k in enumerate(ks):                                 # the stored library first (2026-12-25: genestore.py)
+            keys[j] = GS.key_of(n["cases"][0]["entry"]["terms"][j]["left"], inds, P.mk)
+            b = P._bslot.get(k)
+            g = GS.read(P._store, keys[j], (lo, hi), P.DN, b is not None)
+            if g is not None:
+                P._gmap[k * P.DN:(k + 1) * P.DN] = g[1]
+                if b is not None:
+                    P._bmap[b * P.DN * 8:(b + 1) * P.DN * 8] = g[2]
+                out[k] = g[0]
+        if len(out) == len(ks):
+            return out
+    if out:                                                        # (some were stored: only the others are worked out)
+        have_ = dict(out)
+        have_.update(_genes_chunk([k for k in ks if k not in out], P))
+        return have_
+    r = Run(n, P.mk, P.lot)
     for j, k in enumerate(ks):
         v = np.asarray(r.operand(n["cases"][0]["entry"]["terms"][j]["left"]), np.float64)
         if v.shape[0] != P.DN:
             continue
         lv = G.levels_of(v[lo:hi])
-        P._gmap[k * P.DN:(k + 1) * P.DN] = GmPlan.bucket(v, lv).tobytes()
+        P._gmap[k * P.DN:(k + 1) * P.DN] = GmPlan.bucket(v, lv, n["cases"][0]["entry"]["terms"][j]["op"] == "at_or_above").tobytes()
         b = P._bslot.get(k)
         if b is not None:                                          # (in the formulas' bank: its float64 values too, exactly as read)
             P._bmap[b * P.DN * 8:(b + 1) * P.DN * 8] = np.ascontiguousarray(v, np.float64).tobytes()
+        if j in keys:
+            GS.write(P._store, keys[j], (lo, hi), lv, P._gmap[k * P.DN:(k + 1) * P.DN], v if b is not None else None)
         out[k] = lv
     return out
 
@@ -218,6 +240,7 @@ class GmPlan:
         bare["indicators"] = [x for x in bare.get("indicators") or [] if x["id"] in keep_ids]
         self._gbase = bare
         self._bank_pick()
+        self._store = GS.folder(self.mk)
         lv_of = self._genes_run([list(range(j, min(ng, j + 16))) for j in range(0, ng, 16)], cores)
         self.gbytes, self.glevels = [], []
         for k, g in enumerate(self.genes):
@@ -230,6 +253,8 @@ class GmPlan:
             self.glevels.append(lv)
             self.gbytes.append(np.frombuffer(self._gmap, np.uint8, self.DN, k * self.DN))
         self.tm["genes"] = _t.monotonic() - t5
+        if self._store:
+            GS.tidy(self._store)
         if any(len(lv) > 31 for lv in self.glevels):
             raise Unsupported("a gene with more than 31 levels")
         ok = [k for k, b in enumerate(self.gbytes) if b is not None and b.shape[0] == D * N]
@@ -259,6 +284,15 @@ class GmPlan:
             if not hasattr(L, "lc_gm_targets"):
                 raise Unsupported("the goal targets need the newer core")
             L.lc_gm_targets(self.h, float(tg.get("trades") or 0.0), float(tg["kelly"]) if "kelly" in tg else float("nan"))
+        if getattr(gm, "t_cap", 0):
+            L.lc_gm_cap(self.h, float(gm.t_cap))
+        sg = getattr(gm, "strong", None)
+        if sg:                                                      # the pass-all score + the stepped search (2026-12-25)
+            if not hasattr(L, "lc_gm_strong"):
+                raise Unsupported("the pass-all score needs the newer core")
+            v = np.array(sg, np.float64)
+            if L.lc_gm_strong(self.h, _a(v), len(v)) != 0:
+                raise Unsupported("the pass-all score could not be set")
         self.width = P.width + (3 if getattr(gm, "corr_on", False) else 2)
         self._finfo = {}
         self._bank_setup()
@@ -522,12 +556,13 @@ class GmPlan:
         return out
 
     @staticmethod
-    def bucket(v, lv):
-        """one byte a minute: the levels below the value (low 5 bits) · equal to a level (bit 5) · 255 = NaN"""
+    def bucket(v, lv, incl=False):
+        """one byte a minute: the levels below the value (low 5 bits) · equal to a level (bit 5) · 255 = NaN. incl: "Is Above" passes on an
+        equal value too (Aroon read directly, strategy._aroon_equal): a value on a level is stored as just above it — "Is Below" stays strict"""
         L_ = np.asarray(lv, np.float64)
         a = np.searchsorted(L_, v, side="left")
         b = np.searchsorted(L_, v, side="right")
-        out = (a.astype(np.uint8) | ((b > a).astype(np.uint8) << 5))
+        out = b.astype(np.uint8) if incl else (a.astype(np.uint8) | ((b > a).astype(np.uint8) << 5))
         out[~np.isfinite(v)] = 255
         return np.ascontiguousarray(out, np.uint8)
 

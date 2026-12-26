@@ -175,6 +175,140 @@ pub fn eval_prog(prog: &[(u8, f64)], bank: &[*const f64], m: usize, out: &mut Ve
     Ok(())
 }
 
+/// 2026-12-25 (owner: "too much time for the math"): one new formula worked out in pieces of PIECE minutes. Whole arrays (three of 10 MB a
+/// formula, made and copied) took one core ~4 ms but sixteen cores ~66 ms each — they waited for the memory; a piece stays in the core's
+/// own cache. The same operations on the same numbers, element by element (form_unit: every byte and level = the whole-array way)
+const PIECE: usize = 2048;
+
+/// eval_prog for the minutes at … at + n (n ≤ PIECE) → the values' place (a register or the bank's own array)
+fn eval_piece(prog: &[(u8, f64)], bank: &[*const f64], at: usize, n: usize, regs: &mut [Box<[f64; PIECE]>]) -> Result<*const f64, i32> {
+    let mut st = [Src::N(0.0); 16];
+    let mut d = 0usize;
+    for &(k, v) in prog {
+        match k {
+            0 | 1 => {
+                if d >= regs.len().min(16) || (k == 0 && v as usize >= bank.len()) {
+                    return Err(-3);
+                }
+                st[d] = if k == 1 { Src::N(v) } else { Src::P(unsafe { bank[v as usize].add(at) }) };
+                d += 1;
+            }
+            2 => {
+                if d < 2 {
+                    return Err(-3);
+                }
+                let (a, b) = (st[d - 2], st[d - 1]);
+                d -= 1;
+                st[d - 1] = if let (Src::N(x), Src::N(y)) = (a, b) {
+                    Src::N(op(v as u8, x, y))
+                } else {
+                    let out = regs[d - 1].as_mut_ptr(); // (may be a's own register: each element is read before it is written)
+                    run_op(v as u8, a, b, out, n);
+                    Src::P(out)
+                };
+            }
+            _ => return Err(-3),
+        }
+    }
+    if d != 1 {
+        return Err(-3);
+    }
+    Ok(match st[0] {
+        Src::P(p) => p,
+        Src::N(x) => {
+            regs[0][..n].fill(x);
+            regs[0].as_ptr()
+        }
+    })
+}
+
+/// what a thread keeps between formulas
+pub struct Pieces {
+    regs: Vec<Box<[f64; PIECE]>>,
+    s: Vec<f64>,
+}
+
+impl Pieces {
+    pub fn new() -> Pieces {
+        Pieces { regs: (0..16).map(|_| Box::new([0.0; PIECE])).collect(), s: Vec::with_capacity(1 << 17) }
+    }
+
+    /// = levels(values[lo..hi]) of a program: the finite values counted, then every stride-th of them taken (stride from the count: guessed
+    /// from the range's length, taken again when the count says another)
+    fn levels(&mut self, prog: &[(u8, f64)], bank: &[*const f64], lo: usize, hi: usize) -> Result<Option<Vec<f64>>, i32> {
+        let of = |n: usize| ((n + 65_535) / 65_536).max(1);
+        let mut stride = of(hi.saturating_sub(lo));
+        loop {
+            self.s.clear();
+            let (mut n, mut at) = (0usize, lo);
+            while at < hi {
+                let k = PIECE.min(hi - at);
+                let v = unsafe { slice::from_raw_parts(eval_piece(prog, bank, at, k, &mut self.regs)?, k) };
+                let fin: u64 = v.iter().map(|x| x.is_finite() as u64).sum();
+                if fin as usize == k {
+                    let mut i = (stride - n % stride) % stride;
+                    while i < k {
+                        self.s.push(v[i]);
+                        i += stride;
+                    }
+                    n += k;
+                } else if fin > 0 {
+                    for &x in v {
+                        if x.is_finite() {
+                            if n % stride == 0 {
+                                self.s.push(x);
+                            }
+                            n += 1;
+                        }
+                    }
+                }
+                at += k;
+            }
+            if n < 50 {
+                return Ok(None);
+            }
+            if of(n) == stride {
+                return Ok(levels_of(&mut self.s));
+            }
+            stride = of(n);
+        }
+    }
+
+    /// = bucket(values, lv) of a program over m minutes, into out
+    fn bucket(&mut self, prog: &[(u8, f64)], bank: &[*const f64], lv: &[f64], out: &mut [u8]) -> Result<(), i32> {
+        let mut c = [0u64; PIECE];
+        let mut at = 0;
+        while at < out.len() {
+            let k = PIECE.min(out.len() - at);
+            let v = unsafe { slice::from_raw_parts(eval_piece(prog, bank, at, k, &mut self.regs)?, k) };
+            c[..k].fill(0);
+            for &l in lv {
+                for (a, &x) in c[..k].iter_mut().zip(v) {
+                    *a = (*a + (l < x) as u64) | ((l == x) as u64) << 5; // (two levels may be the same number: "equal" once)
+                }
+            }
+            for ((o, &a), &x) in out[at..at + k].iter_mut().zip(&c[..k]).zip(v) {
+                *o = if x.is_nan() { 255 } else { a as u8 };
+            }
+            at += k;
+        }
+        Ok(())
+    }
+
+    /// a formula's levels (lv: known already) and its bytes → (levels, dead)
+    pub fn work(&mut self, prog: &[(u8, f64)], bank: &[*const f64], lo: usize, hi: usize, lv: Option<&[f64]>, out: &mut [u8]) -> Result<(Vec<f64>, bool), i32> {
+        let (l, dead) = match lv {
+            Some(l) => (l.to_vec(), false), // (a known formula's "dead" is known too)
+            None => match self.levels(prog, bank, lo, hi)? {
+                Some(l) => (l, false),
+                None => (vec![0.0], true),
+            },
+        };
+        self.bucket(prog, bank, &l, out)?;
+        Ok((l, dead))
+    }
+}
+
 impl Form {
     pub fn eval(&self, bank: &[*const f64], m: usize, out: &mut Vec<f64>) -> Result<(), i32> {
         eval_prog(&self.prog, bank, m, out)
@@ -399,11 +533,16 @@ pub fn levels(v: &[f64]) -> Option<Vec<f64>> {
     }
     let stride = (n + 65_535) / 65_536;
     let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).step_by(stride).collect();
+    levels_of(&mut s)
+}
+
+/// levels() of the finite values taken (s: reordered)
+fn levels_of(s: &mut [f64]) -> Option<Vec<f64>> {
     // (2026-12-20 profile: the full sort of up to 65,536 values per new formula was ~7 % of the genetic mutation) — the same answer
     // without it: the distinct values kept in the order met (= the stable sort's first of each equal run, so −0 / 0 as before), sorted
     // when ≤ 4; else only the order statistics the 10 … 90 % points read, by selection (a level is nice(), which reads −0 as 0)
     let mut u: Vec<f64> = Vec::with_capacity(5);
-    for &x in &s {
+    for &x in s.iter() {
         if !u.iter().any(|&y| y == x) {
             u.push(x);
             if u.len() > 4 {
@@ -495,6 +634,7 @@ pub struct FormTab {
     pub f: Vec<FEntry>,
     by_key: HashMap<Vec<u64>, u32>,
     pub bytes: usize,
+    free: Vec<Box<[u8]>>, // the bytes let go, written again by the next formulas (new memory costs the threads more than the sums)
     pub cap: usize,
     pub tick: u64,
     pub computed: i64,
@@ -513,6 +653,7 @@ impl FormTab {
             f: Vec::new(),
             by_key: HashMap::new(),
             bytes: 0,
+            free: Vec::new(),
             cap: 1 << 30,
             tick: 0,
             computed: 0,
@@ -759,33 +900,37 @@ impl FormTab {
         }
         let bank: Vec<usize> = self.bank.ptrs.iter().map(|&p| p as usize).collect();
         let (m, lo, hi) = (self.m, self.lo.min(self.m), self.hi.min(self.m));
+        let mut room: Vec<std::sync::Mutex<Option<Box<[u8]>>>> = Vec::with_capacity(todo.len());
+        for _ in 0..todo.len() {
+            room.push(std::sync::Mutex::new(self.free.pop()));
+        }
+        let room_r = &room;
+        let known: Vec<Option<&[f64]>> = todo.iter().map(|&i| Some(&self.f[i as usize].lv[..]).filter(|l| !l.is_empty())).collect();
         let progs: Vec<&[(u8, f64)]> = todo.iter().map(|&i| &self.f[i as usize].prog[..]).collect();
         let next = AtomicI64::new(0);
         let err = AtomicI64::new(0);
         let mut got: Vec<(usize, Vec<f64>, Box<[u8]>, bool)> = Vec::with_capacity(todo.len());
-        let (progs_r, bank_r, next_r, err_r) = (&progs, &bank, &next, &err);
+        let (progs_r, bank_r, next_r, err_r, known_r) = (&progs, &bank, &next, &err, &known);
         std::thread::scope(|sc| {
             let mut hs = Vec::new();
             for _ in 0..threads.max(1).min(todo.len()) {
                 hs.push(sc.spawn(move || {
                     let bp: Vec<*const f64> = bank_r.iter().map(|&p| p as *const f64).collect();
                     let mut out = Vec::new();
-                    let mut v = Vec::with_capacity(m);
+                    let mut w = Pieces::new();
                     loop {
                         let j = next_r.fetch_add(1, Ordering::Relaxed) as usize;
                         if j >= progs_r.len() || err_r.load(Ordering::Relaxed) != 0 {
                             return out;
                         }
-                        if let Err(e) = eval_prog(progs_r[j], &bp, m, &mut v) {
-                            let _ = err_r.compare_exchange(0, e as i64, Ordering::SeqCst, Ordering::SeqCst);
-                            return out;
+                        let mut b = room_r[j].lock().unwrap().take().unwrap_or_else(|| vec![0u8; m].into_boxed_slice());
+                        match w.work(progs_r[j], &bp, lo, hi.max(lo), known_r[j], &mut b) {
+                            Ok((lv, dead)) => out.push((j, lv, b, dead)),
+                            Err(e) => {
+                                let _ = err_r.compare_exchange(0, e as i64, Ordering::SeqCst, Ordering::SeqCst);
+                                return out;
+                            }
                         }
-                        let (lv, dead) = match levels(&v[lo..hi.max(lo)]) {
-                            Some(l) => (l, false),
-                            None => (vec![0.0], true),
-                        };
-                        let b = bucket(&v, &lv);
-                        out.push((j, lv, b, dead));
                     }
                 }));
             }
@@ -813,6 +958,20 @@ impl FormTab {
             self.bytes += m;
         }
         Ok(())
+    }
+
+    /// (tests) the formulas worked out in pieces = the whole-array way, byte for byte and level for level → how many differ
+    pub fn check(&self) -> usize {
+        let (lo, hi) = (self.lo.min(self.m), self.hi.min(self.m));
+        let mut v = Vec::new();
+        self.f.iter().filter(|e| e.bytes.is_some()).filter(|e| {
+            if eval_prog(&e.prog, &self.bank.ptrs, self.m, &mut v).is_err() {
+                return true;
+            }
+            let (lv, dead) = levels(&v[lo..hi.max(lo)]).map_or((vec![0.0], true), |l| (l, false));
+            let same = lv.len() == e.lv.len() && lv.iter().zip(&e.lv).all(|(a, b)| a.to_bits() == b.to_bits()) && dead == e.dead;
+            !same || bucket(&v, &e.lv)[..] != e.bytes.as_ref().unwrap()[..]
+        }).count()
     }
 
     /// a resumed search (pause, owner 2026-12-05): these formulas' levels from the paused search's journal (by content hash) — their
@@ -867,7 +1026,9 @@ impl FormTab {
             if self.bytes <= self.cap / 10 * 7 {
                 break;
             }
-            self.f[i as usize].bytes = None;
+            if let Some(b) = self.f[i as usize].bytes.take() {
+                self.free.push(b);
+            }
             self.bytes -= self.m;
         }
     }

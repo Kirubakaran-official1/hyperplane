@@ -44,7 +44,7 @@ OWN = {                                  # table → the condition that makes a 
     "live_checks": f"account_id IN (SELECT id FROM live_accounts WHERE user_id = {UID_SQL})",
 }
 EXTRA_OWN = {}                           # tables added later (the Inbox, phones) register here before init_db runs
-CLOSED = ("pf_caps", "lens_push_keys", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
+CLOSED = ("pf_caps", "lens_push_keys", "lens_totp", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
           "upstox_settings", "upstox_oauth",
           # the access manager (2026-12-24): read by the owner login only (main.current, the admin routes)
           "lens_modules", "lens_permissions", "lens_roles", "lens_role_permissions", "lens_user_roles", "lens_user_permissions")   # never readable by lens_web

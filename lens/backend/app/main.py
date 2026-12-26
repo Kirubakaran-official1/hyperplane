@@ -226,6 +226,14 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'-]{1,59}$")
 PHONE_RE = re.compile(r"^\+\d{1,4} \d{6,13}$")
 BAD_SIGNIN = "The email, password or code is not correct."
+TOTP_BROKEN = "Your authenticator has to be set up again — ask your Lens administrator for a new key."
+
+
+def _totp(c, uid, p):
+    try:
+        return _users.totp_of(c, uid, p)
+    except _users.TotpUnreadable:
+        raise HTTPException(403, TOTP_BROKEN)
 
 
 class LoginIn(Model):
@@ -292,7 +300,7 @@ def login(body: LoginIn, request: Request, response: Response):
         elif not p or not u or not good or u["status"] != "approved":
             _bad(c, request, u, email, "wrong password" if u else "not in lens/.env")
             fail = HTTPException(401, BAD_SIGNIN)
-        elif p["totp"]:
+        elif _totp(c, u["id"], p):
             _log(c, request, u, email, False, "password right — authenticator code asked")
             out = {"code": True, "ticket": _ticket().dumps({"u": u["id"], "v": u["session_ver"]})}
         else:                                     # (only LENS_ALLOW_NO_TOTP=1 accounts — the laptop's test accounts)
@@ -322,13 +330,14 @@ def login_code(body: CodeIn, request: Request, response: Response):
         u = c.execute("SELECT id, email, name, status, session_ver, totp_last, locked_until > now() AS locked FROM lens_users WHERE id = %s "
                       "FOR UPDATE", (t["u"],)).fetchone()
         p = _users.get(u["email"]) if u else None
-        if not u or not p or not p["totp"] or u["status"] != "approved" or u["session_ver"] != t.get("v"):
+        key = _totp(c, u["id"], p) if p else ""
+        if not u or not p or not key or u["status"] != "approved" or u["session_ver"] != t.get("v"):
             fail = HTTPException(401, "Please enter your password again.")
         elif u["locked"]:
             _log(c, request, u, u["email"], False, "locked")
             fail = HTTPException(401, f"Too many wrong tries. Please wait {LOCK_MINUTES} minutes and try again.")
         else:
-            step = _users.totp_step(p["totp"], body.code, u["totp_last"])
+            step = _users.totp_step(key, body.code, u["totp_last"])
             if not step:
                 _bad(c, request, u, u["email"], "wrong or used authenticator code")
                 fail = HTTPException(401, "The code is not correct — enter the newest 6-digit code from your authenticator app.")
@@ -388,6 +397,67 @@ def account_sessions_end(body: SessionsEndIn, u=Depends(current)):
             n = c.execute("UPDATE lens_sessions SET ended_at = now(), ended_why = 'signed out from another device' WHERE user_id = %s "
                           "AND ended_at IS NULL AND left(sid_hash, 16) = %s", (u["id"], body.id)).rowcount
     return {"ended": n}
+
+
+# ── change the authenticator (owner 2026-12-25): the password again → a new key (nothing changes yet) → the first code from it → it is the
+# key, every other device is signed out. The old code is not asked: the usual reason is that the old phone or its entry is gone ──
+TOTP_NEW_SECONDS = 600
+
+
+class TotpStartIn(Model):
+    password: str = Field(max_length=200)
+
+
+class TotpSetIn(Model):
+    ticket: str = Field(max_length=800)
+    code: str = Field(pattern=r"^\d{6}$")
+
+
+def _totp_ticket():
+    return URLSafeTimedSerializer(SECRET, salt="lens-totp-new")
+
+
+@app.post("/api/account/totp/start")
+def account_totp_start(body: TotpStartIn, request: Request, response: Response, u=Depends(current)):
+    _rate("totp-start", str(u["id"]), 5, 900)
+    p, fail = _users.get(u["email"]), None
+    with pool.connection() as c:
+        r = c.execute("SELECT id, email, locked_until > now() AS locked FROM lens_users WHERE id = %s", (u["id"],)).fetchone()
+        if r["locked"]:
+            fail = HTTPException(403, f"Too many wrong tries. Please wait {LOCK_MINUTES} minutes and try again.")
+        elif not p or not verify_password(body.password, p["hash"]):
+            _bad(c, request, r, u["email"], "wrong password — change authenticator")
+            fail = HTTPException(403, "The password is not correct.")
+    if fail:                                      # (raised after the block, so the wrong try is counted)
+        raise fail
+    key = _users.new_key()
+    response.headers["cache-control"] = "no-store"
+    return {"key": key, "seconds": TOTP_NEW_SECONDS,
+            "uri": f"otpauth://totp/{urllib.parse.quote('Lens:' + u['email'])}?secret={key}&issuer=Lens&digits=6&period=30",
+            "ticket": _totp_ticket().dumps({"u": u["id"], "s": u["sid_hash"], "k": key})}
+
+
+@app.post("/api/account/totp")
+def account_totp_set(body: TotpSetIn, request: Request, u=Depends(current)):
+    _rate("totp-set", str(u["id"]), 10, 900)
+    try:
+        t = _totp_ticket().loads(body.ticket, max_age=TOTP_NEW_SECONDS)
+    except (BadSignature, SignatureExpired):
+        raise HTTPException(422, "That took too long — please start again.")
+    if t.get("u") != u["id"] or t.get("s") != u["sid_hash"]:
+        raise HTTPException(422, "Please start again on this device.")
+    step = _users.totp_step(t["k"], body.code, 0)
+    if not step:
+        raise HTTPException(422, "The code is not correct — enter the newest 6-digit code of the new Lens entry.")
+    p = _users.get(u["email"])
+    with pool.connection() as c:
+        c.execute("SELECT 1 FROM lens_users WHERE id = %s FOR UPDATE", (u["id"],))
+        _users.set_totp(c, u["id"], p, t["k"])
+        c.execute("UPDATE lens_users SET totp_last = %s WHERE id = %s", (step, u["id"]))        # (this code cannot sign in as well)
+        n = c.execute("UPDATE lens_sessions SET ended_at = now(), ended_why = 'authenticator changed' WHERE user_id = %s "
+                      "AND ended_at IS NULL AND sid_hash <> %s", (u["id"], u["sid_hash"])).rowcount
+        _log(c, request, u, u["email"], True, "authenticator changed")
+    return {"ok": True, "ended": n}
 
 
 # ── Lens Live (2026-12-10): the lens-live service's health and snapshot (inside the network only) — the admin sees the feeds, a person with
@@ -4779,6 +4849,7 @@ class SmartAllow(Model):                                              # the smar
     ind: bool = True
     math: bool = True
     math_side: str = Field("both", pattern="^(entry|exit|both)$")    # (owner 2026-12-05: Math in the Entry, the Exit or both)
+    more: bool = False                                                   # "More indicators" (2026-12-25): about 1,000 values to build from (genmut.more_pool)
     # owner 2026-12-05 ("only for Entry, or Exit, or both — default both; Exit = only the SL, TSL, target and the exit conditions"): what the
     # genetic mutation / optimization may change
     focus: str = Field("both", pattern="^(entry|exit|both)$")
@@ -4816,6 +4887,7 @@ class OptIn(Model):
     recent_pct: int = Field(20, ge=5, le=50)                             # the recent part for the fade tag: the last N % of the days
     no_fade: bool = True                                                 # "Still strong lately": only settings without a recent fade (owner 2026-11-27)
     focus: str | None = Field(None, pattern="^(trades|drawdown|profit|kelly)$")   # 2026-12-13 improve one thing, keep the rest (optimise.beat)
+    steps: bool = False                                                  # step by step with both engines (engine/steps.py, owner 2026-12-26)
     aim: str = Field("better", pattern="^(better|fade)$")               # the smart optimizer: better in every way · remove the fade (owner 2026-11-27)
     corr_refs: list[int] | None = Field(None, max_length=10)             # 2026-12-13 the non-correlated finder: the quants to stay uncorrelated with
     corr_target: float = Field(0.3, ge=0.0, le=0.9)                      # … at most this correlation of daily P&L (the ranked days)
@@ -4949,6 +5021,10 @@ def _smart_start(c, q, body, u, series=None):
            **({"tf_same": body.tf_same} if body.tf_same else {}),
            "aim": body.aim, **({"focus": body.focus} if body.focus else {}), **({"second": second} if second else {}),
            **({"goal_targets": body.goal_targets.model_dump()} if body.goal_targets else {})}
+    if body.steps and not body.corr_refs and not series:            # small steps, the two engines in turns, from this quant
+        if body.budget < 20_000:
+            raise HTTPException(422, "Step by step needs at least 20,000 settings")
+        job["method"], job["steps"] = "steps", True
     if body.corr_refs:                                              # owner 2026-12-13: "a non-correlated strategy against the quant … same segment and type"
         if not gm:
             raise HTTPException(422, "The non-correlated finder runs on the genetic mutation (it adds and removes indicators)")
@@ -4971,7 +5047,7 @@ def _smart_start(c, q, body, u, series=None):
         job.pop("focus", None)
         job["aim"] = "better"
     rid = c.execute("INSERT INTO bt_runs (kind, name, strategy, user_id, quant_id) VALUES ('optimise', %s, %s, %s, %s) RETURNING id",
-                    (f"{'For the portfolio' if series else 'Non-correlated' if body.corr_refs else 'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
+                    (f"{'For the portfolio' if series else 'Non-correlated' if body.corr_refs else 'Step by step' if job['method'] == 'steps' else 'Genetic mutation' if gm else 'Genetic'}: {q['name']}"[:80], json.dumps(job), u["id"], q["id"])).fetchone()["id"]
     return {"ok": True, "id": rid}
 
 

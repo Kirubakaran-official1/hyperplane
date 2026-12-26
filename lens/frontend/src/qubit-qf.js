@@ -40,13 +40,16 @@
   const opts = () => [...D.querySelectorAll("[role=option]")].filter(vis);
   const near = w => { const k = String(w || "").toLowerCase().split(" ")[0]; return opts().map(txt).filter(t => !k || t.toLowerCase().includes(k)).slice(0, 10).join(" | ") || "(menu shows nothing)"; };
   const pick = t => { const o = opts().find(e => txt(e) === t); if (o) o.click(); return !!o; };
+  // the same words written another way ("Number Of StopLoss Trails" / "Number Of Stop Loss Trails"): case and spaces aside, never between two digits
+  const flat = s => String(s).toLowerCase().replace(/(\d)\s+(?=\d)/g, "$1_").replace(/\s+/g, "");
+  const pickNear = t => { const o = opts().filter(e => flat(txt(e)) === flat(t)); if (o.length !== 1) return false; o[0].click(); return true; };
   const open = async el => { el.focus(); el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); el.click(); await until(() => opts().length, 600); };
   // a searchable box: the option whose text is exactly t (typing `word` first if the list needs it)
   const choose = async (el, t, word) => {
     if (!el) throw Error("no box for " + t);
     await open(el); if (pick(t)) { await sleep(90); return; }
     for (const w of [word, t]) { if (!w) continue; setv(el, String(w)); if (await until(() => pick(t), 900)) { await sleep(90); return; } }
-    if (word) { setv(el, String(word)); await until(() => opts().length, 900); }   // show what the list offers for the first word, for the fix
+    if (word) { setv(el, String(word)); await until(() => opts().length, 900); if (pickNear(t)) { await sleep(90); return; } }   // else show what the list offers for the first word, for the fix
     throw Error('option "' + t + '" not found. Options seen: ' + near(word || t));
   };
   const SAFE = /^(submit|deploy|live|paper trade|delete|delete all)$/i;
@@ -157,7 +160,9 @@
     const g = await until(() => { const d = dlg(); return d && inp(d, "Indicator Type") && d; });
     if (!g) throw Error("the Add Indicator dialog did not open");
     const cb = g.querySelector('button[aria-label="Clear indicator type"]'); if (cb) { cb.click(); await sleep(200); }
-    await choose(inp(g, "Indicator Type"), x.opt, x.search); await until(() => inp(g, "Name"), 1500); await sleep(120);
+    try { await choose(inp(g, "Indicator Type"), x.opt, x.search); }
+    catch (e) { if (!x.alt) throw e; await choose(inp(g, "Indicator Type"), x.alt, x.search); }          // the other text Qubit uses for it
+    await until(() => inp(g, "Name"), 1500); await sleep(120);
     // GUIDE UPDATE 2026-12-20: choosing PV fills Name with "previousValue" a moment later — wait for it, then the name replaces it
     if (x.pv) { await until(() => (inp(g, "Name") || {}).value, 1000); await sleep(80); }
     if (x.chart) clk(btnIn(g, x.chart), "chart " + x.chart);

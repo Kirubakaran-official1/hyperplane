@@ -35,8 +35,9 @@ _BARS, _PART, _CUR = {}, {}, [None, None]
 _NO_REUSE = bool(os.environ.get("LENS_NO_REUSE"))                 # (tests: every variant worked out from scratch)
 
 
-def bars(base, tf):
-    """base: (D, N, F) 1-minute fields → dict of (D * nb) bar arrays + the bar-end minute of each bar slot (each call gets its own copies)"""
+def bars(base, tf, share=False):
+    """base: (D, N, F) 1-minute fields → dict of (D * nb) bar arrays + the bar-end minute of each bar slot (each call gets its own copies;
+    share: the kept arrays themselves, not to be written to)"""
     if _NO_REUSE:
         return _bars(base, tf)
     k = (id(base), base.shape, tf)
@@ -46,6 +47,12 @@ def bars(base, tf):
         if len(_BARS) >= 8:
             _BARS.pop(next(iter(_BARS)))
         e = _BARS[k] = (base, out, nb)
+    if share:
+        ro = {}
+        for kk, v in e[1].items():
+            ro[kk] = v.view()
+            ro[kk].flags.writeable = False
+        return ro, e[2]
     return {kk: v.copy() for kk, v in e[1].items()}, e[2]
 
 
@@ -817,16 +824,62 @@ def compute(spec, base, days=None):
         _NDAY.reset(tok)
 
 
-def _compute(spec, base, days, typ, params, fn, tf, D, N):
-    b, nb = bars(base, tf)
+def compute_bars(spec, base, days, want):
+    """compute()'s outputs `want` ("out" or "out@k") before they are read into minutes: one value a candle of the indicator's interval —
+    the optimizer's grid keeps thousands of variants so, and its threads read them into minutes (core/src/sweep.rs slot_arr). Not for the
+    day-based types and the candle type (a k-minute candle has no value between its closes)"""
+    typ = spec["type"]
+    defaults, _, fn = CATALOGUE[typ]
+    tf, D, N = int(spec.get("tf", 1)), base.shape[0], base.shape[1]
+    tok = _NDAY.set(N)
+    try:
+        res = _values(spec, base, days, {**defaults, **(spec.get("params") or {})}, fn, tf, D, True)[0]
+    finally:
+        _NDAY.reset(tok)
+    return {w: _shift(res[w.split("@")[0]], int(w.split("@")[1])) if "@" in w else res[w] for w in want}
+
+
+# 2026-12-26 (owner: "move the indicator to Rust"): whole indicators on the core, many variants at once on its threads (core/src/indv.rs; the
+# formulas above stay the reference, indv_cmp.py holds the two equal); LENS_IV=0 = off. Aroon only as Quantman's
+IV = os.environ.get("LENS_IV", "1") != "0"
+
+
+def on_core(spec):
+    """does the core work this indicator out whole (else the formulas above)"""
+    return IV and _npx() and spec["type"] in _core.IV and spec.get("source") != "opt" and \
+        not (spec["type"] == "aroon" and os.environ.get("LENS_AROON") == "tv")
+
+
+def core_source(base, tf, chart, cap=600e6):
+    """a source's candles on the core, for compute_bars_many"""
+    b, _ = bars(base, tf, True)
+    return _core.Vars(heikin_ashi(b) if chart == "heikin_ashi" else b, cap)
+
+
+def compute_bars_many(src, specs, want, arrs, threads):
+    """compute_bars for many variants of one type on one source (core_source): the outputs `want` into the arrays at these addresses.
+    False = the core does not take them"""
+    typ = specs[0]["type"]
+    defaults, names, _ = CATALOGUE[typ]
+    outs = [(names.index(w.split("@")[0]), int(w.split("@")[1]) if "@" in w else 0) for w in want]
+    return src.run(typ, [{**defaults, **(x.get("params") or {})} for x in specs], outs, arrs, threads)
+
+
+def _values(spec, base, days, params, fn, tf, D, share=False):
+    """an indicator's outputs, one value a candle, and the candles a day"""
+    b, nb = bars(base, tf, share)
     if spec.get("chart") == "heikin_ashi":
         b = heikin_ashi(b)
     day_of_bar = np.repeat(np.arange(D), nb)
     _CUR[:] = [(id(base), base.shape, tf, spec.get("chart") or "candle"), base]
     try:
-        res = fn(b, params, day_of_bar, list(days) if days is not None else None)
+        return fn(b, params, day_of_bar, list(days) if days is not None else None), nb
     finally:
         _CUR[:] = [None, None]
+
+
+def _compute(spec, base, days, typ, params, fn, tf, D, N):
+    res, nb = _values(spec, base, days, params, fn, tf, D)
     out = {k: to_minutes(v, D, tf) for k, v in res.items()}
     for o, k in spec.get("agos") or []:
         out[f"{o}@{int(k)}"] = to_minutes(_shift(res[o], int(k)), D, tf)

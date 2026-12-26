@@ -18,6 +18,7 @@ the optimizer's grid on the Rust core (core/src/sweep.rs) — no Python per sett
 import ctypes as C
 import gc
 import itertools
+import json
 import math
 import mmap
 import multiprocessing as mp
@@ -29,6 +30,7 @@ import numpy as np
 
 from . import core, native
 from .sim import Run, reads_legs
+from .indicators import DAILY, compute_bars, compute_bars_many, core_source, on_core
 from .strategy import Invalid, normalize
 
 ON = os.environ.get("LENS_SWEEP", "1") != "0"
@@ -55,6 +57,7 @@ BLOCK = 65_536
 # round 57 (owner 2026-11-28: "if the outputs are the same, skip the unwanted one … but analyse everything"): a setting one step from one the
 # same thread worked out, differing only in what its conditions read, takes that run's row when every bit the kernel read is the same
 SKIP = os.environ.get("LENS_SWEEP_SKIP", "1") != "0"
+BARS = os.environ.get("LENS_SWEEP_BARS", "1") != "0"           # indicator variants held one value a candle (0: a value a minute)
 LEAN = os.environ.get("LENS_SWEEP_LEAN", "1") != "0"            # a large search's store keeps only the numbers its report reads
 _SIG = False
 
@@ -72,6 +75,7 @@ def _sigs():
     L.lc_sw_order.argtypes, L.lc_sw_order.restype = [p, p, z], None
     L.lc_sw_slot.argtypes, L.lc_sw_slot.restype = [p, p, z, z, p, z], i
     L.lc_sw_slot_set.argtypes, L.lc_sw_slot_set.restype = [p, z, p, z], i
+    L.lc_sw_slot_tf.argtypes, L.lc_sw_slot_tf.restype = [p, z, p, z], i
     L.lc_sw_term.argtypes, L.lc_sw_term.restype = [p, p, z], i
     L.lc_sw_cond.argtypes, L.lc_sw_cond.restype = [p, p, z, p], i
     L.lc_sw_case.argtypes, L.lc_sw_case.restype = [p, p, z, p, z, p, z], i
@@ -276,7 +280,33 @@ class Plan:
             self.slot_of[iid] = (len(self.slot_of), keys, ks, np.zeros(max(1, len(spec) * len(keys)), np.uint64))
             if None in spec:
                 groups.append((ks, [0 if x is None else 1 for x in spec]))
-        need = {iid: sum(x is not None for x in spec) * len(keys) * M8 for iid, (keys, spec) in self.specs.items()}
+        # (2026-12-25, the manual grid: a MACD grid spent 90 % of its time working out its variants, most of that writing every value of a 3-minute
+        # candle three times over) a variant is held one value a CANDLE and read into minutes by the thread that tests it — unless the trade
+        # loop reads the indicator itself (a condition that also reads a leg)
+        direct = set()
+
+        def ids(o):
+            if isinstance(o, dict):
+                if "ind" in o:
+                    direct.add(o["ind"])
+                for x in o.values():
+                    ids(x)
+            elif isinstance(o, (list, tuple)):
+                for x in o:
+                    ids(x)
+        for c in s0["cases"]:
+            for cd in [c.get("exit")] + [a["when"] for a in c.get("adjustments") or []]:
+                if cd and reads_legs(cd):
+                    ids(cd)
+        self.tfs, self.vbytes = {}, {}
+        for iid, (keys, spec) in self.specs.items():
+            ok = [x for x in spec if x is not None]
+            if getattr(S, "singles", None) is None and BARS and iid not in direct and iid not in self.picks and ok and \
+                    all(x["type"] not in DAILY and x["type"] != "candle" and x["source"] != "opt" for x in ok):
+                self.tfs[iid] = np.array([int(x["tf"]) if x is not None else 1 for x in spec], np.uint32)
+            tfs = self.tfs.get(iid)
+            self.vbytes[iid] = [r0.D * math.ceil(NDAY / int(tfs[v])) * 8 if tfs is not None else M8 for v in range(len(spec))]
+        need = {iid: sum(b for x, b in zip(spec, self.vbytes[iid]) if x is not None) * len(keys) for iid, (keys, spec) in self.specs.items()}
         # all the variants at once when they fit LENS_SWEEP_GB; else the largest indicator's in groups (run(): its knobs outermost, a
         # group of its variants worked out, their settings swept, let go, the next group — round 54, a MACD with 4 knobs: 3,267 variants)
         # two indicators too large (O613: two ADX, 400 + 504 variants): both in groups — the second's groups inside the first's
@@ -288,7 +318,14 @@ class Plan:
                 self.lazy2 = by[1]
                 if sum(v for k, v in need.items() if k not in by[:2]) > GB * 1e9 / 4:
                     raise core.Unsupported("the indicator variants do not fit the memory allowed")
-        for iid in self.specs:
+        # (2026-12-25, the quick tests: S.singles = the only settings that will ever be asked — each number alone, the others as the quant has
+        # them; every indicator's few variants worked out on the cores at once, no validity tables: the caller has checked each one)
+        self.singles = getattr(S, "singles", None)
+        if self.singles is not None:
+            if self.lazy:
+                raise core.Unsupported("the indicator variants do not fit the memory together")
+            self._load_together()
+        for iid in self.specs if self.singles is None else ():
             if iid not in (self.lazy, self.lazy2):
                 self._load(iid, range(len(self.specs[iid][1])))
         for st in s0["cases"]:
@@ -389,6 +426,8 @@ class Plan:
             self.keep += [ka, ptrs]
             if L.lc_sw_slot(self.h, _a(ka), len(ks), len(keys), _a(ptrs), len(ptrs)) != sl:
                 raise RuntimeError("the sweep's slots out of order")
+            if iid in self.tfs and L.lc_sw_slot_tf(self.h, sl, _a(self.tfs[iid]), len(self.tfs[iid])) != 0:
+                raise RuntimeError("the sweep's variant intervals")
         ent, ext, adj = [], [], []
         for ci, c in enumerate(s0["cases"]):
             ent.append(cond(c["entry"], ("cases", ci, "entry")))
@@ -447,6 +486,8 @@ class Plan:
                         who = next((f"{iid}.{key} ({getattr(v, 'dtype', type(v).__name__)}{'' if getattr(getattr(v, 'flags', None), 'c_contiguous', True) else ', not contiguous'})"
                                     for iid, outs in r0.vals.items() for key, v in outs.items() if isinstance(v, np.ndarray) and _a(v) == int(a)), "not an indicator output")
                         raise core.Unsupported(f"a pointer the sweep cannot name: {who}")
+                    if s_[0] == 3 and any(self.slot_of[iid][0] == s_[1] for iid in self.tfs):
+                        raise core.Unsupported("the trade loop reads an indicator held one value a candle")   # (kept out above: `direct`)
                     sv += list(s_)
                 patch = []
                 for k, r in nalt.items():
@@ -515,7 +556,7 @@ class Plan:
                 ks |= g
                 parts.remove(g)
             parts.append(ks)
-        for g in parts:
+        for g in parts if self.singles is None else ():
             groups += self._validity(sorted(g))
         for ks, table in groups:
             ka = np.array(ks, np.int64)
@@ -540,17 +581,41 @@ class Plan:
         if math.prod(sizes) <= FULL_TABLE:
             t = [ok(c) for c in itertools.product(*map(range, sizes))]
             return [(ks, t)] if 0 in t else []
+        # a value (a pair of values) is out only when NO choice of the other knobs allows it (2026-12-25: judged beside the quant's own values
+        # only, "Y at most X" called every Y above the quant's own X impossible, and the whole grid went to the Python engine, 20× slower).
+        # The others are tried at the quant's own values, then at the ends of their ranges; the choice that worked last is tried first
+        n = len(ks)
+        ends = [{}] + ([dict(enumerate(e)) for e in itertools.product(*[(0, s - 1) for s in sizes])] if n <= 5 else [])
+        if n > 5:
+            r5 = np.random.default_rng(5)
+            ends += [{a: e(a) for a in range(n)} for e in (lambda a: 0, lambda a: sizes[a] - 1)]
+            ends += [{b: 0 if b == a else sizes[b] - 1 for b in range(n)} for a in range(n)]
+            ends += [{b: sizes[b] - 1 if b == a else 0 for b in range(n)} for a in range(n)]
+            ends += [{b: int(r5.integers(0, 2)) * (sizes[b] - 1) for b in range(n)} for _ in range(8)]
+
+        def can(d):
+            seen = set()
+            for x, e in enumerate(ends):
+                c = {**e, **d}
+                key = tuple(sorted(c.items()))
+                if key in seen:                                    # (the same mix: only the fixed knobs differed)
+                    continue
+                seen.add(key)
+                if ok_part(S, knobs, ks, c):
+                    ends.insert(0, ends.pop(x))
+                    return 1
+            return 0
         out = []
         singles = {}
         for a in range(len(ks)):
             singles[a] = []
             for i in range(sizes[a]):
-                singles[a].append(ok_part(S, knobs, ks, {a: i}))
+                singles[a].append(can({a: i}))
             if 0 in singles[a]:
                 out.append(([ks[a]], singles[a]))
         pairs = {}
         for a, b in itertools.combinations(range(len(ks)), 2):
-            t = [ok_part(S, knobs, ks, {a: i, b: j}) for i in range(sizes[a]) for j in range(sizes[b])]
+            t = [singles[a][i] and singles[b][j] and can({a: i, b: j}) for i in range(sizes[a]) for j in range(sizes[b])]
             pairs[a, b] = t
             if 0 in t:
                 out.append(([ks[a], ks[b]], t))
@@ -562,28 +627,72 @@ class Plan:
                 raise core.Unsupported("the knobs' validity is not pairwise")
         return out
 
+    def _variant(self, iid, v, cache=None):
+        """variant v of indicator iid → [its values for each output read]: by the minute, or one a candle (self.tfs)"""
+        keys, spec = self.specs[iid]
+        x = spec[v]
+        if iid in self.tfs:
+            d = compute_bars(x, self.mk.series(x["source"], x.get("script")), self.mk.days, keys)
+            return [d[k] for k in keys]
+        picks = self.picks.get(iid)
+        d = Run.indicator(_R(self.mk), x, cache)
+        return [d[picks[v].get(k, k) if picks else k] for k in keys]
+
+    def _load_together(self):
+        """every indicator's variants of the quick tests: taken from what quick_prepare worked out for all their plans at once (S.pre) or from
+        the quant's own pinned values (S.cache) — the same arrays, not copied; anything else is worked out here"""
+        pre, own, hold = getattr(self.S, "pre", None) or {}, self.S.cache, []
+        L = len(next(iter(next(iter(own.values())).values()))) if own else 0
+        for iid, (keys, spec) in self.specs.items():
+            ptrs = self.slot_of[iid][3]
+            for v, x in enumerate(spec):
+                if x is None:
+                    continue
+                pk = (self.picks.get(iid) or {v: {}})[v]
+                real = [pk.get(key, key) for key in keys]
+                vals = None
+                for src in (pre, own):
+                    d = src.get(ind_key(x))
+                    if d is not None and all(isinstance(d.get(r), np.ndarray) and d[r].dtype == np.float64 and d[r].flags["C_CONTIGUOUS"]
+                                             and d[r].shape == (L,) for r in real):
+                        vals = [d[r] for r in real]
+                        break
+                if vals is None:
+                    self.missed = getattr(self, "missed", 0) + 1
+                    d = Run.indicator(_R(self.mk), x, None)
+                    vals = [np.ascontiguousarray(d[r], np.float64) for r in real]
+                hold.append(vals)
+                for o, y in enumerate(vals):
+                    ptrs[v * len(keys) + o] = y.ctypes.data
+        self.__dict__.setdefault("_var", {})["*"] = hold
+
     def _load(self, iid, vs):
         """the arrays of variants vs of indicator iid worked out (the engine's own Run.indicator) into its pointer table — the others 0"""
         keys, spec = self.specs[iid]
         sl, _, _, ptrs = self.slot_of[iid]
-        picks = self.picks.get(iid)
-        real = (lambda v, key: picks[v].get(key, key)) if picks else (lambda v, key: key)
         ptrs[:] = 0
         hold = self.__dict__.setdefault("_var", {})
         hold[iid] = []
         todo = [v for v in vs if spec[v] is not None]
+        if not todo:
+            self._ivs, self._ivb = {}, {}                          # (let go: the candles and the room of the last group)
+        if todo and iid in self.tfs and all(on_core(spec[v]) for v in todo) and self._load_core(iid, todo):
+            if self.h and core.LIB.lc_sw_slot_set(self.h, sl, _a(ptrs), len(ptrs)) != 0:
+                raise RuntimeError("the sweep's variant table")
+            return
         w = _load_cores(getattr(self.S, "load_cores", 1), len(todo))
         if w >= 2:
             # owner 2026-11-27: "for the smaller combination it takes so much time" (O597: 1,520 Bollinger variants, one by one, 76 of its 83 s):
             # the variants worked out on the cores at once — the same function (Run.indicator → indicators.compute), each core writing its
             # arrays straight into one shared block (an anonymous shared map: nothing copied back); the CHECK still compares with Python
-            first = Run.indicator(_R(self.mk), spec[todo[0]], None)
-            L = len(np.asarray(first[keys[0]]))
-            buf = mmap.mmap(-1, max(8, len(todo) * len(keys) * L * 8))
-            arr = np.frombuffer(buf, np.float64).reshape(len(todo), len(keys), L)
-            for o, key in enumerate(keys):
-                arr[0, o] = first[real(todo[0], key)]
-            _LD.update(plan=self, spec=spec, keys=keys, arr=arr, todo=todo, real=real)
+            size = [self.vbytes[iid][v] // 8 for v in todo]        # one output's numbers of each variant
+            at = [0, *itertools.accumulate(n * len(keys) for n in size)]
+            buf = mmap.mmap(-1, max(8, at[-1] * 8))
+            flat = np.frombuffer(buf, np.float64)
+            arr = [flat[at[i]:at[i + 1]].reshape(len(keys), size[i]) for i in range(len(todo))]
+            for o, y in enumerate(self._variant(iid, todo[0])):
+                arr[0][o] = y
+            _LD.update(plan=self, iid=iid, arr=arr, todo=todo)
             gc.collect()
             gc.freeze()
             pool = mp.get_context("fork").Pool(w)
@@ -601,23 +710,51 @@ class Plan:
                 # never answers; the run waited an hour. Now: the variants are worked out here, one by one — the same function, the same numbers
                 print(f"sweep: a core was stopped (out of memory) — {len(todo) - 1} variants worked out here, one by one", flush=True)
                 for i in range(1, len(todo)):
-                    vals = Run.indicator(_R(self.mk), spec[todo[i]], None)
-                    for o, key in enumerate(keys):
-                        arr[i, o] = vals[real(todo[i], key)]
+                    for o, y in enumerate(self._variant(iid, todo[i])):
+                        arr[i][o] = y
             hold[iid].append((buf, arr))
             for i, v in enumerate(todo):
                 for o in range(len(keys)):
-                    ptrs[v * len(keys) + o] = arr[i, o].ctypes.data
+                    ptrs[v * len(keys) + o] = arr[i][o].ctypes.data
         else:
             for v in todo:
-                vals = Run.indicator(_R(self.mk), spec[v], self.S.cache)
-                for o, key in enumerate(keys):
-                    a = np.ascontiguousarray(vals[real(v, key)], dtype=np.float64)
+                for o, y in enumerate(self._variant(iid, v, self.S.cache)):
+                    a = np.ascontiguousarray(y, dtype=np.float64)
                     hold[iid].append(a)
                     ptrs[v * len(keys) + o] = _a(a)
         if self.h:
             if core.LIB.lc_sw_slot_set(self.h, sl, _a(ptrs), len(ptrs)) != 0:
                 raise RuntimeError("the sweep's variant table")
+
+    def _load_core(self, iid, todo):
+        """(2026-12-26, owner: "move the indicator work to Rust": a MACD grid spent three quarters of its time here) the variants worked out by the
+        core on the engine's threads — no forked processes, an average that several variants share worked out once — into the pointer table"""
+        keys, spec = self.specs[iid]
+        ptrs = self.slot_of[iid][3]
+        size = [self.vbytes[iid][v] // 8 for v in todo]
+        n = sum(size) * len(keys)
+        room = self.__dict__.setdefault("_ivb", {})
+        if iid not in room or len(room[iid]) < n:
+            room.pop(iid, None)
+            room[iid] = np.empty(n, np.float64)                    # (kept for the next group of this indicator's variants)
+        at, a0, by = 0, _a(room[iid]), {}
+        for v, k in zip(todo, size):
+            x = spec[v]
+            for o in range(len(keys)):
+                ptrs[v * len(keys) + o] = a0 + 8 * at
+                at += k
+            by.setdefault((x["type"], x["source"], x.get("script"), int(x["tf"]), x.get("chart") or "candle"), []).append(v)
+        for (_, source, script, tf, chart), vs in by.items():
+            k = (source, script, tf, chart)
+            src = self.__dict__.setdefault("_ivs", {})
+            if k not in src:
+                src[k] = core_source(self.mk.series(source, script), tf, chart, min(600e6, GB * 1e9 / 6))
+            arrs = [ptrs[v * len(keys) + o] for v in vs for o in range(len(keys))]
+            if not compute_bars_many(src[k], [spec[v] for v in vs], keys, arrs, max(1, getattr(self.S, "load_cores", 1))):
+                ptrs[:] = 0
+                room.pop(iid, None)
+                return False
+        return True
 
     def _variants_of(self, iid, combos):
         """the variant index of indicator iid in each combination (mixed radix over its knobs, the first outermost)"""
@@ -711,6 +848,8 @@ class Plan:
         # the smart optimizer's in-between grids check fewer samples (job["check_n"]): every pick they offer is tested again on the Python
         # engine before it is taken (auto._accept), and the final grid keeps the full CHECK
         n_chk = int(S.job.get("check_n") or CHECK)
+        if self.singles is not None:                               # (only settings that are asked: some of every number)
+            combos, n_chk = set(samples_of(self.singles, n_chk)), 0
         while len(combos) < min(n_chk, math.prod(sizes)):
             combos.add(tuple(int(rng.integers(0, n)) for n in sizes))
         for lz in (self.lazy, self.lazy2):                         # (variants in groups: the samples' own variants for the check)
@@ -725,7 +864,8 @@ class Plan:
                 a = self.one(c)
             else:
                 a = None if got[c] is None else got[c][0]
-            t = _numpy_ref(S.trades, c)
+            refs = getattr(S, "refs", None) or {}
+            t = refs[c] if c in refs else _numpy_ref(S.trades, c)
             b = None if t is None else S.row(*t)
             if (a is None) != (b is None) or (a is not None and not np.array_equal(a, b, equal_nan=True)):
                 raise core.Unsupported(f"a sample setting differs from the Python engine ({c})")
@@ -856,19 +996,19 @@ class Plan:
                                            _a(ctr), fd)
         # the work in stretches: all of it at once, or (variants in groups) a group of the largest indicator's variants at a time — its
         # knobs are the outermost of the work order, so variant v's settings are work positions v · inner … (v + 1) · inner − 1
-        mdb = max(1, self.S.mk_days_bytes())
+        big = lambda iid: max(1, max(self.vbytes[iid]))            # the most one output of a variant takes   # noqa: E731
         if self.lazy:
             keys, spec = self.specs[self.lazy]
             nv = len(spec)
             share = GB * 1e9 / (2 if self.lazy2 else 1)
-            per = max(1, int(share // max(1, len(keys) * mdb)))
+            per = max(1, int(share // max(1, len(keys) * big(self.lazy))))
             groups = [(a, min(nv, a + per)) for a in range(0, nv, per)]
         else:
             nv, groups = 1, [(0, 1)]
         if self.lazy2:                                             # the second indicator's groups inside each of the first's
             keys2, spec2 = self.specs[self.lazy2]
             nv2 = len(spec2)
-            per2 = max(1, int(GB * 1e9 / 2 // max(1, len(keys2) * mdb)))
+            per2 = max(1, int(GB * 1e9 / 2 // max(1, len(keys2) * big(self.lazy2))))
             groups2 = [(a, min(nv2, a + per2)) for a in range(0, nv2, per2)]
         else:
             nv2, groups2 = 1, [(0, 1)]
@@ -952,18 +1092,134 @@ def _load_cores(cores, n):
     try:
         lim = open("/sys/fs/cgroup/memory.max").read().strip()
         lim = int(lim) if lim != "max" else os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        anon = next(int(x.split()[1]) for x in open("/sys/fs/cgroup/memory.stat") if x.startswith("anon "))
+        from .optimise import mem_used
+        anon = mem_used()
         cores = min(cores, max(1, int((lim - anon - 1.0e9) / 300e6)))
-    except (OSError, ValueError, StopIteration):
+    except (OSError, ValueError, KeyError):
         pass
     return max(1, min(cores, n // 4))
 
 
-def _pool_done(pool, fn, items, limit=3600):
+def ind_key(ind):
+    """the key Run.indicator keeps an indicator's values under"""
+    return json.dumps([ind["type"], ind["source"], ind["tf"], ind.get("chart", "candle"), ind["params"], ind.get("option"), ind.get("agos"),
+                       ind.get("script")], sort_keys=True)
+
+
+def samples_of(singles, n):
+    """which of the quick tests are shown to equal the Python engine (Plan._check)"""
+    return [tuple(singles[int(i)]) for i in np.random.default_rng(54).permutation(len(singles))[:n]]
+
+
+def outputs_read(s0):
+    """a normalized quant's conditions → {indicator: the outputs they read}"""
+    used = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            if "ind" in o and "out" in o:
+                used.setdefault(o["ind"], set()).add(f"{o['out']}@{o['ago']}" if o.get("ago") else o["out"])
+            for x in o.values():
+                walk(x)
+        elif isinstance(o, (list, tuple)):
+            for x in o:
+                walk(x)
+    walk(s0["cases"])
+    return used
+
+
+QUICK_CORES = 12                                                   # a few cores that end at once: a variant is ~15 ms, the memory is what costs
+
+
+def quick_todo(plans):
+    """what quick_prepare works out for these plans → ({key: (indicator, the outputs read, its first row)}, rows, minutes a row)"""
+    own, todo, n = plans[0][0].cache, {}, 0
+    L = len(next(iter(next(iter(own.values())).values())))
+    room = int(GB * 1e9 / (8 * L))
+    for S, ns in plans:
+        for s in ns:
+            used = None
+            for x in s["indicators"]:
+                if x["type"] == "dte":
+                    continue
+                k = ind_key(x)
+                if k in own or k in todo:
+                    continue
+                used = used or outputs_read(s)
+                outs = sorted(used.get(x["id"], ()))
+                if outs and n + len(outs) <= room:
+                    todo[k] = (x, outs, n)
+                    n += len(outs)
+    return todo, n, L
+
+
+def quick_prepare(plans, cores):
+    """plans = [(Search, its quants normalized)] of the quick tests (auto.rows_alone hands over as many plans as fit a quarter of the
+    free memory): the plan's new indicator values and its Python samples worked out in ONE short-lived pool of a few cores, which ends here —
+    S.pre {key: values}, S.refs {setting: its trades}. A core the kernel stops → nothing kept: the plan works its own out (the same
+    numbers, slower)"""
+    S0 = plans[0][0]
+    if not S0.cache:
+        return
+    todo, n, L = quick_todo(plans)
+    buf = mmap.mmap(-1, max(8, n * L * 8))
+    arr = np.frombuffer(buf, np.float64).reshape(n, L) if n else np.zeros((0, L))
+    by = {}
+    for k, (x, _, _) in todo.items():                              # (an indicator's variants together: they share candles and averages)
+        by.setdefault((x["id"], x["tf"]), []).append(k)
+    items = [("v", ks[i:i + 4]) for ks in by.values() for i in range(0, len(ks), 4)]
+    items += [("r", (j, c)) for j, (S, _) in enumerate(plans) for c in samples_of(S.singles, int(S.job.get("check_n") or CHECK))]
+    w, got = min(QUICK_CORES, _load_cores(cores, len(items))), []
+    _LD.update(plans=plans, todo=todo, arr=arr, mk=S0.mk)
+    try:
+        if w >= 2:
+            gc.collect()
+            gc.freeze()
+            pool = mp.get_context("fork").Pool(w)
+            try:
+                if not _pool_done(pool, _quick_part, items, out=got):
+                    return
+            finally:
+                pool.terminate()
+                pool.join()
+                gc.unfreeze()
+        else:
+            got = [_quick_part(it) for it in items]
+    finally:
+        _LD.clear()
+    pre, refs = {}, {}
+    for (kind, what), r in zip(items, got):
+        if kind == "v":
+            for k in r:
+                _, outs, at = todo[k]
+                pre[k] = {o: arr[at + i] for i, o in enumerate(outs)}
+        else:
+            refs.setdefault(what[0], {})[what[1]] = r
+    for j, (S, _) in enumerate(plans):
+        S.pre, S.refs = pre, refs.get(j, {})
+
+
+def _quick_part(it):
+    """one piece of quick_prepare in a forked core"""
+    kind, what = it
+    if kind == "r":
+        return _numpy_ref(_LD["plans"][what[0]][0].trades, what[1])
+    done = []
+    for k in what:
+        x, outs, at = _LD["todo"][k]
+        vals = Run.indicator(_R(_LD["mk"]), x, None)
+        if all(o in vals and np.shape(vals[o]) == _LD["arr"].shape[1:] for o in outs):
+            for i, o in enumerate(outs):
+                _LD["arr"][at + i] = vals[o]
+            done.append(k)
+    return done
+
+
+def _pool_done(pool, fn, items, limit=3600, out=None):
     """fn over items on the pool's cores; False as soon as a core has ended — the kernel stops a core when the memory runs out, the pool
     starts a new one but the lost part never answers (O706 2026-11-29: 30 cores stopped, the run waited for an hour)"""
     procs = list(pool._pool)
-    res = pool.map_async(fn, items)
+    res = pool.map_async(fn, items) if out is None else pool.map_async(fn, items, chunksize=1)
     t0 = time.monotonic()
     while not res.ready():
         res.wait(1)
@@ -971,17 +1227,18 @@ def _pool_done(pool, fn, items, limit=3600):
             return False
         if time.monotonic() - t0 > limit:
             raise RuntimeError("The indicator variants took over an hour — start it again with fewer values")
-    res.get()
+    r = res.get()
+    if out is not None:
+        out.extend(r)
     return True
 
 
 def _load_part(idx):
     """some indicator variants in a forked core → written into the shared block (Plan._load)"""
-    p, spec, keys, arr, todo, real = _LD["plan"], _LD["spec"], _LD["keys"], _LD["arr"], _LD["todo"], _LD["real"]
+    p, iid, arr, todo = _LD["plan"], _LD["iid"], _LD["arr"], _LD["todo"]
     for i in idx:
-        vals = Run.indicator(_R(p.mk), spec[todo[i]], None)
-        for o, key in enumerate(keys):
-            arr[i, o] = vals[real(todo[i], key)]
+        for o, y in enumerate(p._variant(iid, todo[i])):
+            arr[i][o] = y
     return len(idx)
 
 

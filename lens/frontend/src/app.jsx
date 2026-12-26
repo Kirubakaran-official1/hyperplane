@@ -3,7 +3,7 @@
 // (?from=<id>: Copy and edit — a new quant starting from that one) · /quants/:id (its result) · /runs/:id (one run's result) ·
 // /portfolio?q=<ids> (several quants as one) · /quants/:id/optimise (?job=<id>: one optimization — owner 2026-11-25: "a better name than sweep": the Optimizer).
 import React, { useEffect, useState } from "react";
-import { api, Logo } from "./ui.jsx";
+import { api, Logo, PwBox } from "./ui.jsx";
 import { Dashboard } from "./dashboard.jsx";
 import { Quants } from "./quants.jsx";
 import { Builder, COMMODITY_HINT } from "./builder.jsx";
@@ -85,7 +85,53 @@ export function go(path) {
 
 // the account (owner 2026-12-15: the people, their passwords and sign-in codes are set in lens/.env by the administrator — no sign-up):
 // the mobile number, and every device signed in now with Sign out (own sessions only)
+// a new authenticator (owner 2026-12-25): password → QR / key → the first code from the new entry; the old entry works until that code is right
+function TotpChange({ onDone, onCancel }) {
+  const [pw, setPw] = useState(""), [n, setN] = useState(null), [qr, setQr] = useState(""), [code, setCode] = useState("");
+  const [msg, setMsg] = useState(""), [busy, setBusy] = useState(false), [copied, setCopied] = useState(false);
+  const start = async e => {
+    e.preventDefault(); setBusy(true); setMsg("");
+    try {
+      const r = await api("/api/account/totp/start", { method: "POST", json: { password: pw } });
+      setPw(""); setN(r);
+      try {                                                       // (the picture is drawn here in the browser: the key goes to no other service)
+        const q = (await import("qrcode-generator")).default(0, "M");
+        q.addData(r.uri); q.make(); setQr(q.createDataURL(5, 20));
+      } catch { /* no picture: the key below works the same */ }
+    } catch (x) { setMsg(x.message); } finally { setBusy(false); }
+  };
+  const finish = async v => {
+    setBusy(true); setMsg("");
+    try { onDone(await api("/api/account/totp", { method: "POST", json: { ticket: n.ticket, code: v } })); }
+    catch (x) { setMsg(x.message); setCode(""); if (/start again/i.test(x.message)) { setN(null); setQr(""); } setBusy(false); }
+  };
+  const onCode = e => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); setCode(v); if (v.length === 6 && !busy) finish(v); };
+  const copy = () => navigator.clipboard.writeText(n.key).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }).catch(() => setMsg("Copy did not work — type the key instead"));
+  return (
+    <div className="totp" id="ac-totp">
+      {!n ? <form onSubmit={start} className="totp-pw">
+        <label className="fld" htmlFor="totp-pw">Your Lens password<PwBox id="totp-pw" value={pw} onChange={e => setPw(e.target.value)} autoComplete="current-password" autoFocus/></label>
+        <button className="primary sm" id="totp-start" disabled={busy || !pw}>{busy ? "Please wait…" : "Continue"}</button>
+        <button type="button" className="ghost sm" onClick={onCancel}>Cancel</button>
+      </form> : <div className="totp-new">
+        {qr && <img src={qr} id="totp-qr" alt="QR code for your authenticator app" width="180" height="180"/>}
+        <div className="totp-steps">
+          <p><b>1.</b> In Google or Microsoft Authenticator press <b>+</b> and scan this picture.</p>
+          <p className="muted small">On this phone, or no camera? <a href={n.uri} id="totp-open">Open in the authenticator app</a>, or choose “Enter a setup key”:</p>
+          <div className="totp-key"><code id="totp-key">{n.key.match(/.{1,4}/g).join(" ")}</code>
+            <button type="button" className="ghost sm" id="totp-copy" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+          <label className="fld" htmlFor="totp-code"><span><b>2.</b> Enter the 6-digit code it shows</span>
+            <input id="totp-code" className="code-in" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={onCode} maxLength={6} disabled={busy}/></label>
+          <p className="muted small">Your old code keeps working until the new one is confirmed. Then delete the old Lens entry; your other devices are signed out.</p>
+          <button type="button" className="ghost sm" onClick={onCancel}>Cancel</button>
+        </div>
+      </div>}
+      {msg && <div className="err-box" role="alert" id="totp-err">{msg}</div>}
+    </div>);
+}
+
 function AccountModal({ me, onClose, onSaved }) {
+  const [totp, setTotp] = useState(false);
   const [phone, setPhone] = useState((me.phone || "").replace(/^\+91 /, ""));
   const [msg, setMsg] = useState(""), [ok, setOk] = useState(""), [busy, setBusy] = useState(false), [devs, setDevs] = useState(null);
   const loadDevs = () => api("/api/account/sessions").then(setDevs).catch(e => setMsg(e.message));
@@ -109,8 +155,13 @@ function AccountModal({ me, onClose, onSaved }) {
           <div className="row"><span className="muted small">Email: <b>{me.email}</b> · member since {new Date(me.since).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}</span>
             <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} disabled={busy} id="ac-save"
               onClick={() => save("/api/account/profile", { phone: phone ? `+91 ${phone}` : "" }, "Details saved")}>Save</button></div>
-          <p className="muted small" id="ac-managed" style={{ margin: 0 }}>Your name, password and sign-in code app are set by your Lens administrator.
-            Lost your phone or forgot the password? Ask them for a new one.</p>
+          <p className="muted small" id="ac-managed" style={{ margin: 0 }}>Your name and password are set by your Lens administrator — ask them if you
+            forgot the password.</p>
+          <div className="row"><span><b style={{ fontSize: 14 }}>Authenticator app</b><br/><small className="muted">The 6-digit code you enter when you sign in</small></span>
+            {!totp && <button type="button" className="ghost sm" style={{ marginLeft: "auto" }} id="ac-totp-btn"
+              onClick={() => { setMsg(""); setOk(""); setTotp(true); }}>Change authenticator</button>}</div>
+          {totp && <TotpChange onCancel={() => setTotp(false)} onDone={r => { setTotp(false); loadDevs();
+            setOk(`Authenticator changed — use the new code from now on${r.ended ? `. Signed out ${r.ended} other device${r.ended > 1 ? "s" : ""}` : ""}`); }}/>}
           <PhonePush/>
           <h4 style={{ margin: "6px 0 0", fontSize: 14 }}>Signed-in devices</h4>
           <div className="dev-list" id="ac-devices">{devs === null ? <span className="muted small">Loading…</span>

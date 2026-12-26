@@ -478,7 +478,9 @@ const ALL_SECTIONS = [
       <li><b>Notebooks</b> are on the left (Trading journal to start with): <b>+</b> adds one; the three dots beside a notebook rename it, change its colour or
         delete it. Below them are the <b>views</b>: <b>Dashboard</b>, <b>To-do</b>, <b>Planner</b> and <b>Notes</b>. The panel button folds the side into a strip
         of icons when you want more room.</li>
-      <li>The <b>Dashboard</b> shows To-do, Planner and Notes on one screen, each with its own scroll bar and a <b>maximise</b> button. <b>Calendar</b> at the top
+      <li>The <b>Dashboard</b> shows To-do, Planner and Notes on one screen, each with its own scroll bar and a <b>maximise</b> button.
+        Drag the line between two parts to make one bigger, or drag the <b>dot</b> where the lines meet to resize all three; double-click for the usual sizes.
+        <b>Calendar</b> at the top
         shows your to-dos and dated notes by day (Month), or by the hour (Week).</li>
       <li><b>To-do</b>: type and press Enter — it goes on today. Click the date for Today / Tomorrow / Next week or any day; the clock for a time (24-hour) and a
         length; the three dots to make it repeat. The ring marks it <b>done</b>; the calendar-cross marks it <b>missed</b>. Done and missed to-dos leave the list —

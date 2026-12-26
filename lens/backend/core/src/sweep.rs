@@ -11,6 +11,7 @@
 //! Each piece is the engine's own, checked bit for bit (stats_cmp, pick_cmp, cond_cmp); engine/sweep.py checks the whole plan on
 //! sample settings against the Python engine before a search uses it, and a search it cannot take keeps the Python engine.
 
+use crate::bits::{mix, tag, Item, Lazy, Paths, Picks, Store, TBits};
 use crate::cond::{combine, term_nm as eval_term, Node as CNode, Term as CTerm};
 use crate::kern::{parse_case, parse_head, run_days, Case, LF};
 use crate::nat::{parse_leg, Mkts, Native};
@@ -61,6 +62,9 @@ struct Slot {
     knobs: Vec<usize>,
     nout: usize,
     ptrs: Vec<*const f64>, // variant × nout + output
+    // 2026-12-25 (the manual grid): each variant's candle interval when its arrays hold one value a CANDLE (0 / 1, or no table: a value a
+    // minute) — read into minutes by the thread that tests it (Worker::slot_arr = indicators.to_minutes): a third (3 minutes) of the memory
+    tf: Vec<u32>,
 }
 
 enum PSrc {
@@ -119,6 +123,16 @@ pub struct Sweep {
     // round 70, the adjustment mutation on Rust: an adjustment's own terms a candidate may switch off — (case, the term's op in its
     // descriptor, the op, the neutral op 9 true · 10 false); a candidate's Genome.rm names the ones it switches off (lc_sw_rmtab)
     pub(crate) rmtab: Vec<(usize, usize, f64, f64)>,
+    // 2026-12-25 (bits.rs), shared by the threads: the strike picks and the trades already run; lc_sw_set 4 / 5 their megabytes (0 off),
+    // 6 a candidate's conditions joined where they are read (off: whole, as before) — none changes a number
+    pub(crate) paths_mb: i32,
+    pub(crate) picks_mb: i32,
+    pub(crate) lazy: bool,
+    solo: bool, // lc_sw_set 8: a leg's stop / target / trail known by how the leg closes (off: by the numbers)
+    asks: bool, // lc_sw_set 7: trades remembered across an adjustment's changing condition (off: as before, one condition at a time)
+    paths: std::sync::OnceLock<Paths>,
+    picks: std::sync::OnceLock<Picks>,
+    gstore: std::sync::OnceLock<Store>, // the grid's terms, worked out once for all the threads
 }
 
 unsafe impl Sync for Sweep {}
@@ -159,6 +173,34 @@ struct Exec {
     row: Vec<f64>,
 }
 
+/// a gene's / formula's bytes → its minutes above / below level lv: "above level k" = more than k levels lie below the value, "below level k"
+/// = at most k levels lie at or below it, 255 (NaN) neither — numpy's float64 comparisons, exactly. 64 minutes at a time: the answers as
+/// bytes (the compiler works them out side by side), then eight bytes → eight bits by one multiplication
+fn byte_words(bs: &[u8], op: u8, lv: u8, nw: usize) -> Box<[u64]> {
+    let mut w = vec![0u64; nw].into_boxed_slice();
+    let mut t = [0u8; 64];
+    for (wi, ch) in bs.chunks(64).enumerate() {
+        t = [0u8; 64];
+        if op == 0 {
+            for (o, &x) in t.iter_mut().zip(ch) {
+                *o = ((x & 31) > lv) as u8 & (x != 255) as u8;
+            }
+        } else {
+            for (o, &x) in t.iter_mut().zip(ch) {
+                *o = ((x & 31) + ((x >> 5) & 1) <= lv) as u8 & (x != 255) as u8;
+            }
+        }
+        let mut m = 0u64;
+        for (k, q) in t.chunks_exact(8).enumerate() {
+            let v = u64::from_le_bytes([q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]]);
+            m |= (v.wrapping_mul(0x0102_0408_1020_4080) >> 56) << (8 * k);
+        }
+        w[wi] = m;
+    }
+    let _ = t;
+    w
+}
+
 /// two bitsets equal on the minutes s … e (inclusive) of every range
 unsafe fn eq_on(a: u64, b: u64, ranges: &[(u32, u32)]) -> bool {
     let (pa, pb) = (a as *const u64, b as *const u64);
@@ -189,14 +231,123 @@ fn index_of(knobs: &[usize], c: &[usize], vals: &[Vec<f64>]) -> usize {
     i
 }
 
+/// a quick hash for the bitsets' keys (a few small numbers)
+#[derive(Default)]
+struct Quick(u64);
+
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, b: &[u8]) {
+        for c in b.chunks(8) {
+            let mut x = [0u8; 8];
+            x[..c.len()].copy_from_slice(c);
+            self.write_u64(u64::from_le_bytes(x));
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(23) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+}
+
+type Map = HashMap<Vec<u32>, Box<[u64]>, std::hash::BuildHasherDefault<Quick>>;
+
+/// a thread's condition bitsets, two ages of them (2026-12-25, the manual grid): full, the older age goes and the newer becomes the older; one
+/// read again moves to the newer. What every setting reads (the entry's terms) so stays, only what no setting asks any more goes — before, the
+/// whole cache was emptied every few hundred settings and all of it worked out again. A bitset keeps its place in memory until it goes
+#[derive(Default)]
+struct Kept {
+    new: Map,
+    old: Map,
+    spare: Vec<Box<[u64]>>,
+}
+
+impl Kept {
+    fn get(&mut self, k: &Vec<u32>) -> Option<*const u64> {
+        if let Some(w) = self.new.get(k) {
+            return Some(w.as_ptr());
+        }
+        let (k, w) = self.old.remove_entry(k)?;
+        let p = w.as_ptr();
+        self.new.insert(k, w);
+        Some(p)
+    }
+    fn put(&mut self, k: Vec<u32>, w: Box<[u64]>) -> *const u64 {
+        let p = w.as_ptr();
+        self.new.insert(k, w);
+        p
+    }
+    /// room for a bitset (its words are written over)
+    fn room(&mut self, nw: usize) -> Box<[u64]> {
+        self.spare.pop().unwrap_or_else(|| vec![0u64; nw].into_boxed_slice())
+    }
+    fn turn(&mut self) {
+        let gone = std::mem::replace(&mut self.old, std::mem::take(&mut self.new));
+        self.spare.clear();
+        self.spare.extend(gone.into_values());
+    }
+}
+
+/// the rows of this thread's settings by the trades they came from (2026-12-25, the manual grid): the same trades = the same row, so it is
+/// worked out once. The trades are compared one by one, the hash only finds them. Two ages, as Kept
+#[derive(Default)]
+struct Rows {
+    new: HashMap<u64, (Vec<i32>, Vec<f64>, Vec<f64>), std::hash::BuildHasherDefault<Quick>>,
+    old: HashMap<u64, (Vec<i32>, Vec<f64>, Vec<f64>), std::hash::BuildHasherDefault<Quick>>,
+    bytes: usize,
+}
+
+const ROWS_BYTES: usize = 4_000_000; // of one age, a thread
+
+impl Rows {
+    fn key(di: &[i32], pnl: &[f64]) -> u64 {
+        let mut h = di.len() as u64 ^ 0x51ed_270b_27a3_9c11;
+        for (&d, &p) in di.iter().zip(pnl) {
+            h = (h ^ p.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29) ^ d as u64;
+        }
+        mix(h, 0)
+    }
+    fn get(&mut self, k: u64, di: &[i32], pnl: &[f64], row: &mut [f64]) -> bool {
+        let same = |e: &(Vec<i32>, Vec<f64>, Vec<f64>)| {
+            e.0 == di && e.1.len() == pnl.len() && e.1.iter().zip(pnl).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
+        if let Some(e) = self.new.get(&k) {
+            if same(e) {
+                row[..e.2.len()].copy_from_slice(&e.2);
+                return true;
+            }
+            return false;
+        }
+        match self.old.remove(&k) {
+            Some(e) if same(&e) => {
+                row[..e.2.len()].copy_from_slice(&e.2);
+                self.add(k, e);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn add(&mut self, k: u64, e: (Vec<i32>, Vec<f64>, Vec<f64>)) {
+        self.bytes += e.0.len() * 12 + e.2.len() * 8 + 128;
+        self.new.insert(k, e);
+        if self.bytes > ROWS_BYTES {
+            self.old = std::mem::take(&mut self.new);
+            self.bytes = 0;
+        }
+    }
+}
+
 pub(crate) struct Worker<'a> {
     sw: &'a Sweep,
     pub(crate) c: Vec<usize>,
     lf: Vec<f64>,
     lp: Vec<u64>,
     nat: Native,
-    cache: HashMap<Vec<u32>, Box<[u64]>>,
-    bytes: usize,
+    cache: Kept,
     nw: usize,
     cds: Vec<Vec<f64>>,
     ptrs: Vec<Vec<u64>>,
@@ -211,7 +362,7 @@ pub(crate) struct Worker<'a> {
     dynbuf: Vec<Box<[u64]>>,
     // "same output → skip" (round 57)
     w: i64,   // this setting's work position (−1: not in a run)
-    gen: u64, // the bitset cache's generation (a cleared cache: the remembered bitsets are gone)
+    gen: u64, // the bitset cache's age (a bitset is there for its own age and the next: Kept)
     rec: Vec<(u32, u32)>,
     ring_w: Vec<i64>,
     ring_x: Vec<u32>,
@@ -231,6 +382,26 @@ pub(crate) struct Worker<'a> {
     pub(crate) ohit: bool,
     pub(crate) orow: Vec<f64>,
     kk: Option<Vec<usize>>,
+    // 2026-12-25: the terms' bitsets of the search (gm.rs), each dynamic condition's lazy join (slot × 2 + nc; a fixed place in memory: the
+    // kernel holds its address), the knobs a trade depends on, are all the cases' trades remembered
+    // 2026-12-25 (gmsearch.rs Search::race): stop a quant once its fall is this deep on the days before this one — its score can no longer matter
+    pub(crate) race: Option<(f64, i32)>,
+    pub(crate) raced: bool,
+    pub(crate) tcap: Option<(usize, i32)>, // (the mutation: at most so many trades on days before this one — past it the quant is not kept)
+    pub(crate) store: *const Store,
+    lazies: Box<[Lazy]>,
+    glz: Box<[Lazy]>,           // the grid's conditions joined where they are read (condition × 2 + a minute earlier; a fixed place in memory)
+    gkey: Vec<Option<Vec<u32>>>, // … and the setting's numbers each was joined for
+    rows: Rows,
+    exp: HashMap<(usize, usize), (usize, Vec<f64>)>, // (indicator, output) → the variant's values by the minute
+    tk: Vec<usize>,
+    offs: Vec<Vec<usize>>, // per case: the knobs' places in its descriptor
+    boxed: Vec<bool>, // … are its trades kept with the ranges those numbers may move in (kern.rs Case.boxed)
+    boxes: crate::bits::Boxes,
+    solo: Vec<u32>, // per case: the entry legs known by how they close by themselves (kern.rs Case.solo)
+    asked: Vec<u32>, // per case: the adjustments whose condition the settings change (kern.rs Case.asked)
+    easy: Option<bool>,
+    pub(crate) okeyed: bool, // okey is this candidate's fingerprint (its row goes into the "same output" memo)
     pub(crate) nd_cut: i64, // > 0: the day loop stops there (the genetic mutation's search reads only the ranked days — gmsearch.rs)
 }
 
@@ -250,15 +421,17 @@ impl<'a> Worker<'a> {
             no_opt: false,
             fail: false,
             memo: Some(HashMap::new()),
+            picks: if sw.picks_mb > 0 { sw.picks.get_or_init(|| Picks::new(sw.m, sw.picks_mb as i64 * 1_000_000)) } else { std::ptr::null() },
+            tabs: HashMap::new(),
         };
+        let ck = sw.cond_knobs();
         Worker {
             sw,
             c: vec![0; sw.vals.len()],
             lf: vec![0.0; CAP * LF],
             lp: vec![0; CAP],
             nat,
-            cache: HashMap::new(),
-            bytes: 0,
+            cache: Kept::default(),
             nw: (sw.m + 63) / 64,
             cds: sw.cases.iter().map(|c| c.cd.clone()).collect(),
             ptrs: sw.cases.iter().map(|c| vec![0u64; c.src.len()]).collect(),
@@ -288,6 +461,23 @@ impl<'a> Worker<'a> {
             orow: Vec::new(),
             kk: None,
             nd_cut: 0,
+            race: None,
+            raced: false,
+            tcap: None,
+            store: std::ptr::null(),
+            lazies: (0..2 * sw.ndyn).map(|_| Lazy::default()).collect(),
+            glz: (0..2 * sw.conds.len()).map(|_| Lazy::default()).collect(),
+            gkey: vec![None; 2 * sw.conds.len()],
+            rows: Rows::default(),
+            exp: HashMap::new(),
+            tk: (0..sw.vals.len()).filter(|&q| !ck[q]).collect(), // (+ what the adjustments' conditions read, at the first setting)
+            asked: vec![0; sw.cases.len()],
+            offs: sw.cases.iter().map(|c| c.patch.iter().map(|&(off, _)| off).collect()).collect(),
+            boxed: vec![false; sw.cases.len()],
+            boxes: Default::default(),
+            solo: vec![0; sw.cases.len()],
+            easy: None,
+            okeyed: false,
             geno: std::ptr::null(),
             forms: std::ptr::null(),
             dynbuf: (0..2 * sw.ndyn).map(|_| vec![0u64; (sw.m + 63) / 64].into_boxed_slice()).collect(),
@@ -310,32 +500,49 @@ impl<'a> Worker<'a> {
     }
 
     fn byte_bits(&mut self, key: Vec<u32>, b: *const u8, op: u8, lv: u8) -> *const u64 {
-        if let Some(w) = self.cache.get(&key) {
-            return w.as_ptr();
+        if let Some(p) = self.cache.get(&key) {
+            return p;
         }
-        let sw = self.sw;
-        let mut w = vec![0u64; self.nw].into_boxed_slice();
-        let k = lv as u32;
-        // (2026-12-20 profile of the genetic mutation: this loop's branch per minute was ~14 % of the search) — each byte's answer from a
-        // 256-entry table worked out once, 64 minutes to a word without a branch; the same bits
-        let mut tab = [0u64; 256];
-        for (x, e) in tab.iter_mut().enumerate() {
-            let x = x as u8;
-            let lt = (x & 31) as u32;
-            *e = (x != 255 && if op == 0 { lt > k } else { lt + ((x >> 5) & 1) as u32 <= k }) as u64;
-        }
-        let bs = unsafe { slice::from_raw_parts(b, sw.m) };
-        for (wi, ch) in bs.chunks(64).enumerate() {
-            let mut m = 0u64;
-            for (j, &x) in ch.iter().enumerate() {
-                m |= tab[x as usize] << j;
-            }
-            w[wi] = m;
-        }
-        let p = w.as_ptr();
-        self.bytes += self.nw * 8 + 64;
-        self.cache.insert(key, w);
-        p
+        let w = byte_words(unsafe { slice::from_raw_parts(b, self.sw.m) }, op, lv, self.nw);
+        self.cache.put(key, w)
+    }
+
+    /// (2026-12-25) a dynamic condition joined where the kernel reads it: its terms' bitsets from the search's store (worked out once for all
+    /// threads), the kernel gets the Lazy's address (bits.rs tag)
+    fn lazy_bits(&mut self, slot: usize, noclk: bool) -> u64 {
+        let g = unsafe { &*self.geno };
+        let st = unsafe { &*self.store };
+        let q = 2 * slot + noclk as usize;
+        let (ts, joins): (Vec<std::sync::Arc<TBits>>, &[u8]) = match &g.conds[slot] {
+            None => (Vec::new(), &[]),
+            Some(c) => (
+                c.terms
+                    .iter()
+                    .map(|t| match t.kind {
+                        0 => {
+                            let id = t.id as usize;
+                            let nc = noclk && self.sw.terms[id].clock;
+                            let key = self.key(0, id, nc, &self.sw.terms[id].deps);
+                            st.get(key, || self.term_words(id, nc, noclk))
+                        }
+                        k => {
+                            let b = if k == 1 {
+                                self.sw.genes[t.id as usize]
+                            } else {
+                                let ft = unsafe { &*self.forms };
+                                ft.f[t.id as usize].bytes.as_ref().expect("a formula's bytes are held while it is read").as_ptr()
+                            };
+                            let (m, nw) = (self.sw.m, self.nw);
+                            st.get(vec![2 + k as u32, t.id, t.op as u32, t.lv as u32], || byte_words(unsafe { slice::from_raw_parts(b, m) }, t.op, t.lv, nw))
+                        }
+                    })
+                    .collect(),
+                &c.joins,
+            ),
+        };
+        let nw = self.nw;
+        self.lazies[q].set(ts, joins, nw);
+        tag(&self.lazies[q])
     }
 
     /// a dynamic condition (a case's Entry / Exit) of the candidate: its terms combined left to right; none = never true
@@ -389,8 +596,16 @@ impl<'a> Worker<'a> {
                 match *src {
                     PSrc::Cond(cid, nc) if sw.dynmap.get(cid).map_or(false, |&d| d >= 0) => {
                         mix(0xD1 ^ ((j as u64) << 8), &mut x, &mut y);
-                        for &w in slice::from_raw_parts(self.ptrs[ci][j] as *const u64, self.nw) {
-                            mix(w, &mut x, &mut y);
+                        let p = self.ptrs[ci][j];
+                        if p & 1 != 0 {
+                            (*((p & !1) as *const Lazy)).each(|wi, w| {
+                                mix(wi as u64, &mut x, &mut y);
+                                mix(w, &mut x, &mut y);
+                            });
+                        } else {
+                            for &w in slice::from_raw_parts(p as *const u64, self.nw) {
+                                mix(w, &mut x, &mut y);
+                            }
                         }
                         let _ = nc;
                     }
@@ -454,7 +669,7 @@ impl<'a> Worker<'a> {
                 continue;
             }
             let slot = wpos as usize % RING;
-            if self.ring_w[slot] != wpos || self.ring_gen[slot] != self.gen {
+            if self.ring_w[slot] != wpos || self.ring_gen[slot] + 1 < self.gen {
                 continue;
             }
             let x = self.ring_x[slot] as usize;
@@ -536,6 +751,142 @@ impl<'a> Worker<'a> {
         k
     }
 
+    /// an indicator variant's output by the minute: its array, or (a value a candle) read into minutes — at a minute the value of the last candle
+    /// closed by it, a day's first minutes the day before's last (indicators.to_minutes). The latest variant is kept: the settings of one
+    /// variant come one after another
+    fn slot_arr(&mut self, s: usize, o: usize) -> *const f64 {
+        let sw = self.sw;
+        let sl = &sw.slots[s];
+        let v = index_of(&sl.knobs, &self.c, &sw.vals);
+        let p = sl.ptrs[v * sl.nout + o];
+        let tf = sl.tf.get(v).copied().unwrap_or(0) as usize;
+        if tf <= 1 {
+            return p;
+        }
+        let e = self.exp.entry((s, o)).or_insert_with(|| (0, vec![f64::NAN; sw.m]));
+        if e.0 != v + 1 {
+            e.0 = v + 1;
+            let n = sw.nm;
+            let (days, nb) = (sw.m / n, (n + tf - 1) / tf);
+            let b = unsafe { slice::from_raw_parts(p, days * nb) };
+            for d in 0..days {
+                let out = &mut e.1[d * n..(d + 1) * n];
+                let first = tf.min(n) - 1;
+                out[..first].fill(if d > 0 { b[d * nb - 1] } else { f64::NAN });
+                for k in 0..nb {
+                    let a = ((k + 1) * tf).min(n) - 1;
+                    let z = if k + 1 < nb { ((k + 2) * tf).min(n) - 1 } else { n };
+                    out[a..z].fill(b[d * nb + k]);
+                }
+            }
+        }
+        e.1.as_ptr()
+    }
+
+    /// (2026-12-26) a term that reads only indicators held one value a candle of ONE interval, and numbers: answered once a candle, each answer
+    /// then written over the minutes that candle is the last closed one — the same bits as read by the minute (slot_arr), a third to a
+    /// sixtieth of the work. "Crosses" is true at a candle's first such minute only: at the next ones the minute before holds the same values
+    fn term_bars(&mut self, t: &PTerm) -> Option<Box<[u64]>> {
+        let sw = self.sw;
+        let mut tf = 0usize;
+        for n in t.left.iter().chain(&t.right) {
+            match *n {
+                PNode::Slot(s, _) => {
+                    let sl = &sw.slots[s];
+                    let x = sl.tf.get(index_of(&sl.knobs, &self.c, &sw.vals)).copied().unwrap_or(0) as usize;
+                    if x <= 1 || (tf != 0 && tf != x) {
+                        return None;
+                    }
+                    tf = x;
+                }
+                PNode::Num(_) | PNode::Knob(_) | PNode::Math(_) => {}
+                _ => return None,
+            }
+        }
+        if tf == 0 || sw.nm == 0 {
+            return None;
+        }
+        let conv = |p: &[PNode]| -> Vec<CNode> {
+            p.iter()
+                .map(|n| match *n {
+                    PNode::Num(x) => CNode::Num(x),
+                    PNode::Knob(q) => CNode::Num(sw.vals[q][self.c[q]]),
+                    PNode::Slot(s, o) => {
+                        let sl = &sw.slots[s];
+                        CNode::Arr(sl.ptrs[index_of(&sl.knobs, &self.c, &sw.vals) * sl.nout + o])
+                    }
+                    PNode::Math(op) => CNode::Math(op),
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        let ct = CTerm { op: t.op, left: conv(&t.left), right: conv(&t.right) };
+        let (n, days) = (sw.nm, sw.m / sw.nm);
+        let nb = (n + tf - 1) / tf;
+        let m = days * nb;
+        let mut b = vec![0u64; (m + 63) / 64];
+        eval_term(&ct, m, nb, false, &mut b);
+        let mut w = self.cache.room(self.nw);
+        w.iter_mut().for_each(|x| *x = 0);
+        let start = |j: usize| if j >= m { sw.m } else { j / nb * n + ((j % nb + 1) * tf).min(n) - 1 };
+        let cross = t.op >= 7;
+        for (wi, &x0) in b.iter().enumerate() {
+            let mut x = x0;
+            while x != 0 {
+                let j = wi * 64 + x.trailing_zeros() as usize;
+                if cross {
+                    let i = start(j);
+                    w[i >> 6] |= 1u64 << (i & 63);
+                    x &= x - 1;
+                    continue;
+                }
+                // the candles in a row (inside this word) that answer yes: one stretch of minutes
+                let run = (!(x >> (j - wi * 64))).trailing_zeros() as usize;
+                let run = run.min(64 - (j - wi * 64));
+                let (a, z) = (start(j), start(j + run));
+                let (wa, wz) = (a >> 6, (z - 1) >> 6);
+                let (lo, hi) = (!0u64 << (a & 63), !0u64 >> (63 - ((z - 1) & 63)));
+                if wa == wz {
+                    w[wa] |= lo & hi;
+                } else {
+                    w[wa] |= lo;
+                    w[wa + 1..wz].iter_mut().for_each(|y| *y = !0);
+                    w[wz] |= hi;
+                }
+                let e = j - wi * 64 + run;
+                x = if e >= 64 { 0 } else { x & (!0u64 << e) };
+            }
+        }
+        Some(w)
+    }
+
+    /// a term's minutes for this setting, worked out now
+    fn term_words(&mut self, id: usize, nc: bool, noclk: bool) -> Box<[u64]> {
+        let sw = self.sw;
+        let t = &sw.terms[id];
+        if let Some(w) = self.term_bars(t) {
+            return w;
+        }
+        let conv = |me: &mut Worker, p: &[PNode]| -> Vec<CNode> {
+            p.iter()
+                .map(|n| match *n {
+                    PNode::Num(x) => CNode::Num(x),
+                    PNode::Knob(q) => CNode::Num(sw.vals[q][me.c[q]]),
+                    PNode::Arr(a) => CNode::Arr(a),
+                    PNode::Slot(s, o) => CNode::Arr(me.slot_arr(s, o)),
+                    PNode::Clock => CNode::Clock,
+                    PNode::Math(op) => CNode::Math(op),
+                    PNode::Sig(cid) => CNode::Sig(me.bits(1, cid, noclk)),
+                })
+                .collect()
+        };
+        let left = conv(self, &t.left);
+        let right = conv(self, &t.right);
+        let mut w = self.cache.room(self.nw);
+        eval_term(&CTerm { op: t.op, left, right }, sw.m, sw.nm, nc, &mut w);
+        w
+    }
+
     /// a condition's (kind 1) or a term's (kind 0) bitset for this setting — from the cache, or worked out now
     fn bits(&mut self, kind: u32, id: usize, noclk: bool) -> *const u64 {
         let sw = self.sw;
@@ -546,44 +897,204 @@ impl<'a> Worker<'a> {
                 }
             }
         }
+        if kind == 0 {
+            // "a Signal is true": the Signal's own bits
+            if let (5, [PNode::Sig(cid)]) = (sw.terms[id].op, &sw.terms[id].left[..]) {
+                return self.bits(1, *cid, noclk);
+            }
+        } else if sw.conds[id].terms.len() == 1 {
+            return self.bits(0, sw.conds[id].terms[0], noclk);
+        }
         let (deps, clock) = if kind == 0 { (&sw.terms[id].deps, sw.terms[id].clock) } else { (&sw.conds[id].deps, sw.conds[id].clock) };
         let nc = noclk && clock; // a term without the clock reads the same either way
         let key = self.key(kind, id, nc, deps);
-        if let Some(b) = self.cache.get(&key) {
-            return b.as_ptr();
+        if let Some(p) = self.cache.get(&key) {
+            return p;
         }
-        let mut w = vec![0u64; self.nw].into_boxed_slice();
-        if kind == 0 {
-            let t = &sw.terms[id];
-            let conv = |me: &mut Worker, p: &[PNode]| -> Vec<CNode> {
-                p.iter()
-                    .map(|n| match *n {
-                        PNode::Num(x) => CNode::Num(x),
-                        PNode::Knob(q) => CNode::Num(sw.vals[q][me.c[q]]),
-                        PNode::Arr(a) => CNode::Arr(a),
-                        PNode::Slot(s, o) => {
-                            let sl = &sw.slots[s];
-                            CNode::Arr(sl.ptrs[index_of(&sl.knobs, &me.c, &sw.vals) * sl.nout + o])
-                        }
-                        PNode::Clock => CNode::Clock,
-                        PNode::Math(op) => CNode::Math(op),
-                        PNode::Sig(cid) => CNode::Sig(me.bits(1, cid, noclk)),
-                    })
-                    .collect()
-            };
-            let left = conv(self, &t.left);
-            let right = conv(self, &t.right);
-            eval_term(&CTerm { op: t.op, left, right }, sw.m, sw.nm, nc, &mut w);
+        let w = if kind == 0 {
+            self.term_words(id, nc, noclk)
         } else {
             let cd = &sw.conds[id];
-            let ps: Vec<*const u64> = cd.terms.iter().map(|&t| self.bits(0, t, noclk)).collect();
-            let ts: Vec<&[u64]> = ps.iter().map(|&p| unsafe { slice::from_raw_parts(p, self.nw) }).collect();
-            combine(&ts, &cd.joins, &mut w);
+            let fixed = |t: usize| sw.terms[t].deps.is_empty();
+            // the terms no setting changes are joined once: all joined by AND any of them (the order changes nothing), else those before the
+            // first that changes (read left to right)
+            let and = cd.joins.iter().all(|&j| j == 0);
+            let n0 = cd.terms.iter().take_while(|&&t| fixed(t)).count();
+            let nf = if and { cd.terms.iter().filter(|&&t| fixed(t)).count() } else { n0 };
+            if nf >= 2 && nf < cd.terms.len() {
+                let fk = vec![5u32, id as u32, nc as u32];
+                let f = match self.cache.get(&fk) {
+                    Some(p) => p,
+                    None => {
+                        let js = if and { vec![0u8; nf - 1] } else { cd.joins[..nf - 1].to_vec() };
+                        let ts: Vec<usize> = cd.terms.iter().copied().filter(|&t| fixed(t)).take(nf).collect();
+                        let w = self.join(&ts, &js, noclk, None);
+                        self.cache.put(fk, w)
+                    }
+                };
+                let rest: Vec<usize> = if and { cd.terms.iter().copied().filter(|&t| !fixed(t)).collect() } else { cd.terms[nf..].to_vec() };
+                let js = if and { vec![0u8; rest.len()] } else { cd.joins[nf - 1..].to_vec() };
+                self.join(&rest, &js, noclk, Some(f))
+            } else {
+                self.join(&cd.terms, &cd.joins, noclk, None)
+            }
+        };
+        self.cache.put(key, w)
+    }
+
+    /// (2026-12-25, the manual grid) a condition of this setting joined where the kernel reads it (bits.rs Lazy): only the minutes of the trades
+    /// and the days' entries are looked at, not all of them for every setting. Its terms come from the store the threads share
+    fn grid_lazy(&mut self, cid: usize, noclk: bool) -> u64 {
+        let sw = self.sw;
+        let cd = &sw.conds[cid];
+        let sig = |t: usize| match (sw.terms[t].op, &sw.terms[t].left[..]) {
+            (5, [PNode::Sig(c)]) => Some(*c),
+            _ => None,
+        };
+        if let [t] = cd.terms[..] {
+            if let Some(c) = sig(t) {
+                return self.grid_lazy(c, noclk);
+            }
         }
-        let p = w.as_ptr();
-        self.bytes += self.nw * 8 + 64;
-        self.cache.insert(key, w);
-        p
+        let nc = noclk && cd.clock;
+        let q = 2 * cid + nc as usize;
+        let now = self.key(1, cid, nc, &cd.deps);
+        if self.gkey[q].as_ref() == Some(&now) {
+            return tag(&self.glz[q]);
+        }
+        let st = sw.gstore.get_or_init(|| Store::new(sw.cache_bytes as i64));
+        let fixed = |t: usize| sw.terms[t].deps.is_empty();
+        let and = cd.joins.iter().all(|&j| j == 0);
+        let n0 = cd.terms.iter().take_while(|&&t| fixed(t)).count();
+        let nf = if and { cd.terms.iter().filter(|&&t| fixed(t)).count() } else { n0 };
+        let mut its: Vec<Item> = Vec::with_capacity(cd.terms.len());
+        let (rest, joins): (Vec<usize>, Vec<u8>) = if nf >= 2 {
+            let ts: Vec<usize> = cd.terms.iter().copied().filter(|&t| fixed(t)).take(nf).collect();
+            let js = if and { vec![0u8; nf - 1] } else { cd.joins[..nf - 1].to_vec() };
+            its.push(Item::B(st.get(vec![5, cid as u32, nc as u32], || self.join(&ts, &js, noclk, None))));
+            if and {
+                (cd.terms.iter().copied().filter(|&t| !fixed(t)).collect(), vec![0u8; cd.terms.len() - nf])
+            } else {
+                (cd.terms[nf..].to_vec(), cd.joins[nf - 1..].to_vec())
+            }
+        } else {
+            (cd.terms.clone(), cd.joins.clone())
+        };
+        for t in rest {
+            its.push(match sig(t) {
+                Some(c) => Item::L(self.grid_lazy(c, noclk)),
+                None => {
+                    let tnc = noclk && sw.terms[t].clock;
+                    let k = self.key(0, t, tnc, &sw.terms[t].deps);
+                    Item::B(st.get(k, || self.term_words(t, tnc, noclk)))
+                }
+            });
+        }
+        let nw = self.nw;
+        self.glz[q].set_items(its, &joins, nw);
+        self.gkey[q] = Some(now);
+        tag(&self.glz[q])
+    }
+
+    /// what never changes between the settings: are all the cases' trades remembered, which adjustments are asked, what a trade depends on
+    fn look(&mut self) -> Result<(), i32> {
+        let sw = self.sw;
+        let mut cases = Vec::with_capacity(sw.cases.len());
+        for (ci, ct) in sw.cases.iter().enumerate() {
+            let mut cd = self.cds[ci].clone();
+            for &(off, q) in &ct.patch {
+                cd[off] = sw.vals[q][self.c[q]];
+            }
+            cases.push(crate::kern::parse_case_nums(&cd, &self.offs[ci])?);
+        }
+        let mut more: Vec<usize> = Vec::new(); // what the adjustments' conditions read
+        let mut ok = sw.paths_mb > 0 && sw.rmtab.is_empty() && crate::kern::remembers(&cases, &self.nat).iter().all(|&x| x);
+        for (ci, c) in cases.iter_mut().enumerate() {
+            // (2026-12-25, the manual grid) an adjustment whose condition the settings change: a trade keeps when it was asked, so every
+            // setting shares the trades — before, each such setting ran all its trades again
+            if sw.asks && self.geno.is_null() {
+                for k in 0..c.adjs_n() {
+                    let moves = |j: usize| matches!(sw.cases[ci].src[j], PSrc::Cond(cid, _) if !sw.conds[cid].deps.is_empty());
+                    if c.askable(k) && c.adj_ptrs(k).into_iter().any(moves) {
+                        c.asked |= 1 << k;
+                    }
+                }
+                self.asked[ci] = c.asked;
+            }
+            for j in crate::kern::trade_ptrs(c) {
+                if let PSrc::Cond(cid, _) = sw.cases[ci].src[j] {
+                    if !self.geno.is_null() && sw.dynmap.get(cid).map_or(false, |&d| d >= 0) {
+                        ok = false; // (the adjustment mutation: every candidate's adjustments are its own — nothing to remember)
+                    }
+                    for d in &sw.conds[cid].deps {
+                        match *d {
+                            Dep::Knob(q) => more.push(q),
+                            Dep::Slot(s) => more.extend(&sw.slots[s].knobs),
+                        }
+                    }
+                }
+            }
+        }
+        // (2026-12-25, the manual grid: two legs each with its own stop loss × target ran every combination's trades again) an entry leg whose
+        // stop / target / trail are knobs is known by how it closes by itself (kern.rs run_days): those knobs leave the trade's own key
+        if sw.solo && sw.asks && self.geno.is_null() {
+            let mut fine = vec![false; sw.legs.len()];
+            for (ci, c) in cases.iter().enumerate() {
+                if c.reads_stop() {
+                    continue;
+                }
+                for (j, &l) in sw.case_legs[ci].iter().enumerate().take(32) {
+                    let t = &sw.legs[l];
+                    if !t.patch.is_empty() && t.spec[22] == 0.0 && t.patch.iter().all(|&(off, _)| matches!(off, 12 | 15 | 17 | 18 | 20 | 21)) {
+                        self.solo[ci] |= 1 << j;
+                        fine[l] = true;
+                    }
+                }
+            }
+            let mut used = vec![false; sw.vals.len()];
+            let mut own = vec![false; sw.vals.len()];
+            for &(_, q) in &sw.head_patch {
+                used[q] = true;
+            }
+            // a number inside a condition read minute by minute (it reads a leg), or the trade's own target: kept as the range it may move in —
+            // intraday, and where no adjustment is asked by its bitset (such a trade is a chain of answers: Paths)
+            let day = sw.head_patch.is_empty() && parse_head(&sw.head)?.pos_days < 0;
+            for (ci, c) in cases.iter().enumerate() {
+                self.boxed[ci] = day && c.asked == 0 && c.seen.len() <= crate::bits::NB && c.seen.iter().any(|&x| x);
+                for (&(_, q), &x) in sw.cases[ci].patch.iter().zip(&c.seen) {
+                    if self.boxed[ci] && x { own[q] = true } else { used[q] = true }
+                }
+                for src in &sw.cases[ci].src {
+                    if let PSrc::Slot(sl, _) = *src {
+                        sw.slots[sl].knobs.iter().for_each(|&q| used[q] = true);
+                    }
+                }
+            }
+            for (l, t) in sw.legs.iter().enumerate() {
+                for &(_, q) in &t.patch {
+                    if fine[l] { own[q] = true } else { used[q] = true }
+                }
+            }
+            self.tk.retain(|&q| !own[q] || used[q]);
+        }
+        self.tk.extend(more);
+        self.tk.sort_unstable();
+        self.tk.dedup();
+        self.easy = Some(ok);
+        Ok(())
+    }
+
+    /// terms joined left to right (after `first`, when given: joins then has one for each term)
+    fn join(&mut self, terms: &[usize], joins: &[u8], noclk: bool, first: Option<*const u64>) -> Box<[u64]> {
+        let mut ps: Vec<*const u64> = first.into_iter().collect();
+        for &t in terms {
+            ps.push(self.bits(0, t, noclk));
+        }
+        let nw = self.nw;
+        let ts: Vec<&[u64]> = ps.iter().map(|&p| unsafe { slice::from_raw_parts(p, nw) }).collect();
+        let mut w = self.cache.room(nw);
+        combine(&ts, joins, &mut w);
+        w
     }
 
     /// one setting (its knob value indices in self.c) → Ok(false) invalid · Ok(true) its row in self.row
@@ -594,18 +1105,27 @@ impl<'a> Worker<'a> {
                 return Ok(false);
             }
         }
-        if self.bytes > sw.cache_bytes {
-            self.cache.clear();
-            self.bytes = 0;
+        if self.cache.new.len() * (self.nw * 8 + 64) > sw.cache_bytes / 2 {
+            self.cache.turn();
             self.gen += 1;
         }
         let t0 = prof_now();
+        // (2026-12-25) a quant whose trades are all remembered costs less to run than its whole conditions cost to fingerprint
+        if self.easy.is_none() {
+            self.look()?;
+        }
+        let easy = self.easy == Some(true);
+        let glazy = easy && sw.lazy && sw.asks && self.geno.is_null();
         let mut cases: Vec<Case> = Vec::with_capacity(sw.cases.len());
         for ci in 0..sw.cases.len() {
             let ct = &sw.cases[ci];
             for (j, src) in ct.src.iter().enumerate() {
                 let a = match *src {
-                    PSrc::Cond(cid, nc) => self.bits(1, cid, nc) as u64,
+                    PSrc::Cond(cid, nc) => match sw.dynmap.get(cid) {
+                        Some(&d) if d >= 0 && sw.lazy && !self.geno.is_null() && !self.store.is_null() => self.lazy_bits(d as usize, nc),
+                        _ if glazy => self.grid_lazy(cid, nc),
+                        _ => self.bits(1, cid, nc) as u64,
+                    },
                     PSrc::Arr(p) => p as u64,
                     PSrc::Slot(s, o) => {
                         let sl = &sw.slots[s];
@@ -634,22 +1154,28 @@ impl<'a> Worker<'a> {
                     }
                 }
             }
-            cases.push(parse_case(cd)?);
+            let mut c = if self.boxed[ci] { crate::kern::parse_case_nums(cd, &self.offs[ci])? } else { parse_case(cd)? };
+            c.boxed = self.boxed[ci];
+            c.asked = self.asked[ci];
+            c.solo = self.solo[ci];
+            cases.push(c);
         }
         prof_add(0, t0);
         if t0.is_some() {
             PROF[7].fetch_add(1, Ordering::Relaxed);
         }
         self.ohit = false;
-        if !self.omemo.is_null() {
+        self.okeyed = false;
+        if !self.omemo.is_null() && !(easy && sw.lazy) {
             let k = self.out_key();
             self.okey = k;
+            self.okeyed = true;
             if (*self.omemo).get(k, &mut self.orow) {
                 self.ohit = true;
                 return Ok(true);
             }
         }
-        let ring = self.ring_on();
+        let ring = self.ring_on() && !glazy; // (the same output is found by its trades then: Rows)
         if ring {
             if let Some(x) = self.try_skip(&cases) {
                 let wd = sw.width;
@@ -674,6 +1200,7 @@ impl<'a> Worker<'a> {
                     v[off] = sw.vals[q][self.c[q]];
                 }
                 self.nat.legs[j] = parse_leg(&v, l.ind_e, l.ind_k);
+                self.nat.legs[j].nh = l.patch.iter().fold(j as u64 + 1, |h, &(off, q)| mix(h, (off as u64) << 32 | self.c[q] as u64));
             }
         }
         self.nat.no_opt = false;
@@ -685,23 +1212,81 @@ impl<'a> Worker<'a> {
             std::ptr::null_mut()
         };
         let ptrs: Vec<&[u64]> = self.ptrs.iter().map(|v| &v[..]).collect();
+        let pm = if easy {
+            // the numbers a trade depends on: every knob but the conditions' own, and the day the loop stops at
+            let mut h = mix(0x7261_6465_5061_7468, self.nd_cut as u64);
+            for &q in &self.tk {
+                h = mix(h, (q as u64) << 32 | self.c[q] as u64);
+            }
+            Some((sw.paths.get_or_init(|| Paths::new(sw.paths_mb as usize * 1_000_000)), h))
+        } else {
+            None
+        };
         self.di.clear();
         self.pnl.clear();
         let (di, pnl, first) = (&mut self.di, &mut self.pnl, sw.mk_first);
+        self.raced = false;
+        let (race, raced) = (self.race, &mut self.raced);
+        let (tcap, mut over) = (self.tcap, false);
+        let ov = &mut over;
+        let (mut r_day, mut r_sum, mut r_peak) = (i32::MIN, 0.0f64, 0.0f64); // the curve at each day's end (stats.rs numbers), day by day
         let mut emit = |day: i64, xday: i64, p: f64, ill: bool| -> Result<(), i32> {
             if !ill {
-                di.push(((if xday >= 0 { xday } else { day }) - first) as i32); // Search.counted: the day it closed, from the first trading day
+                let d = ((if xday >= 0 { xday } else { day }) - first) as i32; // Search.counted: the day it closed, from the first trading day
+                if let Some((deep, days)) = race {
+                    if d != r_day {
+                        if r_day < days {
+                            r_peak = r_peak.max(r_sum);
+                            if r_peak - r_sum > deep {
+                                *raced = true;
+                                return Err(RACED);
+                            }
+                        }
+                        r_day = d;
+                    }
+                    r_sum += p;
+                }
+                di.push(d);
                 pnl.push(p);
+                if let Some((most, days)) = tcap {
+                    if di.len() > most && d < days {
+                        *ov = true;
+                        return Err(RACED);
+                    }
+                }
             }
             Ok(())
         };
         let t2 = prof_now();
-        run_days(&hd, &cases, &ptrs, self.lf.as_mut_ptr(), self.lp.as_mut_ptr(), CAP, None, &mut self.nat, true, recp, &mut emit)?;
+        match run_days(&hd, &cases, &ptrs, self.lf.as_mut_ptr(), self.lp.as_mut_ptr(), CAP, None, &mut self.nat, true, recp, pm, &mut self.boxes, &mut emit) {
+            Err(RACED) => {
+                prof_add(2, t2);
+                if over {
+                    return Ok(false); // (too many trades: not kept)
+                }
+                return Ok(true); // (raced: no row)
+            }
+            x => x?,
+        }
         prof_add(2, t2);
         let t3 = prof_now();
+        let rk = if glazy && self.w >= 0 && !self.full {
+            let k = Rows::key(&self.di, &self.pnl);
+            if self.rows.get(k, &self.di, &self.pnl, &mut self.row) {
+                self.skipped += 1;
+                prof_add(3, t3);
+                return Ok(true);
+            }
+            Some(k)
+        } else {
+            None
+        };
         let need: &[u8] = if self.full { &[] } else { &sw.need };
         if crate::stats::row_need(&self.di, &self.pnl, &sw.spec, need, &mut self.row) != sw.width as i64 {
             return Err(-7);
+        }
+        if let Some(k) = rk {
+            self.rows.add(k, (self.di.clone(), self.pnl.clone(), self.row[..sw.width].to_vec()));
         }
         prof_add(3, t3);
         if ring {
@@ -711,6 +1296,8 @@ impl<'a> Worker<'a> {
         Ok(true)
     }
 }
+
+const RACED: i32 = -77;
 
 // ── building it (engine/sweep.py) ──
 #[no_mangle]
@@ -742,6 +1329,14 @@ pub unsafe extern "C" fn lc_sw_new(mk: *const Mkts, pos: i32, head: *const f64, 
         need: Vec::new(),
         dynmap: Vec::new(),
         rmtab: Vec::new(),
+        paths_mb: 200,
+        picks_mb: 900,
+        lazy: true,
+        solo: true,
+        asks: true,
+        paths: std::sync::OnceLock::new(),
+        picks: std::sync::OnceLock::new(),
+        gstore: std::sync::OnceLock::new(),
         ndyn: 0,
         genes: Vec::new(),
     }))
@@ -776,6 +1371,7 @@ pub unsafe extern "C" fn lc_sw_slot(h: *mut Sweep, knobs: *const i64, nk: usize,
         knobs: slice::from_raw_parts(knobs, nk).iter().map(|&x| x as usize).collect(),
         nout,
         ptrs: slice::from_raw_parts(ptrs, np_).iter().map(|&p| p as *const f64).collect(),
+        tf: Vec::new(),
     });
     (s.slots.len() - 1) as i32
 }
@@ -948,6 +1544,17 @@ pub unsafe extern "C" fn lc_sw_slot_set(h: *mut Sweep, slot: usize, ptrs: *const
     0
 }
 
+/// an indicator's variants hold one value a candle: each one's interval in minutes (Slot.tf)
+#[no_mangle]
+pub unsafe extern "C" fn lc_sw_slot_tf(h: *mut Sweep, slot: usize, tf: *const u32, n: usize) -> i32 {
+    let s = &mut *h;
+    if slot >= s.slots.len() || n * s.slots[slot].nout != s.slots[slot].ptrs.len() || s.nm == 0 || s.m % s.nm != 0 {
+        return -3;
+    }
+    s.slots[slot].tf = slice::from_raw_parts(tf, n).to_vec();
+    0
+}
+
 /// a validity table over some knobs' values (strategy.normalize's answers: 1 valid · 0 refused), mixed radix, first knob outermost
 #[no_mangle]
 pub unsafe extern "C" fn lc_sw_valid(h: *mut Sweep, knobs: *const i64, nk: usize, table: *const u8, n: usize) {
@@ -997,6 +1604,7 @@ pub unsafe extern "C" fn lc_sw_run(h: *const Sweep, w0: i64, w1: i64, threads: u
         kstride[order[j]] = wstride[j] as i64;
     }
     let condk = sw.cond_knobs();
+    sw.gstore.get_or_init(|| Store::new(0)).cap.store(sw.cache_bytes as i64 * (threads.max(1) as i64 + 2) / 3, Ordering::Relaxed);
     // a thread's run of settings: long enough that a setting's neighbour one step lower in a conditions-only knob is mostly in the same
     // run ("same output → skip" compares with what this thread worked out: 8 of that knob's steps), short enough for every thread to
     // have work (at least 3 runs a thread)
@@ -1074,6 +1682,9 @@ pub unsafe extern "C" fn lc_sw_run(h: *const Sweep, w0: i64, w1: i64, threads: u
                             return;
                         }
                         let b = (a + chunk).min(w1);
+                        if let Some(st) = sw.gstore.get() {
+                            st.next();
+                        }
                         let (mut done, mut bad) = (0i64, 0i64);
                         for w in a..b {
                             let mut g = 0usize;
@@ -1193,6 +1804,14 @@ pub fn prof_add(k: usize, t: Option<std::time::Instant>) {
 #[no_mangle]
 pub unsafe extern "C" fn lc_sw_set(h: *mut Sweep, key: i32, v: i32) {
     match key {
+        4 => {
+            (*h).paths_mb = v;
+            (*h).paths = std::sync::OnceLock::new();
+        }
+        5 => (*h).picks_mb = v,
+        6 => (*h).lazy = v != 0,
+        7 => (*h).asks = v != 0,
+        8 => (*h).solo = v != 0,
         1 => (*h).skip = v != 0,
         2 => PROF_ON.store(v != 0, Ordering::Relaxed),
         3 => (*h).nm = v.max(1) as usize,
@@ -1312,6 +1931,18 @@ pub unsafe extern "C" fn lc_sw_trades(h: *const Sweep, combo: *const i64, n: usi
         Ok(Ok(v)) => v,
         Ok(Err(e)) => e as i64,
         Err(_) => -9,
+    }
+}
+
+/// the trades remembered since the last call: [read back, run, not kept × 3 (bits.rs Paths.left)], then reset
+#[no_mangle]
+pub unsafe extern "C" fn lc_sw_paths(h: *const Sweep, out: *mut i64) {
+    for k in 0..5 {
+        *out.add(k) = (*h).paths.get().map_or(0, |p| match k {
+            0 => p.hits.swap(0, Ordering::Relaxed),
+            1 => p.runs.swap(0, Ordering::Relaxed),
+            k => p.left[k - 2].swap(0, Ordering::Relaxed),
+        });
     }
 }
 

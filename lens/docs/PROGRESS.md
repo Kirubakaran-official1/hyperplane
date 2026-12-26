@@ -3,7 +3,7 @@
 CLAUDE.md = how Lens works (every feature, rule and test). This file = where the work stands now: what is done, what is running,
 what is pending, what the owner still has to do. Keep it short: replace old lines, don't pile up history (history lives in CLAUDE.md).
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 ## Where things run
 - **Laptop** (development, research): Docker Desktop, Lens at http://127.0.0.1:8081, `lens/.env` has `LENS_HOST=local`,
@@ -14,9 +14,6 @@ _Last updated: 2026-12-25_
 
 
 ## NEXT (owner 2026-12-20: "mutation everywhere at full speed … convert everything to Rust")
-- **Genetic optimization (smartauto) quick tests onto Rust threads**: today forked Python processes sized by free memory (1 core in a 6 GB
-  test; the 1-crore O2017 killed for memory on the 15 GB engine). Plan: "feel each number" as one sweep over the knobs (`Plan.many`),
-  "remove a condition" via switched-off terms (rmtab, as the adjustment mutation) — rows gated = the Python engine; Python the backup.
 - Kernel next steps (each ~9 % now): leg opening (pick memo misses), the row stats, `price` / `leg_value`, the formula maths.
 
 ## NEXT (owner 2026-12-15 — plan approved: `C:\Users\Kirubakaran S\.claude\plans\jazzy-chasing-wave.md`, 8 phases; phases 1 + 3–5 (first version) done)
@@ -30,6 +27,11 @@ _Last updated: 2026-12-25_
   corrected Aroon that gives the same output as Q550. First find what the Aroon fix changed (CLAUDE.md "aroon"), then re-tune / rebuild.
 
 ## Done recently (newest first)
+- 2026-12-26 **The "not built yet" list** (core v35; CLAUDE.md "2026-12-26"): indicator work of a grid in Rust (MACD grids ~4 × faster, about 8 minutes of testing a crore, scaled from a slice) · slow mutations explained and fixed (trade limit, 3.4 × on the slow case) · worst-year test on every automatic pick · **Step by step** tick box (tuning and new ideas in turn; off by default) · Premium Finder "Your share of the market's volume" · Copy for Claude follows Qubit's own indicator list. Hidden-years exam from fresh quants (10 cases, then 8 more): all ways lose far less than the start, none makes money in total; step by step = more years up and fewer indicators, not more profit.
+- 2026-12-25 (late) **Account → Change authenticator** (password → QR / key → first code; other devices signed out; `user.sh key` still wins as the rescue). Laptop only: the server gets it with the next deploy.
+- 2026-12-25 (late) **"I choose the numbers" 3 – 17× faster, results identical** (core v34): most stored grids now 30,000 – 1,50,000 settings a second (1 crore in ~1 – 6 minutes, scaled from slices; no 1-crore run made). MACD-type grids ~11,000 a second (~15 minutes a crore): next = working out indicator variants in Rust. Trailing X × Y grids no longer fall back to the slow engine; runs start at once after an engine restart (the lot-size download has its own process). Installed on the laptop, NOT committed, not on the server.
+- 2026-12-25 (night) **Deep research's 1-crore error fixed; "More indicators" tick box; the mutation's clean-up** — a condition is removed only when the quant loses nothing without it (owner's rule), so the indicator count can stay above the quant's own (BANKNIFTY 45 → 44 at a 40,000 budget, quant now 32). No 1-crore run was made (owner's wish). Safety suites pass (outdated as before: better_unit 2, opt_unit 1). Laptop only, NOT committed.
+- 2026-12-25 (later) **Genetic mutation faster, the same results** (phase 1 of `stepped-fast-search.md`): idle helpers' memory, quick tests on Rust, a stored library of indicators and formulas, the adjustment research back on Rust. Laptop: mutation 10 L 11 min 47 s → ~2 min, 1 Cr 9 min 7 s; genetic optimization 10 L 8 min 4 s → 2 min 53 s, 1 Cr 6 min 30 s. Every safety suite passes (outdated as before: better_unit 2, opt_unit 1; genmut_unit's message check when the search is too quick). NOT committed, not on the server. The new "pass-all" search (phases 3 – 4) was built and tested but is NOT switched on: good on unseen days for BANKNIFTY, a loss on NIFTY, about even or worse on CRUDEOIL (CLAUDE.md, same date). Deep research judged on two hidden years: 3 of 12 quants made money as it is, 5 of 12 with the pass-all search (it won 2026, not 2025) → not added; one hidden year does not predict the next (CLAUDE.md). Still open: better quants on every script; Deep research and adjustments at 1 Cr.
 - 2026-12-25 **Premium Finder app** (side menu, `/premium`): every script with options (indices, stocks, commodities; filters + search) with its best premium for weekly CE / PE and monthly CE / PE (monthly only where that is all there is; ended expiries marked), refreshed by one shared job after every data update; a Premium Finder form (script, CE / PE / both, weekly / monthly, automatic or from / to / step up to 200 premiums, lots, buy / sell); a report with four hover graphs (lots filling · moves with index and futures · up vs down per 100 points · where the liquidity lies) and every premium side by side. Same Rust scan; balanced (geometric) score; MCX volume read as lots. Laptop only. Open questions: remove the per-quant finder from the Optimizer? deploy?
 - 2026-12-25 (later) **Premium Finder: the most liquid premium is the best** — profit / value removed from both finders (the app and the Optimizer's per-quant one); the best = the most liquid premium that tracks the index and does not hunt the stop loss (lots in an average minute, straight scale); BANKNIFTY weekly shows "No weekly now · stopped Nov 2024" (no best premium); table padding fixed; reports open full page. Laptop only.
 - 2026-12-25 (later) **Per-quant Premium Finder removed from the Optimizer** (owner: yes) — the Premium Finder app is the one place; new per-quant runs refused, older ones still open. Laptop only. Still open: deploy + live restart (owner: later).

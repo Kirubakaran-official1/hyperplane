@@ -4,6 +4,7 @@
 //! seed whatever the threads do. Each thread keeps one worker (its bitsets) for the whole search; every candidate runs through
 //! gm::eval_one — a plain backtest, checked against the Python engine (gm_cmp.py).
 
+use crate::pyf::py_max;
 use crate::gm::{decode, eval_one, form_ids, val_begin, val_end, val_on, GCond, GTerm, Genome, Gm};
 use crate::gmform::{pick_cum, FormTab, EXPLORE, RANKS, T, UNRES};
 use std::cell::{Cell, RefCell};
@@ -750,6 +751,8 @@ struct Search<'a> {
     err: i32,
     wd: usize,
     // round 67 step 2: the learning (successes s / tries n per operator, gene, bank value) and the screen's prior per gene
+    race_on: bool,
+    pens: HashMap<u64, f64>, // (plateau: what a quant pays for its neighbours)
     learn: bool,
     a_ops: [Arm; 8],
     a_genes: Vec<Arm>,
@@ -760,6 +763,17 @@ struct Search<'a> {
     rc: HashMap<u64, (f64, f64)>,
     flv: HashMap<u64, (bool, Vec<f64>)>,
     jr: Vec<(u64, f64, f64)>,
+}
+
+/// where a search's time goes (tests): breeding · formulas · repeats looked up · running · keeping, in ns; batches; quants run
+static FLOW: [AtomicI64; 7] = [const { AtomicI64::new(0) }; 7];
+
+/// … since the last call, then reset
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_flow(out: *mut i64) {
+    for (k, x) in FLOW.iter().enumerate() {
+        *out.add(k) = x.swap(0, Ordering::Relaxed);
+    }
 }
 
 const JMAGIC: u64 = 0x314E_524A_534E_454C; // "LENSJRN1"
@@ -827,6 +841,7 @@ impl<'a> Search<'a> {
 
     /// breed the tasks' children (here, in order) and run the new ones on the threads → their results, in order
     fn run(&mut self, tasks: &[Task], parents: &[Genome]) -> Vec<Ev> {
+        let t0 = std::time::Instant::now();
         let mut kids: Vec<Option<Genome>> = Vec::with_capacity(tasks.len());
         let mut logs: Vec<Vec<u32>> = Vec::with_capacity(tasks.len());
         for t in tasks {
@@ -860,6 +875,7 @@ impl<'a> Search<'a> {
             kids.push(g.filter(|g| self.br.ok(g)));
             logs.push(std::mem::take(&mut *self.br.log.borrow_mut()));
         }
+        let t1 = std::time::Instant::now();
         // round 67: the formulas these quants read worked out (on the threads) and the levels of the new ones resolved
         let ft = unsafe { &mut *self.br.ft };
         if ft.on() {
@@ -869,7 +885,8 @@ impl<'a> Search<'a> {
                 form_ids(g, &mut fids);
             }
             // a resumed search (pause): the levels of the formulas it had worked out come from its journal; only new ones are worked out here
-            let need = if self.flv.is_empty() { fids } else { ft.adopt(&fids, &self.flv) };
+            // (2026-12-25: a formula met before keeps its levels — its values are worked out again below, only for a quant that is run)
+            let need = ft.adopt(&fids, &self.flv);
             if let Err(e) = ft.ensure(&need, self.workers.len()) {
                 self.err = e;
             }
@@ -883,6 +900,8 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        let t2 = std::time::Instant::now();
+        self.gm.store.next();
         self.spent += tasks.len() as i64;
         self.c(0).store(self.spent, Ordering::Relaxed);
         let n = kids.len();
@@ -906,7 +925,7 @@ impl<'a> Search<'a> {
                 None => run_k.push(k),
             }
         }
-        if !self.flv.is_empty() && !run_k.is_empty() {
+        if !run_k.is_empty() {
             let ft = unsafe { &mut *self.br.ft };
             if ft.on() {
                 let mut fr = Vec::new(); // (the values of their formulas: only for the quants run now)
@@ -918,12 +937,14 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        let t3 = std::time::Instant::now();
         let gm = self.gm;
         let wd = self.wd;
         let valon = unsafe { val_on(gm) };
         let stop_a = unsafe { self.ctr.add(3) } as usize;
         let next = AtomicI64::new(0);
         let errv = AtomicI64::new(0);
+        let run_n = run_k.len();
         let (kids_r, todo_r) = (&kids, &run_k);
         std::thread::scope(|sc| {
             let mut hs = Vec::new();
@@ -968,6 +989,7 @@ impl<'a> Search<'a> {
         if errv.load(Ordering::SeqCst) != 0 {
             self.err = errv.load(Ordering::SeqCst) as i32;
         }
+        let t4 = std::time::Instant::now();
         let mut res: Vec<Ev> = (0..n).map(|k| Ev { f: f64::NAN, hv: f64::NAN, fresh: false, sig: sigs[k], g: None }).collect();
         let by: HashMap<usize, (f64, f64)> = got.into_iter().map(|(k, f, hv)| (k, (f, hv))).collect();
         for &k in &todo {
@@ -996,6 +1018,12 @@ impl<'a> Search<'a> {
         if self.learn {
             self.credit(tasks, parents, &res, &logs);
         }
+        let t5 = std::time::Instant::now();
+        for (i, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4].iter().enumerate() {
+            FLOW[i].fetch_add(d.as_nanos() as i64, Ordering::Relaxed);
+        }
+        FLOW[5].fetch_add(1, Ordering::Relaxed);
+        FLOW[6].fetch_add(run_n as i64, Ordering::Relaxed);
         res
     }
 
@@ -1108,6 +1136,16 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// 2026-12-25 (owner: "small decisions"): from now on a quant stops as soon as it can no longer reach fitness thr — a value below which it
+    /// would be dropped anyway (every island full of better ones; a walk far above it), so the search takes the very same way without
+    /// working out the rest of a hopeless quant. thr NaN: every quant to its end. A stopped quant's fitness is −∞
+    fn race(&mut self, thr: f64) {
+        let r = if self.race_on { unsafe { crate::gm::race_at(self.gm, thr) } } else { None };
+        for w in self.workers.iter_mut() {
+            w.race = r;
+        }
+    }
+
     fn tour(&mut self, fs: &[f64]) -> usize {
         let idx = [self.rng.int(fs.len()), self.rng.int(fs.len()), self.rng.int(fs.len())];
         let mut b = idx[0];
@@ -1124,13 +1162,330 @@ impl<'a> Search<'a> {
         self.timeline.push((self.spent, bf));
     }
 
-    fn explore(&mut self, cap: i64, t_end: std::time::Instant) {
+    /// 2026-12-25, the stepped search (owner: "take some parameters first, then prepare the next set … small decisions, not one dump"),
+    /// steps 1 and 2: from a clean page (the quant's legs and their numbers, no condition of its own) every condition is tried ALONE as the
+    /// Entry — the day's conditions, every indicator value at every level, both ways —, then the best are built up one condition at a
+    /// time: each of the best quants so far with each condition's best level, first as a filter (AND), then as an exit (OR). Each step only
+    /// goes on with what the step before found. → the best quants of every step (the clean islands start from them)
+    fn build(&mut self, cap: i64, t_end: std::time::Instant) -> Vec<Genome> {
+        let start = self.spent;
+        let cat = self.br.cat;
+        if cat.ncases != 1 || !self.br.sok(0) || cap < 2_000 {
+            return Vec::new();
+        }
+        let mut clean = self.base.clone();
+        clean.conds[0] = None;
+        if self.br.sok(1) {
+            clean.conds[1] = None;
+        }
+        let with = |g: &Genome, sl: usize, t: &GTerm, join: u8| -> Genome {
+            let mut g = g.clone();
+            match g.conds[sl].as_mut() {
+                Some(c) => {
+                    c.terms.push(t.clone());
+                    c.joins.push(join);
+                }
+                None => g.conds[sl] = Some(GCond { terms: vec![t.clone()], joins: Vec::new() }),
+            }
+            g
+        };
+        // 1 · every condition alone
+        let mut terms: Vec<GTerm> = Vec::new();
+        let genes: Vec<u32> = cat.usable.iter().copied().filter(|&g| self.br.fok(0) || !self.br.fgene.get(g as usize).copied().unwrap_or(false)).collect();
+        let all: usize = genes.iter().map(|&g| 2 * cat.nlev[g as usize].max(1) as usize).sum();
+        let step = (all as i64 / (cap / 4).max(1) + 1) as usize;
+        for &gi in &genes {
+            for op in 0..2u8 {
+                for lv in (0..cat.nlev[gi as usize].max(1) as usize).step_by(step) {
+                    terms.push(GTerm { kind: 1, id: gi, op, lv: lv as u8 });
+                }
+            }
+        }
+        for (tid, ftid, _, _) in &cat.own[0] {
+            terms.push(GTerm { kind: 0, id: *tid, op: 0, lv: 0 });
+            if *ftid >= 0 {
+                terms.push(GTerm { kind: 0, id: *ftid as u32, op: 0, lv: 0 });
+            }
+        }
+        for &t in &cat.time[0] {
+            terms.push(GTerm { kind: 0, id: t, op: 0, lv: 0 });
+        }
+        let singles: Vec<Genome> = terms.iter().map(|t| with(&clean, 0, t, 0)).collect();
+        let f1 = self.batch(&singles, 200, t_end);
+        // each condition's best level (a gene and its way): what the next steps add
+        let mut best: HashMap<(u8, u32, u8), (f64, usize)> = HashMap::new();
+        for (k, t) in terms.iter().enumerate() {
+            let f = if f1[k].is_finite() { f1[k] } else { -99.0 };
+            let e = best.entry((t.kind, t.id, t.op)).or_insert((f, k));
+            if f > e.0 {
+                *e = (f, k);
+            }
+        }
+        let mut adds: Vec<(f64, usize)> = best.into_values().collect();
+        adds.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        if self.learn {
+            // (what the scout found is what the later breeding tries more: the same prior the screen gives)
+            let (lo, hi) = (adds.iter().map(|x| x.0).filter(|&f| f > -5.0).fold(f64::INFINITY, f64::min), adds.first().map_or(0.0, |x| x.0));
+            for &(f, k) in &adds {
+                let t = &terms[k];
+                if t.kind == 1 && f > -5.0 && hi > lo && (t.id as usize) < self.prior.len() {
+                    let p = &mut self.prior[t.id as usize];
+                    *p = py_max(*p, 0.7 * (f - lo) / (hi - lo));
+                }
+            }
+            self.reweigh();
+        }
+        let mut pool: Vec<(f64, Genome, u32)> = Vec::new(); // (score, quant, the condition it began with)
+        for &(f, k) in &adds {
+            if f > -5.0 {
+                pool.push((f, singles[k].clone(), terms[k].id));
+            }
+        }
+        // 2 · built up, one condition at a time
+        let ends = if self.br.sok(1) && !cat.time[1].is_empty() { 6 } else { 4 };
+        let mut out: Vec<(f64, Genome)> = Vec::new();
+        let mut beam: Vec<(f64, Genome, u32)> = Self::pick(pool, 48, 4);
+        for d in 0..ends {
+            if beam.is_empty() || self.stopped() || std::time::Instant::now() >= t_end {
+                break;
+            }
+            out.extend(beam.iter().map(|x| (x.0, x.1.clone())));
+            let left = cap - (self.spent - start);
+            let room = left / (ends - d) as i64;
+            if room < 200 {
+                break;
+            }
+            let exit = self.br.sok(1) && (d == 1 || d == 3);
+            let nb = beam.len().min((room / 100).max(4) as usize);
+            let na = adds.len().min((room / nb as i64).max(1) as usize);
+            let mut kids: Vec<Genome> = Vec::new();
+            let mut from: Vec<u32> = Vec::new();
+            for b in &beam[..nb] {
+                for &(_, k) in &adds[..na] {
+                    let t = &terms[k];
+                    let sl = if exit { 1 } else { 0 };
+                    if exit && t.kind == 0 {
+                        continue; // (a term of the Entry: not one of the Exit's)
+                    }
+                    if exit && !self.br.fok(1) && self.br.fgene.get(t.id as usize).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if b.1.conds[sl].as_ref().map_or(false, |c| c.terms.iter().any(|x| x.kind == t.kind && x.id == t.id && x.op == t.op)) {
+                        continue;
+                    }
+                    let g = with(&b.1, sl, t, if exit { 1 } else { 0 });
+                    if self.br.ok(&g) {
+                        kids.push(g);
+                        from.push(b.2);
+                    }
+                }
+            }
+            if self.err != 0 || kids.is_empty() {
+                break;
+            }
+            let f = self.batch(&kids, 201 + d as i64, t_end);
+            let mut nx: Vec<(f64, Genome, u32)> = kids.into_iter().zip(f).zip(from).filter(|((_, f), _)| f.is_finite() && *f > -5.0).map(|((g, f), b)| (f, g, b)).collect();
+            nx.extend(beam.into_iter()); // (a quant that no addition helps stays as it is)
+            beam = Self::pick(nx, 48, 6);
+        }
+        out.extend(beam.into_iter().map(|x| (x.0, x.1)));
+        out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let ft = unsafe { &*self.br.ft };
+        let mut seen = HashSet::new();
+        out.retain(|x| seen.insert(sig(&x.1, ft)));
+        out.into_iter().map(|x| x.1).collect()
+    }
+
+    /// the best n, at most `per` that began with the same condition
+    fn pick(mut v: Vec<(f64, Genome, u32)>, n: usize, per: usize) -> Vec<(f64, Genome, u32)> {
+        v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut cnt: HashMap<u32, usize> = HashMap::new();
+        let mut out = Vec::new();
+        for x in v {
+            let c = cnt.entry(x.2).or_insert(0);
+            if *c < per {
+                *c += 1;
+                out.push(x);
+                if out.len() >= n {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// these quants run as they are → their scores (NaN: refused or too few trades), the good ones into the hall
+    fn batch(&mut self, gs: &[Genome], where_: i64, t_end: std::time::Instant) -> Vec<f64> {
+        let mut out = Vec::with_capacity(gs.len());
+        self.race(f64::NAN);
+        for ch in gs.chunks(2048) {
+            if self.stopped() || std::time::Instant::now() >= t_end {
+                break;
+            }
+            let tasks: Vec<Task> = (0..ch.len()).map(|k| Task { kind: 0, seed: 0, a: k, b: 0, n_ops: 0, small: false }).collect();
+            let res = self.run(&tasks, ch);
+            for e in &res {
+                out.push(e.f);
+                self.seen.insert(e.sig);
+                self.keep(e, where_);
+            }
+            self.c(4).store(self.seen.len() as i64, Ordering::Relaxed);
+            self.mark();
+        }
+        out.resize(gs.len(), f64::NAN);
+        out
+    }
+
+    /// the hall's best n of different shapes, best first
+    fn tops(&self, n: usize) -> Vec<(u64, f64, Genome)> {
+        let mut all: Vec<(f64, u64)> = self.hall.iter().filter(|(_, x)| x.3 != -1).map(|(k, x)| (x.0, *k)).collect();
+        all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        let ft = unsafe { &*self.br.ft };
+        let mut used = HashSet::new();
+        let mut out = Vec::new();
+        for (f, k) in all {
+            let g = &self.hall[&k].1;
+            if used.insert(shape(g, ft)) {
+                out.push((k, f, g.clone()));
+                if out.len() >= n {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// step 4, what does not earn its place goes: each of the best quants without each of its conditions, the best removal taken while the
+    /// score does not fall — again until every condition left is needed
+    fn trim(&mut self, n: usize, t_end: std::time::Instant) {
+        let mut cur: Vec<(f64, Genome)> = self.tops(n).into_iter().map(|x| (*self.memo.get(&sig(&x.2, unsafe { &*self.br.ft })).unwrap_or(&x.1), x.2)).collect();
+        for _ in 0..12 {
+            let (mut kids, mut of) = (Vec::new(), Vec::new());
+            for (i, (_, g)) in cur.iter().enumerate() {
+                for sl in 0..g.conds.len() {
+                    let nt = g.conds[sl].as_ref().map_or(0, |c| c.terms.len());
+                    if !self.br.sok(sl) || nt == 0 || (sl % 2 == 0 && nt <= 1) {
+                        continue;
+                    }
+                    for ti in 0..nt {
+                        let mut h = g.clone();
+                        let c = h.conds[sl].as_mut().unwrap();
+                        c.terms.remove(ti);
+                        if !c.joins.is_empty() {
+                            c.joins.remove(ti.saturating_sub(1));
+                        }
+                        if c.terms.is_empty() {
+                            h.conds[sl] = None;
+                        }
+                        kids.push(h);
+                        of.push(i);
+                    }
+                }
+            }
+            if kids.is_empty() || self.stopped() || std::time::Instant::now() >= t_end {
+                return;
+            }
+            let f = self.batch(&kids, 300, t_end);
+            let mut nx: HashMap<usize, (f64, usize)> = HashMap::new();
+            for (k, &i) in of.iter().enumerate() {
+                if f[k].is_finite() && f[k] >= cur[i].0 && nx.get(&i).map_or(true, |x| f[k] > x.0) {
+                    nx.insert(i, (f[k], k));
+                }
+            }
+            if nx.is_empty() {
+                return;
+            }
+            let mut nv: Vec<(f64, usize)> = nx.into_values().collect();
+            nv.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            cur = nv.into_iter().map(|(f, k)| (f, kids[k].clone())).collect();
+        }
+    }
+
+    /// step 5, its neighbours must work too: every level and every leg number of the best quants one step up and one step down. A quant whose
+    /// neighbours do much worse stands on a lucky number: it pays half of the difference
+    fn plateau(&mut self, n: usize, t_end: std::time::Instant) {
+        let top = self.tops(n);
+        let ft = unsafe { &*self.br.ft };
+        let (mut kids, mut of) = (Vec::new(), Vec::new());
+        for (i, (_, _, g)) in top.iter().enumerate() {
+            for sl in 0..g.conds.len() {
+                for ti in 0..g.conds[sl].as_ref().map_or(0, |c| c.terms.len()) {
+                    let t = &g.conds[sl].as_ref().unwrap().terms[ti];
+                    if t.kind == 0 {
+                        continue;
+                    }
+                    let nl = if t.kind == 1 { self.br.cat.nlev[t.id as usize] as usize } else { ft.f[t.id as usize].lv.len() };
+                    for d in [-1i64, 1] {
+                        let v = t.lv as i64 + d;
+                        if v >= 0 && (v as usize) < nl {
+                            let mut h = g.clone();
+                            h.conds[sl].as_mut().unwrap().terms[ti].lv = v as u8;
+                            kids.push(h);
+                            of.push(i);
+                        }
+                    }
+                }
+            }
+            for k in 0..g.knobs.len() {
+                for d in [-1i64, 1] {
+                    let v = g.knobs[k] as i64 + d;
+                    if v >= 0 && (v as usize) < self.br.vals[k].len() {
+                        let mut h = g.clone();
+                        h.knobs[k] = v as usize;
+                        if self.br.ok(&h) {
+                            kids.push(h);
+                            of.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        let f = self.batch(&kids, 400, t_end);
+        if self.stopped() || self.err != 0 {
+            return;
+        }
+        let ft = unsafe { &*self.br.ft };
+        for (i, (k, hv, g)) in top.iter().enumerate() {
+            let me = *self.memo.get(&sig(g, ft)).unwrap_or(hv);
+            // (a neighbour equal to the quant — a level its trades never meet — says nothing: left out)
+            let nb: Vec<f64> = of.iter().zip(&f).filter(|(o, x)| **o == i && **x != me).map(|(_, &x)| if x.is_finite() { py_max(x, me - 1.0) } else { me - 1.0 }).collect();
+            if !nb.is_empty() {
+                let m = nb.iter().sum::<f64>() / nb.len() as f64;
+                self.pens.insert(*k, 0.5 * py_max(0.0, me - m));
+            }
+        }
+    }
+
+    fn explore(&mut self, cap: i64, t_end: std::time::Instant, clean: Vec<Genome>) {
         let start = self.spent;
         let k = if cap >= 20_000 { 4 } else { 2 };
+        let nc = if clean.is_empty() { 0 } else { k / 2 }; // (the last nc islands: built from a clean page, never from the quant's own conditions)
         let p = ((cap as f64 / k as f64 / 60.0) as usize).clamp(24, 600);
         let mut isl: Vec<(Vec<(f64, Genome, u64)>, usize, usize, f64)> = Vec::new(); // (population, heat, stuck, best)
         let base = vec![self.base.clone()];
         for j in 0..k {
+            if j >= k - nc {
+                let mine: Vec<Genome> = clean.iter().skip(j - (k - nc)).step_by(nc).take(2 * p / 3).cloned().collect();
+                let mut tasks: Vec<Task> = (0..mine.len()).map(|a| Task { kind: 0, seed: 0, a, b: 0, n_ops: 0, small: false }).collect();
+                while tasks.len() < p {
+                    tasks.push(Task { kind: 3, seed: self.rng.u64(), a: 0, b: 0, n_ops: 0, small: false });
+                }
+                let res = self.run(&tasks, &mine);
+                let mut pop: Vec<(f64, Genome, u64)> = Vec::new();
+                for e in &res {
+                    if e.f.is_finite() {
+                        pop.push((e.f, e.g.clone().unwrap(), e.sig));
+                        self.keep(e, j as i64);
+                    }
+                }
+                pop.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                let b = pop.first().map_or(-9.0, |x| x.0);
+                isl.push((pop, 1, 0, b));
+                if self.stopped() {
+                    return;
+                }
+                continue;
+            }
             let mut tasks = vec![Task { kind: 0, seed: self.rng.u64(), a: 0, b: 0, n_ops: 0, small: false }];
             let ns = self.br.seeds.len().min(p / 4);
             for q in 0..ns {
@@ -1199,9 +1554,14 @@ impl<'a> Search<'a> {
                 }
             }
             let parents_all = if parents.is_empty() { base.clone() } else { parents };
+            let full = isl.iter().all(|it| it.0.len() >= p);
+            self.race(if full { isl.iter().map(|it| it.0.iter().fold(f64::INFINITY, |a, x| a.min(x.0))).fold(f64::INFINITY, f64::min) } else { f64::NAN });
             let res = self.run(&tasks, &parents_all);
             for (j, e) in owner.iter().zip(res.iter()) {
                 if !e.f.is_finite() || self.seen.contains(&e.sig) {
+                    if e.f == f64::NEG_INFINITY {
+                        self.seen.insert(e.sig); // (tried, stopped early)
+                    }
                     continue;
                 }
                 self.seen.insert(e.sig);
@@ -1235,9 +1595,13 @@ impl<'a> Search<'a> {
             if gen % 5 == 0 && isl.len() > 1 {
                 let n = isl.len();
                 let movers: Vec<Option<(f64, Genome, u64)>> = isl.iter().map(|it| it.0.first().cloned()).collect();
+                // (the clean islands exchange only among themselves until two thirds of the exploring is done: the quant's own family is
+                // ahead at first and would take them over)
+                let apart = nc > 0 && 3 * (self.spent - start) < 2 * cap;
                 for (j, m) in movers.into_iter().enumerate() {
                     if let Some(m) = m {
-                        isl[(j + 1) % n].0.push(m);
+                        let to = if !apart { (j + 1) % n } else if j < n - nc { (j + 1) % (n - nc) } else { n - nc + (j - (n - nc) + 1) % nc };
+                        isl[to].0.push(m);
                     }
                 }
             }
@@ -1262,21 +1626,35 @@ impl<'a> Search<'a> {
         if seeds.is_empty() {
             return;
         }
-        let per = cap / seeds.len() as i64;
-        for (w, (f0, s0)) in seeds.into_iter().enumerate() {
-            let mut stack = vec![(f0, s0)];
-            let (mut fails, walk0) = (0usize, self.spent);
-            while self.spent - walk0 < per && self.spent - start < cap && std::time::Instant::now() < t_end && !self.stopped() {
-                let (f, s) = stack.last().cloned().unwrap();
-                let big = fails >= 4;
-                let mut tasks = Vec::with_capacity(m);
+        // 2026-12-25 (owner: "stepped and threaded"): the walks go side by side, one step each a batch — a step of one walk (m quants) kept
+        // only 3 – 5 of 16 cores busy. What a walk that has ended leaves of its share goes to the others
+        struct Walk {
+            stack: Vec<(f64, Genome)>,
+            fails: usize,
+            on: bool,
+        }
+        let mut walks: Vec<Walk> = seeds.into_iter().map(|s| Walk { stack: vec![s], fails: 0, on: true }).collect();
+        while self.spent - start < cap && std::time::Instant::now() < t_end && !self.stopped() {
+            let live: Vec<usize> = (0..walks.len()).filter(|&w| walks[w].on).collect();
+            if live.is_empty() {
+                break;
+            }
+            let mut tasks = Vec::with_capacity(m * live.len());
+            let mut parents = Vec::with_capacity(live.len());
+            for (i, &w) in live.iter().enumerate() {
+                let big = walks[w].fails >= 4;
+                parents.push(walks[w].stack.last().unwrap().1.clone());
                 for _ in 0..m {
                     let n_ops = if big { self.rng.range(2, 4) } else { 1 };
-                    tasks.push(Task { kind: 1, seed: self.rng.u64(), a: 0, b: 0, n_ops, small: !big });
+                    tasks.push(Task { kind: 1, seed: self.rng.u64(), a: i, b: 0, n_ops, small: !big });
                 }
-                let res = self.run(&tasks, &[s]);
+            }
+            let low = live.iter().map(|&w| walks[w].stack.last().unwrap().0).fold(f64::INFINITY, f64::min);
+            self.race(low - 0.02);
+            let res = self.run(&tasks, &parents);
+            for (i, &w) in live.iter().enumerate() {
                 let mut best: Option<(f64, Genome)> = None;
-                for e in &res {
+                for e in &res[i * m..(i + 1) * m] {
                     if !e.f.is_finite() {
                         continue;
                     }
@@ -1285,27 +1663,23 @@ impl<'a> Search<'a> {
                         best = Some((e.f, e.g.clone().unwrap()));
                     }
                 }
+                let k = &mut walks[w];
+                let (f, big) = (k.stack.last().unwrap().0, k.fails >= 4);
                 match best {
-                    Some(b) if b.0 > f + 0.002 => {
-                        stack.push(b);
-                        fails = 0;
-                    }
-                    Some(b) if big && b.0 > f - 0.02 => {
-                        stack.push(b);
-                        fails = 0;
+                    Some(b) if b.0 > f + 0.002 || (big && b.0 > f - 0.02) => {
+                        k.stack.push(b);
+                        k.fails = 0;
                     }
                     _ => {
-                        fails += 1;
-                        if (fails == 2 || fails == 6) && stack.len() > 1 {
-                            stack.pop();
+                        k.fails += 1;
+                        if (k.fails == 2 || k.fails == 6) && k.stack.len() > 1 {
+                            k.stack.pop();
                         }
-                        if fails >= 8 {
-                            break;
-                        }
+                        k.on = k.fails < 8;
                     }
                 }
-                self.mark();
             }
+            self.mark();
         }
     }
 }
@@ -1341,6 +1715,7 @@ impl<'a> Search<'a> {
             let mut hs = Vec::new();
             for wk in self.workers.iter_mut() {
                 wk.nd_cut = 0;
+                wk.race = None;
                 let (next, errv) = (&next, &errv);
                 hs.push(sc.spawn(move || {
                     let mut out = Vec::new();
@@ -1375,6 +1750,7 @@ impl<'a> Search<'a> {
             self.err = errv.load(Ordering::SeqCst) as i32;
             return;
         }
+        let tr_f: HashMap<usize, f64> = items.iter().enumerate().filter_map(|(j, it)| self.memo.get(&it.0).map(|&f| (j, f))).collect();
         for (j, f, row) in got {
             let (k, _, f0) = &items[j];
             if !val && f.to_bits() != f0.to_bits() {
@@ -1384,8 +1760,10 @@ impl<'a> Search<'a> {
             if let Some(x) = self.hall.get_mut(k) {
                 x.2 = row;
                 if val {
-                    x.0 = f;
+                    // (the pass-all score: what it lacked on the validation stretch stays with it)
+                    x.0 = if self.gm.fit.strong.is_some() { f - py_max(0.0, tr_f.get(&j).map_or(0.0, |t| t - f0)) } else { f };
                 }
+                x.0 -= self.pens.get(k).copied().unwrap_or(0.0);
             }
         }
     }
@@ -1488,7 +1866,9 @@ pub unsafe extern "C" fn lc_gm_search(h: *const Gm, cat: *const i64, ncat: usize
             ctr,
             err: 0,
             wd,
+            race_on: std::env::var("LENS_GM_RACE").map_or(true, |x| x != "0"),
             learn,
+            pens: HashMap::new(),
             a_ops: [Arm::default(); 8],
             a_genes: vec![Arm::default(); cat.nlev.len()],
             a_leaves: vec![Arm::default(); (*gm.ft.get()).bank.ptrs.len()],
@@ -1499,7 +1879,13 @@ pub unsafe extern "C" fn lc_gm_search(h: *const Gm, cat: *const i64, ncat: usize
         };
         // a paused search carried on (owner 2026-12-05): its journal, if it was written by this very search (the same seed, budget, catalogue
         // and quant) — the search replays from the start, every quant it ran then taken from the journal, and goes on from where it paused
-        let jkey = [seed, budget as u64, gm.nk as u64, ncat as u64, nbase as u64];
+        let jkey = [seed, budget as u64, gm.nk as u64, ncat as u64, nbase as u64 | (gm.fit.t_cap as u64) << 32];
+        if gm.fit.t_cap > 0.0 && std::env::var("LENS_GM_CAPSTOP").map_or(true, |x| x != "0") {
+            let days = (*gm.sw).spec[1] as i32;
+            for w in s.workers.iter_mut() {
+                w.tcap = Some((gm.fit.t_cap as usize, days)); // (LENS_GM_CAPSTOP=0: worked out to the end, the same result)
+            }
+        }
         (*gm.journal.get()).clear();
         if let Some((rc, flv)) = read_journal(&*gm.replay.get(), &jkey) {
             s.rc = rc;
@@ -1525,12 +1911,29 @@ pub unsafe extern "C" fn lc_gm_search(h: *const Gm, cat: *const i64, ncat: usize
         s.keep(&res[0], -1);
         let t0 = std::time::Instant::now();
         s.c(2).store(1, Ordering::Relaxed);
-        s.explore((budget as f64 * sh_e) as i64, t0 + std::time::Duration::from_secs_f64(sec_e.max(1.0)));
+        let steps = gm.fit.strong.as_ref().map_or(0, |x| x.steps);
+        let e_end = t0 + std::time::Duration::from_secs_f64(sec_e.max(1.0));
+        let cap_e = (budget as f64 * sh_e) as i64;
+        let clean = if steps & 1 != 0 { s.build(cap_e * 2 / 5, e_end) } else { Vec::new() };
+        // (without the build-up step the budget is passed as it always was: one quant fewer changes the islands' size and so every path)
+        let cap_x = if steps & 1 != 0 { cap_e - s.spent } else { cap_e };
+        s.explore(cap_x, e_end, clean);
         s.c(2).store(2, Ordering::Relaxed);
         let t1 = std::time::Instant::now();
         let cap_r = (budget as f64 * (sh_e + sh_r)) as i64 - s.spent;
         if cap_r > 0 && !s.stopped() {
-            s.refine(cap_r, t1 + std::time::Duration::from_secs_f64(sec_r.max(1.0)), m);
+            let r_end = t1 + std::time::Duration::from_secs_f64(sec_r.max(1.0));
+            if steps & 2 != 0 {
+                s.trim(60, r_end); // (the best first freed of what they do not need, then refined, then once more)
+            }
+            let cap_r = (budget as f64 * (sh_e + sh_r)) as i64 - s.spent;
+            s.refine(cap_r - if steps & 6 != 0 { cap_r / 10 } else { 0 }, r_end, m);
+            if steps & 2 != 0 && !s.stopped() {
+                s.trim(60, r_end);
+            }
+            if steps & 4 != 0 && !s.stopped() {
+                s.plateau(100, r_end);
+            }
         }
         if s.err == 0 {
             *gm.journal.get() = write_journal(&s, gm, &jkey);

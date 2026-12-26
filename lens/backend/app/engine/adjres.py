@@ -2038,6 +2038,7 @@ class AdjMut(AdjSmart):
                 ok_, why_ = rp_.check(threads=self.cores)
                 if ok_:
                     self.rplan = rp_
+                    self.close(keep=True)                          # (2026-12-25: the idle helper cores' memory back — the Rust threads do the work)
                     self.batch = max(self.batch, 64 * self.cores)  # (no Python per candidate: large generations keep the threads busy)
                 else:
                     rp_.free()

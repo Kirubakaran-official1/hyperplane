@@ -3162,3 +3162,16 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
 
 - 2026-12-16 (later): REMOVED from Hyperplane (owner: "remove the good morning + name from the hyperplane … I don't like that, only in
   the hyperplane, not in the Lens"): no `greet()`, `#sv-hi` / `.sv-hi` CSS or `name` prop any more. Lens's dashboard greeting stays.
+
+### 2026-12-25 — Planner dashboard: movable dividers (owner: "like code, chat and terminal … the cross drag option to extend and contract")
+- `frontend/app/src/apps/planner-split.jsx` `SplitBoard` wraps the three widgets (`#pl-dash`): an upright line (To-do | Planner, `#pl-sash-x`), a level
+  line (top | Notes, `#pl-sash-y`) and the point where they meet (`#pl-sash-xy`, a small dot), which moves both, so all three resize at once.
+- Mouse, finger and pen (pointer events); arrow keys (Shift = bigger steps), Home or double-click = the usual sizes. The lines sit in the 8 px gaps
+  and are coloured only while pointed at or dragged (a drag never leaves keyboard focus behind, which kept the colour on). The resting ball is
+  3 px from all three parts: 3 px above the gap's middle, because the two upper corners are rounded (owner: "not properly centre aligned").
+- Sizes are SHARES of the board (`--plx`, `--ply`), kept in the browser (`hp_pl_ui.split`). Least sizes: To-do 260 × 130 px, Planner 340 px wide, Notes its
+  heading line; the CSS clamps use the same numbers as `MIN` (change both together). While dragging only the CSS variables change (no re-render).
+- One under the other (main area ≤ 1000 px, phones): no dividers.
+- Narrow parts stay readable: the plan table goes to its two-line rows at ≤ 660 px (was 540), a To-do narrower than 340 px puts the date and time under the
+  name (`pltd` container).
+- Test: scratchpad `planner_split_test.py` (drag, cross drag, finger, keys, reset, least sizes, reload, maximise, dark, phone).

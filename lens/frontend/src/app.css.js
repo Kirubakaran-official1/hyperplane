@@ -382,6 +382,9 @@ export const APP_CSS = `
 .bk-ca-tiles{margin:0 0 4px}.bk-ca-steps{max-height:220px;overflow:auto;font:500 12.5px/1.6 var(--sans);margin:10px 0}.bk-ca-deps{margin:4px 0 10px;padding-left:18px}
 .dev-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}.dev-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--b1);border-radius:8px}
 .dev-row>span{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}.dev-row b{font-size:13px}.dev-row>span .chip{align-self:flex-start;margin:2px 0}.dev-row small{font-size:11.5px}
+.totp{border:1px solid var(--b1);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px}.totp-pw{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}.totp-pw .fld{flex:1 1 220px}
+.totp-new{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}.totp-new img{border-radius:8px;background:#fff;flex:0 0 auto}.totp-steps{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:8px}.totp-steps p{margin:0}
+.totp-key{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.totp-key code{font:600 13px/20px var(--mono,monospace);overflow-wrap:anywhere;user-select:all}.totp .code-in{font:600 20px/1 var(--mono,monospace);letter-spacing:6px;text-align:center;max-width:200px}
 .auth .code-in{font:600 22px/1 var(--mono,monospace);letter-spacing:8px;text-align:center}.auth .remember{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--t2)}
 /* the compound + research controls, modern (owner 2026-12-18: "the buttons look too old school"): a soft track with a raised pill; choice cards */
 .pm-seg{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:var(--s2);border:1px solid var(--b1);flex:none;max-width:100%;flex-wrap:wrap}
@@ -423,6 +426,8 @@ export const APP_CSS = `
 .pfa-tcard{display:flex;flex-direction:column;min-width:0;overflow:hidden}
 .pfa-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--b1)}.pfa-tools .seg{margin:0}
 .pfa-tools input[type=search]{flex:0 1 240px;min-width:160px;height:32px;padding:4px 12px;border:1px solid var(--b2);border-radius:999px;background:var(--s1);color:var(--t1);font:13px var(--sans)}
+.pfa-size{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:10px 14px;font-size:13px;color:var(--t2)}.pfa-tcard>.pfa-size{border-bottom:1px solid var(--b1)}.pfa-rep>.pfa-size{padding:0}
+.pfa-size .seg{margin:0}.pfa-szl input{width:84px;height:30px;margin-left:6px;padding:2px 10px;border:1px solid var(--b2);border-radius:8px;background:var(--s1);color:var(--t1);font:600 13px var(--sans)}
 .pfa-n{display:inline-block;min-width:18px;margin-left:4px;padding:0 6px;border-radius:9px;background:color-mix(in srgb,currentColor 14%,transparent);font-size:11px;line-height:16px;text-align:center}
 .pfa-t{width:100%;border-collapse:collapse}.pfa-t th{background:var(--s2)}.pfa-t th.c,.pfa-t td.c{text-align:center}.pfa-t td{height:64px;border-bottom:1px solid var(--b1)}
 .pfa-t tbody tr:last-child td{border-bottom:0}.pfa-t tbody tr:hover td{background:color-mix(in srgb,var(--acc) 3%,transparent)}.pfa-t td small{display:block;font-size:11.5px}
@@ -458,5 +463,6 @@ export const APP_CSS = `
 .pfa-cfill{display:block;font-size:11px;color:var(--t2);margin-top:2px}.pfa-fillt{font-size:14px;font-weight:600;color:var(--t1)}.pfa-t{table-layout:fixed;min-width:860px}.pfa-t col.pfa-c0{width:23%}.pfa-t col.pfa-c5{width:13%}.pfa-t th,.pfa-t td{padding:10px 18px}.pfa-t th.r,.pfa-t td.r{text-align:right}.pfa-t td{white-space:normal}.pfa-stop{display:inline-flex;flex-direction:column;align-items:center;gap:2px}.pfa-stop small{font-size:11px;color:var(--t3)}.modal-back.pfa-fullb{padding:0;place-items:stretch}.modal.pfa-full{max-width:none;width:100vw;height:100vh;max-height:100vh;border-radius:0;display:flex;flex-direction:column;overflow:hidden}.modal.pfa-full .modal-h{padding:12px 24px;flex:none}.modal.pfa-full .modal-b{flex:1;overflow:auto;padding:16px 24px 24px}
 @media (max-width:1100px){.pfa-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.pfa-grid{grid-template-columns:minmax(0,1fr)}.pfa-hero{grid-template-columns:minmax(0,1fr) 220px}.pfa-hero-m{grid-column:1/-1;grid-row:2}}
 @media (max-width:640px){.pfa-hero{grid-template-columns:minmax(0,1fr)}.pfa-hero-m{grid-row:auto}.pfa-band-a{width:100%}.pfa-band-a .primary{flex:1}.pfa-tools input[type=search]{flex:1 1 100%}}
+.t.yr-t th{padding:8px;white-space:normal;letter-spacing:.02em;vertical-align:bottom}.t.yr-t td{padding:9px 8px}
 @media (prefers-reduced-motion:reduce){.pfa-wait{animation:none}.pfa-bar i{transition:none}}
 `;

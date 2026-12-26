@@ -63,6 +63,8 @@ export function AuthScreen({ onIn, notice = "" }) {
             <span>Keep me signed in on this device for 30 days</span></label>
           {msg && <div className="err" role="alert" id="auth-err">{msg}</div>}
           <button className="primary" disabled={busy || (ticket && f.code.length !== 6)} id="auth-go">{busy ? "Please wait…" : ticket ? "Sign in" : "Continue"}</button>
+          {ticket && <p className="fine" id="auth-lost">Lost your authenticator? On a device that is still signed in, open Account → Change
+            authenticator. Otherwise ask your Lens administrator for a new key.</p>}
           {ticket && <div className="switch"><a href="#" id="auth-back" onClick={e => { e.preventDefault(); setTicket(null); setMsg(""); }}>Use another account</a></div>}
         </form>
         <p className="fine center">Accounts are created by your Lens administrator — there is no sign-up. Hyperplane LENS is a research tool by

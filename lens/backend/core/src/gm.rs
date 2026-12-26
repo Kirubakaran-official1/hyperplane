@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 const NF: usize = 11; // optimise.FIELDS
 const F_PROFIT: usize = 0;
 const F_TRADES: usize = 1;
+const F_WIN: usize = 2;
 const F_SHARPE: usize = 3;
 const F_MAXDD: usize = 4;
 const F_KELLY: usize = 5;
@@ -126,6 +127,75 @@ pub struct Fit {
     // the goal targets (owner 2026-12-15, auto.Smart.tg): "trades around N" (0 = off) · "Kelly at least K" (NaN = off) — lc_gm_targets
     t_trades: f64,
     k_min: f64,
+    // 2026-12-26: a quant trading more than this on the ranked days is not kept (0 = off; genmut.GenMut.t_cap, lc_gm_cap)
+    pub(crate) t_cap: f64,
+    pub(crate) strong: Option<Strong>,
+}
+
+/// 2026-12-25 (owner: "more profit, a proper trade count, good Kelly, very low drawdown … the strategy must pass all, along with limited
+/// indicators"): the score that asks for ALL of it at once, not for a small gain on the quant as it is. Every part is turned into 0 … 1 (0.5 =
+/// the reference) and multiplied (a weighted geometric mean, the weakest one counted again), so one bad number cannot be hidden behind
+/// the others; each condition above a few costs. = genmut.GenMut.fit_strong, bit for bit (lc_gm_strong sets it; None: the score as before)
+#[derive(Clone)]
+pub struct Strong {
+    p0: f64, // the reference profit a year
+    d0: f64, // … worst fall
+    lo: f64, // the trades a year that are neither too few …
+    hi: f64, // … nor too many
+    w: [f64; 8], // weights: profit · worst fall · Sharpe · Kelly · every stretch · trades · steady growth · winning %
+    wmin: f64,   // the weakest part once more
+    pt: f64,     // each condition above `free` costs
+    free: f64,
+    pn: f64,     // each operation of a formula the search built
+    pub(crate) steps: u32, // the stepped search's parts: 1 from a clean page · 2 what is not needed goes · 4 the neighbours
+}
+
+const YEAR: f64 = 250.0;
+
+impl Strong {
+    fn score(&self, l: &Lay, r: &[f64], bs: &[f64], n_terms: i64, nodes: i64, fades: bool) -> f64 {
+        let yrs = l.split as f64 / YEAR;
+        let p = r[F_PROFIT] / yrs;
+        if !(p > 0.0) {
+            return -5.0 + py_max(-4.0, p / self.p0);
+        }
+        let n = r[F_TRADES] / yrs;
+        let up = bs.iter().filter(|&&v| v > 0.0).count() as f64 / py_max(bs.len() as f64, 1.0);
+        let mean = r[F_PROFIT] / py_max(bs.len() as f64, 1.0);
+        let mut mn = f64::INFINITY;
+        for &b in bs {
+            mn = py_min(mn, b);
+        }
+        let weak = if bs.is_empty() { 1.0 } else { py_max(0.0, py_min(1.0, mn / mean)) };
+        let sh = py_max(r[F_SHARPE], 0.0);
+        let k = py_max(r[F_KELLY], 0.0);
+        let x = [
+            p / (p + self.p0),
+            self.d0 / (r[F_MAXDD] + self.d0),
+            sh / (sh + 2.0),
+            k / (k + 2.0),
+            0.7 * up + 0.3 * weak,
+            if n < self.lo { n / self.lo } else if n > self.hi { self.hi / n } else { 1.0 },
+            r[F_SMOOTH] / 100.0,
+            r[F_WIN] / 100.0,
+        ];
+        let mut f = 0.0;
+        let mut low = 0.0f64;
+        for j in 0..8 {
+            if self.w[j] > 0.0 {
+                let g = py_max(x[j], 0.01).ln();
+                f += self.w[j] * g;
+                low = py_min(low, g);
+            }
+        }
+        f += self.wmin * low;
+        f -= self.pt * py_max(n_terms as f64 - self.free, 0.0);
+        f -= self.pn * nodes as f64;
+        if fades {
+            f -= 0.15;
+        }
+        f
+    }
 }
 
 impl Fit {
@@ -165,6 +235,7 @@ pub struct Gm {
     pub(crate) nk: usize,
     pub(crate) nslot: usize,
     pub(crate) omemo: OutMemo,
+    pub(crate) store: crate::bits::Store, // 2026-12-25: every term's minutes, one copy for all threads
     pub(crate) ft: std::cell::UnsafeCell<crate::gmform::FormTab>, // changed only on the search's main thread, between the threads' work
     pub(crate) prior: std::cell::UnsafeCell<Prior>,
     pub(crate) val: std::cell::UnsafeCell<Option<Val>>, // set only while lc_gm_search runs with a validation stretch
@@ -194,6 +265,7 @@ pub struct Val {
     l: Lay,
     cvp: f64,
     cvdd: f64,
+    days: i64, // the stretch's own days
 }
 
 /// the training part's row layout: the split at 75 % of the ranked days, its 8 blocks over those days
@@ -214,6 +286,13 @@ fn train_spec(sp: &[i64]) -> Vec<i64> {
 
 fn val_pen(v: &Val, tr: &[f64]) -> f64 {
     let (vp, vdd) = (tr[NF + F_PROFIT], tr[NF + F_MAXDD]);
+    if v.fit.strong.is_some() {
+        // (the pass-all score: at least half of the training part's pace, and no deeper fall than there)
+        let (a, b) = (tr[F_PROFIT] / v.l.split as f64, vp / (v.days.max(1) as f64));
+        let q = if a > 0.0 { b / a } else { 0.0 };
+        let dd = py_max(tr[F_MAXDD], 1.0);
+        return 0.8 * py_max(0.0, 0.5 - py_max(q, -0.5)) + 0.2 * py_max(0.0, py_min(1.0, (vdd - dd) / dd));
+    }
     let mut p = 0.0;
     if vp < v.cvp - 0.05 * v.cvp.abs() {
         p += 0.25 + py_min(1.0, (v.cvp - vp) / py_max(v.cvp.abs(), 1.0));
@@ -246,16 +325,28 @@ pub(crate) unsafe fn val_begin(gm: &Gm, wk: &mut Worker, g: &Genome) -> Result<(
     ext(&l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut ct, &gm.fit);
     let mut fit = gm.fit.clone();
     fit.min_trades = (gm.fit.min_trades * (1.0 - VAL_SHARE)).floor();
+    fit.t_cap = 0.0; // (eval_one holds the whole ranked part to it)
     let (cvp, cvdd) = (ct[NF + F_PROFIT], ct[NF + F_MAXDD]);
     fit.cur = ct;
     gm.omemo.clear();
-    *gm.val.get() = Some(Val { fit, spec, l, cvp, cvdd });
+    let days = sw.spec[1] - spec[1];
+    *gm.val.get() = Some(Val { fit, spec, l, cvp, cvdd, days });
     Ok(())
 }
 
 pub(crate) unsafe fn val_end(gm: &Gm) {
     *gm.val.get() = None;
     gm.omemo.clear();
+}
+
+/// (the fall, the days it is measured on) that ends a quant early when only fitness ≥ thr matters (Fit::too_deep), with the validation
+/// stretch on the training part
+pub(crate) unsafe fn race_at(gm: &Gm, thr: f64) -> Option<(f64, i32)> {
+    let (fit, l) = match &*gm.val.get() {
+        Some(v) => (&v.fit, v.l.split),
+        None => (&gm.fit, (*gm.sw).spec[1] as usize),
+    };
+    fit.too_deep(thr).map(|d| (d, l as i32))
 }
 
 pub(crate) unsafe fn val_on(gm: &Gm) -> bool {
@@ -409,6 +500,10 @@ impl Fit {
     }
 
     /// the 8 stretches' profits of the ranked days (the row's Σ per block)
+    fn over(&self, r: &[f64]) -> bool {
+        self.t_cap > 0.0 && r[F_TRADES] > self.t_cap
+    }
+
     fn blocks<'b>(&self, l: &Lay, r: &'b [f64]) -> &'b [f64] {
         &r[l.w - 2 * l.s..l.w - l.s]
     }
@@ -502,10 +597,49 @@ impl Fit {
         0.9 * j + 0.1 * clip1((cb - cr) / py_max(cb, 1.0))
     }
 
+    /// 2026-12-25: how deep a quant's worst fall must be for its fitness to end below thr whatever the days still to come bring (None: no such
+    /// depth, or another aim). A worst fall only grows with more days; with s = min(1, (fall − now's) ÷ now's): the shortfall takes
+    /// 0.15 + 1.5 s, J is at most 1 less the fall's own part of it (goal weight × the factors around it) × (1 + s), the profitable
+    /// stretches add at most 0.15, everything else only takes away
+    pub(crate) fn too_deep(&self, thr: f64) -> Option<f64> {
+        let c = self.cur.get(F_MAXDD).copied().unwrap_or(0.0);
+        if let Some(s) = &self.strong {
+            // (every other part is at most 1 and the costs only take away: the score is at most (its weight + wmin) × ln(d0 ÷ (fall + d0)))
+            let w = s.w[1] + s.wmin;
+            if self.corr_on || !thr.is_finite() || !(w > 1e-9) || thr >= 0.0 || thr < -4.0 {
+                return None;
+            }
+            return Some(py_max(s.d0 / (thr / w).exp() - s.d0, 0.0) * (1.0 + 1e-9) + 0.02);
+        }
+        if self.fade_aim || self.corr_on || !(c >= 1.0) || !thr.is_finite() {
+            return None;
+        }
+        let n = self.goals.len() as f64;
+        let w: f64 = self.goals.iter().enumerate().filter(|(_, g)| g.0 == F_MAXDD && g.1 < 0.0).map(|(k, _)| (n - k as f64) / (n * (n + 1.0) / 2.0)).sum();
+        let w = w * 0.9 * 0.75 * if self.kelly_goal { 1.0 } else if self.steady { 0.9 } else { 0.8 };
+        let s = (1.0 - w - thr) / (1.5 + w) + 1e-6;
+        if s >= 1.0 {
+            return None;
+        }
+        Some(c * (1.0 + s.max(0.0)) + 0.02)
+    }
+
     /// genmut.GenMut.fit — None (NaN) when too few trades on the ranked days
     fn fit(&self, l: &Lay, r: &[f64], n_terms: i64, nodes: i64) -> f64 {
-        if r[F_TRADES] < self.min_trades || self.under_k(r) {
+        if r[F_TRADES] < self.min_trades || self.over(r) || self.under_k(r) {
             return f64::NAN;
+        }
+        if let Some(s) = &self.strong {
+            let bs = if l.s > 0 { self.blocks(l, r) } else { &[] };
+            let mut f = s.score(l, r, bs, n_terms, nodes, self.fades_in(l, r));
+            if self.corr_on {
+                let cr = r[l.w + 2];
+                f -= 0.1 * py_max(0.0, cr);
+                if cr > self.corr_t {
+                    f -= (cr - self.corr_t) / py_max(1e-9, 1.0 - self.corr_t);
+                }
+            }
+            return f;
         }
         let c = &self.cur;
         let mut f = self.j(l, r);
@@ -557,11 +691,16 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
     }
     wk.geno = g as *const Genome;
     wk.omemo = &gm.omemo as *const OutMemo;
+    wk.store = &gm.store as *const crate::bits::Store;
     wk.forms = gm.ft.get() as *const crate::gmform::FormTab;
     let ok = wk.one();
     wk.geno = std::ptr::null();
     if !ok? {
         return Ok((0, f64::NAN));
+    }
+    if wk.raced && !wk.ohit {
+        out.clear();
+        return Ok((1, f64::NEG_INFINITY));
     }
     let l = lay(sw);
     let vv = &*gm.val.get();
@@ -578,7 +717,11 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
             ext(&v.l, &wk.di, &wk.pnl, gm.fit.thr, &tb, &mut t2, &gm.fit);
             out.extend_from_slice(&t2);
         }
-        gm.omemo.put(wk.okey, out);
+        if wk.okeyed {
+            gm.omemo.put(wk.okey, out);
+        } else {
+            gm.omemo.runs.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let ft = &*gm.ft.get();
     let nodes: i64 = g
@@ -595,7 +738,7 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
         let wd = l.w + gm.fit.extra();
         let tr = out[wd..].to_vec();
         // (too few trades on the ranked days for the plain fitness → not kept, as without the stretch)
-        let ft = if out[F_TRADES] < gm.fit.min_trades { f64::NAN } else { v.fit.fit(&v.l, &tr, g.n_terms(), nodes) };
+        let ft = if out[F_TRADES] < gm.fit.min_trades || gm.fit.over(out) { f64::NAN } else { v.fit.fit(&v.l, &tr, g.n_terms(), nodes) };
         out.truncate(wd);
         out.push(ft - val_pen(v, &tr));
         return Ok((1, ft));
@@ -604,6 +747,24 @@ pub(crate) unsafe fn eval_one(gm: &Gm, wk: &mut Worker, g: &Genome, out: &mut Ve
 }
 
 // ── FFI ──
+
+/// the "pass all" score on (genmut.GenMut.strong_par): [profit a year, worst fall, fewest, most trades a year, 8 weights, the weakest part's
+/// weight, a condition's cost, how many are free, an operation's cost, the steps]
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_strong(h: *mut Gm, v: *const f64, n: usize) -> i32 {
+    if n == 0 {
+        (*h).fit.strong = None;
+        return 0;
+    }
+    if n != 17 {
+        return -3;
+    }
+    let v = slice::from_raw_parts(v, n);
+    let mut w = [0.0; 8];
+    w.copy_from_slice(&v[4..12]);
+    (*h).fit.strong = Some(Strong { p0: v[0], d0: v[1], lo: v[2], hi: v[3], w, wmin: v[12], pt: v[13], free: v[14], pn: v[15], steps: v[16] as u32 });
+    0
+}
 
 /// the genes (one byte a minute each, sweep.m minutes) and the dynamic conditions: dyn = [condition id, slot] pairs; nslot = cases × 2
 #[no_mangle]
@@ -644,6 +805,8 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             rlen,
             t_trades: 0.0,
             k_min: f64::NAN,
+            t_cap: 0.0,
+            strong: None,
         },
         nk: (*sw).vals.len(),
         nslot,
@@ -655,6 +818,7 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             hits: AtomicI64::new(0),
             runs: AtomicI64::new(0),
         },
+        store: crate::bits::Store::new(1_000_000_000),
         ft: std::cell::UnsafeCell::new(crate::gmform::FormTab::new((*sw).m)),
         prior: std::cell::UnsafeCell::new(Prior::default()),
         val: std::cell::UnsafeCell::new(None),
@@ -700,6 +864,15 @@ pub unsafe extern "C" fn lc_gm_journal(h: *const Gm, buf: *mut u8, cap: usize) -
     v.len() as i64
 }
 
+/// 2026-12-26 (owner: "find out why some mutations are slow" · "a proper trade count"): the most trades on the ranked days a quant may have —
+/// one past it is not kept, and the search stops working it out at that trade (Worker.tcap)
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_cap(h: *mut Gm, cap: f64) {
+    if !h.is_null() {
+        (*h).fit.t_cap = if cap > 0.0 { cap.floor() } else { 0.0 };
+    }
+}
+
 /// the goal targets (owner 2026-12-15): trades > 0 = "trades around N"; kmin not NaN = "Kelly at least K" (auto.Smart.tg)
 #[no_mangle]
 pub unsafe extern "C" fn lc_gm_targets(h: *mut Gm, trades: f64, kmin: f64) -> i32 {
@@ -740,6 +913,7 @@ pub unsafe extern "C" fn lc_gm_eval(h: *const Gm, flat: *const i64, offs: *const
     if let Err(e) = (*gm.ft.get()).ensure(&fids, threads) {
         return e;
     }
+    gm.store.next();
     let st = AtomicI64::new(0);
     let next = AtomicI64::new(0);
     let (st, next) = (&st, &next);
@@ -786,6 +960,7 @@ pub unsafe extern "C" fn lc_gm_opt(h: *const Gm, k: i32, v: i64) {
         1 => gm.omemo.on.store(v != 0, Ordering::Relaxed),
         2 => gm.omemo.cap.store(v.max(1) * 1_000_000, Ordering::Relaxed),
         3 => gm.omemo.clear(),
+        4 => gm.store.cap.store(v.max(1) * 1_000_000, Ordering::Relaxed),
         _ => {}
     }
 }
@@ -880,6 +1055,12 @@ pub unsafe extern "C" fn lc_gm_form_info(h: *const Gm, id: i64, prog: *mut f64, 
     *out.add(2) = e.dead as i64;
     *out.add(3) = e.bytes.is_some() as i64;
     0
+}
+
+/// (tests) the formulas held whose levels or bytes are not the whole-array way's
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_form_check(h: *const Gm) -> i64 {
+    (*(*h).ft.get()).check() as i64
 }
 
 /// [formulas made, worked out (first time), bytes held, the bank's values]

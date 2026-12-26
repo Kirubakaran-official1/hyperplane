@@ -12,6 +12,7 @@ import { Menu, Modal, NB_CSS, PI, TEMPLATES, DateRange, clean, dayOfTs, inRange,
 import { ConfirmModal, ExportModal, MergeModal, NotebookRail, NotesCard, PlannerTiles, PlannerWidget, TABS, TodoBoard, TodoCard, closed } from "./planner-views.jsx";
 import CalendarView from "./planner-calendar.jsx";
 
+import { SplitBoard, readSplit } from "./planner-split.jsx";
 const Editor = lazy(() => loadChunk(() => import("./planner-editor.jsx")));
 const Graph = lazy(() => loadChunk(() => import("./planner-graph.jsx")));
 
@@ -38,6 +39,7 @@ export default function Planner({ onOut }) {
   const [openId, setOpenId] = useState(readOpen); const [graph, setGraph] = useState(false); const [edKey, setEdKey] = useState(0); const [wide, setWide] = useState(false);
   const [focus, setFocus] = useState(null); const [nbOpen, setNbOpen] = useState(false);
   const [railMin, setRailMinRaw] = useState(!!ui0.railMin);                // the notebook list folded to a strip (like the side nav)
+  const [split, setSplitRaw] = useState(() => readSplit(ui0.split));        // the dashboard's dividers (planner-split.jsx)
   const [modal, setModal] = useState(null);
   const [note, setNote] = useState(null);
   const root = useRef(null), qRef = useRef(null), nbBox = useRef(null);
@@ -51,6 +53,7 @@ export default function Planner({ onOut }) {
   const setTab = v => { setTabRaw(v); save("tab", v); setOpenId(null); setGraph(false); if (v !== "plan") setOpenPlan(null); };
   const setNb = v => { setNbRaw(v); save("nb", v); };
   const setRailMin = v => { setRailMinRaw(v); save("railMin", v); };
+  const setSplit = v => { setSplitRaw(v); save("split", v.map(n => Math.round(n * 10000) / 10000)); };
 
   const load = useCallback(() => api("/app/api/planner").then(s => { setSt(s); setErr(""); }).catch(e => { if (e.status === 401) onOut(e.message); else setErr(e.message); }), [onOut]);
   useEffect(() => { load(); }, [load]);
@@ -265,9 +268,9 @@ export default function Planner({ onOut }) {
             : tab === "plan" ? <PlannerTiles {...vp}/>
             : tab === "notes" ? <NotesCard {...vp} page/>
             : view === "cal" ? <CalendarView {...vp}/>
-            : <div className="pl-dash" id="pl-dash">
+            : <SplitBoard id="pl-dash" value={split} onChange={setSplit}>
                 <TodoCard {...vp}/><PlannerWidget {...vp}/><NotesCard {...vp}/>
-              </div>}
+              </SplitBoard>}
         </div>
       </div>
 

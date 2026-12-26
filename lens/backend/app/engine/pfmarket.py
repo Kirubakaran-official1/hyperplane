@@ -326,5 +326,5 @@ def summary_of(rep):
     r = next(x for x in rep["rows"] if x["premium"] == rep["best"])
     b = r["best"]["raw"]
     return {"best": rep["best"], "best_whole": rep["best_whole"], "score": rep["score"], "tier": rep["tier"], "ended": rep["ended"], "to": rep["to"],
-            "lpm": b["lpm"], "secs": b["secs"], "fill": rep.get("fill"), "ref_lots": rep.get("ref_lots"), "corr": b["corr"], "corr_f": b["corr_f"], "ratio": b["ratio"], "lev": b["lev"],
+            "lpm": b["lpm"], "traded": b["traded"], "fill_ok": bool((rep["checks"] or [{}])[0].get("ok")), "secs": b["secs"], "fill": rep.get("fill"), "ref_lots": rep.get("ref_lots"), "corr": b["corr"], "corr_f": b["corr_f"], "ratio": b["ratio"], "lev": b["lev"],
             "ok": sum(1 for c in rep["checks"] or [] if c["ok"]), "n": len(rep["checks"] or [])}

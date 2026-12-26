@@ -7,8 +7,8 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 9,
-  learned: "2026-12-21",
+  version: 10,
+  learned: "2026-12-26",
   // only for steps done by hand (the program does the rest)
   text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
   (never Copy Case), wait for "Case N", select it. Each case has its own Entry When / Exit When, legs and adjustments; the indicators are one list
@@ -39,8 +39,15 @@ export const QM_GUIDE = {
 - Never take a screenshot to read values: reading input values by JavaScript is blocked — read the cards / case text (await QF.check()).
 - Indicator types not filled by the program: Indicator Type → the option named in the step; fields by their labels; Candle Interval values
   "1 minutes" … "1 hours"; Field "Equity Item 1" (default) / "Future Item 1" / "Equity Item 2" / "Future Item 2".
-- Filled by the program with no manual step: Keltner Channel, Aroon, Williams R, FT, Chandelier Exit, MRC, EMA, SMA, Signal, CandleAt,
-  yesterday Candle, Math, PV, Stochastic Oscillator, Stochastic RSI, Parabolic SAR, Don Chian Channel.
+- Filled by the program with no manual step: every indicator Lens and Qubit share, VWAP, Half Trend, ROC, MFI, Last N Candles, Ichimoku Cloud,
+  Previous Nth Candle and Moving Average For ATR included.
+- Outputs as the condition list shows them ("<name> " + …): Ichimoku Cloud Conversion Line, Base Line, Span A, Span B · Half Trend: Half Trend,
+  Atr High, Atr Low, Arrow Up, Arrow Down (no direction) · Last N Candles Highest High, Lowest Low · VWAP Current Day VWAP, Previous Day VWAP
+  (a future only, a Price select, no Candle Interval) · Keltner Upper, Basis, Lower · Don Chian Upper, Lower, Basis · Aroon Oscillator (the
+  option's text) Aroon Up, Aroon Down, Aroon Oscillator · Super Trend, ROC, MFI, RSI and the averages: just the name.
+- Qubit starts with its own defaults (EMA / SMA / WMA / HMA 9, Super Trend 10 · 2, Last N 7, MRC Filter Type superSmoother …): the program always
+  types the quant's own numbers.
+- Candle patterns (Hammer, Engulfing, Doji …) are in Qubit's list, but Lens has none: never add one, their formulas are not known.
 - PV (Previous Value): Period select "1"…"5" only (the plan caps at 5, names it "… Prev 5" and says so in NOTES); choosing PV pre-fills Name
   with "previousValue" — clear it before typing.
 - Day candles: Indicator Type has "Previous Day Candle", "Today Candle", "Previous Nth Candle", "Last N Candles", "Entry Candle", "Signal

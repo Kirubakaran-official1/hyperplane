@@ -28,6 +28,7 @@ pub struct LegSpec {
     pub trail: Option<(f64, f64, Option<(f64, f64)>)>,
     pub re: Option<(f64, f64, f64)>, // after (0 sl · 1 tp · 2 any), mode (0 asap · 1 cost), times
     pub no: f64,
+    pub nh: u64, // (2026-12-25, the manual grid) this setting's own numbers of the leg, as a hash (sweep.rs one: Case.solo)
     pub pk: u64, // the pick rule's own key (the memo): script, segment, expiry, CE / PE, rule, n, premium, side, its indicator
 }
 
@@ -42,6 +43,19 @@ pub struct Native {
     pub no_opt: bool,
     pub fail: bool,
     pub memo: Option<std::collections::HashMap<(u64, u64), Result<(Ser, Contract, f64), Skip>>>, // the sweep's exact picks (per thread)
+    pub picks: *const crate::bits::Picks, // 2026-12-25: the search's picks, one table for all its threads (null: the memo above)
+    pub tabs: std::collections::HashMap<(u64, bool), Option<std::sync::Arc<crate::bits::Tab>>>, // … the tables this thread has met
+}
+
+/// Skip as its number and back (bits.rs Tab keeps the number)
+fn skip_of(k: u32) -> Skip {
+    use Skip::*;
+    for s in [NoDay, NoFutures, IndNoData, NoOptions, NoExpiry, NoChain, NoIndex, IndStrike, NoPrices, NoPremium, NoStrike, NoPrice] {
+        if s as u32 == k {
+            return s;
+        }
+    }
+    NotLoaded
 }
 
 /// what a new leg's row holds (kern.rs writes it into the leg table)
@@ -88,12 +102,38 @@ impl Native {
         if !(lot > 0.0) {
             return None; // "no lot size for <script>"
         }
-        let got = match (&mut self.memo, same.is_none()) {
+        // 2026-12-25: a pick at minute t filled at t + 1 depends only on the leg's rule, the minute and "at the open" — one table for every
+        // thread of the search (profile: 19 of a random candidate's 22 ms was picking strikes, each thread its own memo)
+        let tab: Option<&crate::bits::Tab> = if !self.picks.is_null() && same.is_none() && em == t + 1 {
+            let ps = unsafe { &*self.picks };
+            // (borrowed, not counted: this thread's map holds it as long as the thread's Native lives)
+            self.tabs.entry((sp.pk, at_open)).or_insert_with(|| ps.tab(sp.pk, at_open)).as_deref().map(|t| unsafe { &*(t as *const crate::bits::Tab) })
+        } else {
+            None
+        };
+        let got = if let Some(tb) = tab {
+            let i = di * mk.nm + t;
+            match tb.get(i) {
+                Some(Ok(g)) => Ok((Ser { p: g.p as *const f32, rs: g.rs, cs: g.cs },
+                                   Contract { script, fut: sp.ps.fut, eid: g.eid, fut_k: g.fut_k, strike: g.strike, ci: g.ci }, g.raw)),
+                Some(Err(k)) => Err(skip_of(k)),
+                None => {
+                    let r = pick_contract(&mk.m, &sp.ps, di, t, em, None, at_open, at_signal).map(|p| (p.ser, p.con, p.raw));
+                    tb.put(i, match &r {
+                        Ok((s, c, raw)) => Ok(crate::bits::Got { p: s.p as u64, rs: s.rs, cs: s.cs, eid: c.eid, fut_k: c.fut_k, strike: c.strike, ci: c.ci, raw: *raw }),
+                        Err(e) => Err(*e as u32),
+                    });
+                    r
+                }
+            }
+        } else {
+            match (&mut self.memo, same.is_none()) {
             (Some(m), true) => {
                 let key = (sp.pk, ((di as u64) << 24) | ((t as u64) << 13) | ((em as u64) << 2) | ((at_open as u64) << 1) | at_signal as u64);
                 *m.entry(key).or_insert_with(|| pick_contract(&mk.m, &sp.ps, di, t, em, None, at_open, at_signal).map(|p| (p.ser, p.con, p.raw)))
             }
             _ => pick_contract(&mk.m, &sp.ps, di, t, em, same, at_open, at_signal).map(|p| (p.ser, p.con, p.raw)),
+            }
         };
         if let Some(m) = &mut self.memo {
             if m.len() > 400_000 {
@@ -248,6 +288,8 @@ pub extern "C" fn lc_nat_new(mk: *const Mkts, pos: i32) -> *mut Native {
         no_opt: false,
         fail: false,
         memo: None,
+        picks: std::ptr::null(),
+        tabs: std::collections::HashMap::new(),
     }))
 }
 
@@ -293,6 +335,7 @@ pub fn parse_leg(v: &[f64], ind_eid: *const i32, ind_k: *const f64) -> LegSpec {
         trail: if v[16] != 0.0 { Some((v[17], v[18], if v[19] != 0.0 { Some((v[20], v[21])) } else { None })) } else { None },
         re: if v[22] != 0.0 { Some((v[23], v[24], v[25])) } else { None },
         no: v[26],
+        nh: 0,
         pk: {
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
             for x in v[..8].iter().map(|x| x.to_bits()).chain([ind_eid as u64, ind_k as u64]) {

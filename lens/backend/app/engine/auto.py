@@ -968,8 +968,11 @@ class Smart:
     def _ready(self):
         """the option chains held again and the Rust legs back on (a large sweep lets them go for its report)"""
         mk = self.mk
+        nat = mk.__dict__.get("_nat")
+        if getattr(mk, "_nat_off", False) or not mk._kept or (nat and None in nat.values()):
+            mk.__dict__.pop("_nat", None)                          # (2026-12-25: only when the chains were let go — the Rust legs' tables were
+            # built again, 3 s, at every step and in every forked core, though nothing in them had changed)
         mk._nat_off = False
-        mk.__dict__.pop("_nat", None)
         mk.keep(self.keep)
         if self.keep:
             mk.keep_all()
@@ -1026,7 +1029,11 @@ class Smart:
         for i in idx:
             if keys[i] in rp:
                 out[i] = rp[keys[i]]
+        if len(run_i) >= 8:
+            self._hold([ns[i] for i in run_i])
+        t1 = time.monotonic()
         res = self._on_cores([ns[i] for i in run_i]) if len(run_i) >= 2 else None
+        self.tm["q_cores"] = self.tm.get("q_cores", 0) + time.monotonic() - t1
         if res is not None:
             for i, r in zip(run_i, res):
                 out[i] = r
@@ -1042,6 +1049,178 @@ class Smart:
                 self.shrink, self.ok_n = self.shrink - 1, 0
                 self.close(keep=True)                              # (forked again, from what is free then, at the next batch)
         return out
+
+    def rows_alone(self, s, cands):
+        """cands = [(knob, value, the quant with it)], each ONE number of s changed → their rows, on the Rust sweep's threads in this very
+        process (owner 2026-12-25: "the quick tests still use the slower Python code — move all the time-taking code to Rust"; and the
+        16 forked cores each grew to 1.1 – 1.4 GB, so the engine's memory went to the disk and the next step read it back for 2 minutes). The
+        numbers are put into a few sweep plans — a plan holds one number of each indicator, so its variants stay few — and every plan first
+        shows CHECK samples equal to the Python engine's rows and trades, bit for bit. What a plan does not take runs as before (rows)"""
+        from . import core, sweep
+        if os.environ.get("LENS_QUICK_RUST", "1") == "0" or not core.on() or len(cands) < 8:
+            return self.rows([q for *_, q in cands])
+        self.close(keep=True)                                      # (idle helper cores: their memory back first)
+        t0, out, ns = time.monotonic(), [None] * len(cands), []
+        for _, _, q in cands:
+            try:
+                n = normalize(q)
+            except Invalid:
+                n = None
+            ns.append(n if n is not None and self.realistic(q) else None)
+        rp = (self._rp or {}).get("rows") or {}
+        keys = {i: _jkey(n) for i, n in enumerate(ns) if n is not None}
+        plans, seen = [], {}                                       # [[candidate, …]]: the k-th number of an indicator goes to plan k
+        where = {}
+        for i, (k, _, _) in enumerate(cands):
+            if i not in keys:
+                continue
+            if keys[i] in rp:
+                out[i] = rp[keys[i]]
+                continue
+            p = tuple(k["path"])
+            if p not in where:
+                j = 0
+                if p[0] == "indicators":
+                    j = seen.get(p[1], 0)
+                    seen[p[1]] = j + 1
+                where[p] = j
+            while len(plans) <= where[p]:
+                plans.append([])
+            plans[where[p]].append(i)
+        rest, done = [], 0
+        todo = [ns[i] for pl in plans for i in pl]
+        if len(todo) >= 8:
+            self._hold(todo)                                       # (the quant as it is now: its indicators worked out once, for every plan)
+        ready = {}
+        for j, pl in enumerate(plans):
+            if len(pl) >= 4:
+                ready[j] = (self._alone_search(s, [cands[i] for i in pl]), [ns[i] for i in pl])
+        room, sets = max(0.6e9, 0.25 * (_mem_free() or 0)), []     # (as many plans' values worked out together as a quarter of the free memory)
+        for j in ready:
+            if sets and self.S.cache and (lambda q: q[1] * q[2] * 8)(sweep.quick_todo([ready[x] for x in sets[-1] + [j]])) <= room:
+                sets[-1].append(j)
+            else:
+                sets.append([j])
+        if ready:
+            self.warm_tables(s)
+        for j, pl in enumerate(plans):
+            if not pl:
+                continue
+            got, why = None, "few"
+            if j in ready:
+                t1 = time.monotonic()
+                if sets and sets[0][0] == j:                       # (a set's plans follow one another)
+                    sweep.quick_prepare([ready[x] for x in sets.pop(0)], self.cores)
+                t2 = time.monotonic()
+                one = ready.pop(j)
+                got, why = self._alone_plan(one[0])
+                self.tm["q_prepare"] = self.tm.get("q_prepare", 0) + t2 - t1
+                self.tm["q_rust"] = self.tm.get("q_rust", 0) + time.monotonic() - t2
+                one[0].pre = one[0].refs = None
+            if got is None:
+                if why != "few":
+                    print(f"quick tests: {len(pl)} on the Python engine — {why}", flush=True)
+                rest += pl
+                continue
+            for i, r in zip(pl, got):
+                out[i] = r
+            done += len(pl)
+            self.say(f"Feeling each number alone · {done} of {len(keys)} tests")
+        self.tested += len(keys) - len(rest)
+        self.tm["quick"] += time.monotonic() - t0
+        self.tm["quick_rust"] = self.tm.get("quick_rust", 0) + done
+        if rest:                                                   # (counted and timed there)
+            for i, r in zip(rest, self.rows([cands[i][2] for i in rest])):
+                out[i] = r
+        for i in keys:
+            self._jr["rows"][keys[i]] = out[i]
+        return out
+
+    def _alone_search(self, s, cands):
+        """the search one sweep plan of rows_alone belongs to: its numbers, and the only settings that will be asked (singles)"""
+        ks, vals = [], []
+        for k, v, _ in cands:
+            j = next((j for j, x in enumerate(ks) if x["path"] == k["path"]), None)
+            if j is None:
+                ks.append(k)
+                vals.append([k["cur"]])
+                j = len(ks) - 1
+            if v not in vals[j]:
+                vals[j].append(v)
+        knobs = [{"path": k["path"], "values": v, "label": k["label"], "also": k.get("also", [])} for k, v in zip(ks, vals)]
+        job = {**self.job, "base": s, "knobs": knobs, "method": "grid", "budget": 1, "target": "score", "goals": self.goals, "check_n": 24}
+        S = O.Search(job, self.mk, self.lot, seconds=max(60, self.left()))
+        S.cache, S.load_cores = self.S.cache, self.cores
+        S.singles = []
+        for k, v, _ in cands:
+            c = [0] * len(ks)
+            j = next(j for j, x in enumerate(ks) if x["path"] == k["path"])
+            c[j] = vals[j].index(v)
+            S.singles.append(tuple(c))
+        return S
+
+    def _alone_plan(self, S):
+        """one sweep plan of rows_alone → (rows, None), or (None, why it did not take them)"""
+        from . import core, sweep
+        P = None
+        try:
+            P = sweep.Plan(S)
+            got = P.many(S.singles, rows=True, trades=True, threads=self.cores)
+            if got is False:
+                return None, "its variants did not fit"
+            it, out = O.FIELDS.index("trades"), []
+            for c in S.singles:
+                g = got[c]
+                if g is None:
+                    return None, "a setting the sweep calls invalid"
+                r, t = g
+                out.append(self._ext(r, t) if r[it] >= self.S.min_trades else None)
+            return out, None
+        except core.Unsupported as e:
+            return None, str(e)
+        except (Invalid, ValueError, RuntimeError) as e:
+            return None, f"{type(e).__name__}: {e}"
+        finally:
+            if P is not None:
+                P.free()
+                P.keep = []
+                for k in ("tb", "_var", "specs", "picks"):         # (P and its search point at each other: the values let go here)
+                    P.__dict__.pop(k, None)
+
+    def _hold(self, ns):
+        """the indicators most of these quants share, worked out once here and kept while such batches last (2026-12-25: after the first
+        tuning the quant's indicators are no longer the pinned ones, and every quick test worked ~25 ms an indicator out again)"""
+        from . import sweep
+        cnt, spec = {}, {}
+        for n in ns:
+            for x in n["indicators"]:
+                if x["type"] != "dte":
+                    k = sweep.ind_key(x)
+                    cnt[k] = cnt.get(k, 0) + 1
+                    spec.setdefault(k, x)
+        c = self.S.cache
+        if c.pinned is None:
+            return
+        t0 = time.monotonic()
+        held = getattr(self, "_held", set())
+        want = {k for k, m in cnt.items() if m >= max(3, len(ns) // 4)}
+        new = [k for k in want if k not in c.pinned]
+        if len(new) * len(ns) < 200:                               # (cheaper to work them out where they are read)
+            return
+        for k in held - want:
+            c.pinned.discard(k)
+            c.pop(k, None)
+        for k in new:
+            v = c.pop(k, None)
+            if v is not None:
+                c.bytes -= sum(y.nbytes for y in v.values())
+            else:
+                v = Run.indicator(sweep._R(self.mk), spec[k], None)
+            c[k] = v
+            c.pinned.add(k)
+        self._held = (held & want) | set(new)
+        self.tm["q_hold"] = self.tm.get("q_hold", 0) + time.monotonic() - t0
+        self.close(keep=True)                                      # (the cores forked again with them)
 
     def _on_cores(self, ns):
         """the rows of these quants on the forked cores, or None (then here, one by one). Safe beside other jobs (owner 2026-11-28, O622:
@@ -1085,6 +1264,7 @@ class Smart:
         if w < 2 or os.environ.get("AUTO_SERIAL"):
             return
         _SM["sm"] = self
+        self.warm_tables(self.job["base"])
         gc.collect()
         O.trim()
         gc.freeze()
@@ -1092,6 +1272,15 @@ class Smart:
             self.pool, self.pool_n = mp.get_context("fork").Pool(w, initializer=_helper_init), w
         finally:
             gc.unfreeze()
+
+    def warm_tables(self, s):
+        """the Rust legs' tables of the market built here, before cores are forked (else every core builds its own)"""
+        from . import core, native
+        try:
+            if core.on():
+                native.tables(Run(normalize(s), self.mk, self.lot, cache=self.S.cache, lean=True))
+        except (Invalid, core.Unsupported):
+            pass
 
     def close(self, keep=False):
         if self.pool is not None:
@@ -1330,7 +1519,7 @@ class Smart:
         self.say(f"Feeling each number alone · {len(ks)} numbers on {self.cores} core{'s' if self.cores > 1 else ''}")
         cands = [(k, v, O.apply(s, [{**k, "values": [v]}], [0])) for k in ks for v in values_of(k, COARSE, scale=scale)]
         got = {}
-        for (k, v, _), r in zip(cands, self.rows([x[2] for x in cands])):
+        for (k, v, _), r in zip(cands, self.rows_alone(s, cands)):
             if r is not None:
                 got.setdefault(tuple(k["path"]), []).append((self.J(r, ref), v))
         for k in ks:
@@ -1348,7 +1537,8 @@ class Smart:
                "only_better": False if self.fade_aim else True if not final else bool(self.job.get("only_better")), "realism": self._realism(s, knobs),
                **({"tf_rule": self.tf_rule} if getattr(self, "tf_rule", None) else {}),
                **({"no_fade": False} if self.fade_aim else {}),
-               **({} if final else {"lean_report": True, "check_n": 12}),
+               "_keep_chains": True,
+               **({"year_test": True, "year_now": self.job["base"]} if final else {"lean_report": True, "check_n": 12}),
                **({"_refd": self.refd} if self.corr_on and self.refd is not None else {})}
         self._ready()
         self.say(f"{label} · ")
@@ -1361,8 +1551,12 @@ class Smart:
         if gk in rp:                                              # (a resumed run: this grid's report from its journal)
             rep = rp[gk]
         else:
+            self.close(keep=True)                                  # (2026-12-25: the helper cores' memory back before a grid — idle, they held
+            # up to 1.4 GB each and the grid waited for the disk; forked again at the next quick tests, about a second)
             rep = O.run(job, self.mk, self.lot, lambda d, p: self.progress(base_n + d, self.budget) if self.progress else True, max(60, self.left()),
                         cores=self.cores, keep=self.keep, cur_of=(self.cur_plain, self.cur_t))
+            gc.collect()                                           # (2026-12-25: a finished grid's search and plan point at each other — their
+            O.trim()                                               # ~0.4 GB waited for Python's rare full collection, grid after grid)
         self._jr["grids"][gk] = rep
         self.used += total
         ph, took = (rep.get("summary") or {}).get("phases") or {}, time.monotonic() - g0
@@ -1817,9 +2011,9 @@ def _mem_free():
     try:
         lim = open("/sys/fs/cgroup/memory.max").read().strip()
         lim = int(lim) if lim != "max" else os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        anon = next(int(x.split()[1]) for x in open("/sys/fs/cgroup/memory.stat") if x.startswith("anon "))
+        anon = O.mem_used()
         return lim - anon
-    except (OSError, ValueError, StopIteration):
+    except (OSError, ValueError, KeyError):
         return None
 
 

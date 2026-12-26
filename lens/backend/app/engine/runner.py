@@ -140,6 +140,17 @@ def refresh_lots(c):
 
 
 
+def lots_job():
+    """the day's lot sizes in their own process (2026-12-25): the lists are several MB, and on a slow line the loop waited minutes for them
+    before it started any job. Until they are in, a job uses the stored sizes — as it always did when the download failed"""
+    try:
+        with connect() as c:
+            fy.load_scripts(c)
+            print(f"lot sizes: {len(refresh_lots(c))} scripts", flush=True)
+    except Exception as e:                                    # noqa: BLE001 — keep the known sizes
+        print(f"lot sizes not refreshed: {e}", flush=True)
+
+
 # ── one job, in a worker process ──
 def execute(run_id, kind=""):
     """one job in its own process (round 55: one process a job — in the old shared pool one killed job broke the pool and took every other
@@ -640,11 +651,12 @@ def optimise_job(c, r, t0):
     lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
     gm = job.get("method") == "genmut"                             # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
     cf = job.get("method") == "corrfind"                           # the non-correlated finder: mutation + optimization in stages (engine/corrfind.py, 2026-12-13)
+    sb = job.get("method") == "steps"                              # step by step with both engines (engine/steps.py, 2026-12-26)
     ar = job.get("method") == "adjres"                             # the Adjustment Research (engine/adjres.py, 2026-12-15): ready-made adjustments' numbers
-    smart = job.get("method") == "smartauto" or gm or cf or ar     # the genetic optimization (engine/auto.py, round 55) — the same plumbing
+    smart = job.get("method") == "smartauto" or gm or cf or ar or sb     # the genetic optimization (engine/auto.py, round 55) — the same plumbing
     if smart:
-        from . import adjres, auto, corrfind, genmut
-    warm = ((adjres.warm_need(job["base"], job.get("adj_mode")) if ar else max(genmut.warm_need(job["base"]), auto.warm_need(job["base"])) if cf
+        from . import adjres, auto, corrfind, genmut, steps
+    warm = ((adjres.warm_need(job["base"], job.get("adj_mode")) if ar else max(genmut.warm_need(job["base"]), auto.warm_need(job["base"])) if cf or sb
              else genmut.warm_need(job["base"]) if gm else auto.warm_need(job["base"]))
             if smart else optimise.max_warm(job["base"], job["knobs"]))
     mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=warm, history=HISTORY)
@@ -724,11 +736,11 @@ def optimise_job(c, r, t0):
     c.execute("UPDATE bt_runs SET message = 'Loading the option data once — then every setting reads it from memory' WHERE id = %s", (run_id,))
     if smart:
         try:
-            res = (adjres if ar else corrfind if cf else genmut if gm else auto).run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
+            res = (adjres if ar else corrfind if cf else steps if sb else genmut if gm else auto).run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, say=say)
         except Paused as e:                                       # paused: its journal is in the work folder
             if gm and os.path.exists(genmut.journal_path(run_id)):
                 save(GM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
-            elif not gm and not cf and not ar and os.path.exists(auto.journal_path(run_id)):
+            elif not gm and not cf and not ar and not sb and os.path.exists(auto.journal_path(run_id)):
                 save(SM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
             raise
         resume = None
@@ -743,10 +755,10 @@ def optimise_job(c, r, t0):
     secs = round(ms / 1000)
     took = f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
     c.execute("UPDATE bt_runs SET status = 'done', progress = 1, result = %s, message = %s, ended_at = now(), ms = %s WHERE id = %s AND status = 'running'",
-              (json.dumps(res), f"{inr(sm.get('tested_all') or sm['tested'])} settings tested in {took}" + (" by the adjustment research" if ar else " by the non-correlated finder" if cf else " by the genetic mutation" if gm else " by the genetic optimization" if smart else "")
+              (json.dumps(res), f"{inr(sm.get('tested_all') or sm['tested'])} settings tested in {took}" + (" by the adjustment research" if ar else " by the non-correlated finder" if cf else " step by step" if sb else " by the genetic mutation" if gm else " by the genetic optimization" if smart else "")
                + (f" (carried on from {inr(carried)})" if carried else ""), ms, run_id))
     c.execute("DELETE FROM opt_checkpoints WHERE run_id = %s", (run_id,))
-    if not cf and not ar:
+    if not cf and not ar and not sb:
         kb_opt(c, r["user_id"], job, res, "genmut" if gm else "genetic" if smart else "manual", run_id)
 
 
@@ -1111,11 +1123,11 @@ def main():
                     if n:
                         print(f"work folder: {n} old results files removed", flush=True)
                 if lots_day != date.today() and datetime.now(fy.IST).hour >= 8:
-                    try:
-                        fy.load_scripts(c)
-                        print(f"lot sizes: {len(refresh_lots(c))} scripts", flush=True)
-                    except Exception as e:                    # noqa: BLE001 — keep the known sizes
-                        print(f"lot sizes not refreshed: {e}", flush=True)
+                    fy.load_scripts(c)
+                    if c.execute("SELECT 1 FROM lot_sizes LIMIT 1").fetchone():
+                        fork.Process(target=lots_job, daemon=True, name="lots").start()
+                    else:                                     # (a new Lens: no sizes at all yet — the jobs need them first)
+                        lots_job()
                     lots_day = date.today()
                 reap(c, running, tries)
                 if time.monotonic() - _STALL.get("_at", (0, 0))[1] >= 30:     # the stuck-job guard, every 30 s

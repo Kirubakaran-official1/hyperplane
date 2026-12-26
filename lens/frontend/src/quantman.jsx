@@ -114,15 +114,16 @@ const Q_IND = {       // Lens type → [option text, search word, fields(params)
   atr: ["ATR (Average True Range)", "ATR", p => ({ Period: p.period }), () => [], {}, true],
   cpr: ["CPR (Central Pivot Range)", "CPR", p => ({ "Narrow Range": p.narrow, "Wide Range": p.wide }), p => [p.basis || "day", p.category === "classic" || !p.category ? "traditional" : p.category],
     { pivot: "Pivot", bc: "BC", tc: "TC", r1: "R 1", r2: "R 2", r3: "R 3", r4: "R 4", s1: "S 1", s2: "S 2", s3: "S 3", s4: "S 4", wide: "Is Wide", narrow: "Is Narrow" }, false],
-  mrc: ["MRC (Mean Reversion Channel)", "MRC", p => ({ Period: p.period, "Inner Multiplier": p.inner, "Outer Multiplier": p.outer }), p => [p.filter], { mean: "Mean", r1: "R 1", s1: "S 1", r2: "R 2", s2: "S 2" }, true],
-  ichimoku: ["Ichimoku Cloud", "Ichimoku", p => ({ "Conversion Period": p.conversion, "Base Period": p.base, "Span Period": p.span, Displacement: p.displacement }), () => [], null, true],
+  mrc: ["MRC (Mean Reversion Channel)", "MRC", p => ({ Period: p.period, "Inner Multiplier": p.inner, "Outer Multiplier": p.outer }), p => [p.filter || "rma"], { mean: "Mean", r1: "R 1", s1: "S 1", r2: "R 2", s2: "S 2" }, true],
+  ichimoku: ["Ichimoku Cloud", "Ichimoku", p => ({ "Conversion Period": p.conversion, "Base Period": p.base, "Span Period": p.span, Displacement: p.displacement }), () => [],
+    { conversion: "Conversion Line", base: "Base Line", span_a: "Span A", span_b: "Span B" }, true],
   macd: ["MACD (Moving Average Convergence Divergence)", "MACD", p => ({ "Fast Period": p.fast, "Slow Period": p.slow, "Signal Period": p.signal }), () => [], { macd: "Macd", signal: "Signal", histogram: "Histogram" }, true],
   tii: ["Trend Intensity Index", "Trend", p => ({ "Major Length": p.major, "Minor Length": p.minor }), () => [], {}, true],
   chandelier: ["Chandelier Exit", "Chandelier", p => ({ "Atr Period": p.period, "Atr Multiplier": p.multiplier }), p => [p.use_close === "no" ? "false" : "true"], { long_stop: "Long Stop", short_stop: "Short Stop" }, true],
   yesterday: ["yesterday Candle", "yesterday", () => ({}), () => [], { close: "Close", open: "Open", high: "High", low: "Low" }, false],
   candle_at: ["CandleAt", "CandleAt", () => ({}), () => [], { close: "Close", open: "Open", high: "High", low: "Low" }, false],
   keltner: ["Keltner Channel", "Keltner", p => ({ Length: p.length, "Atr Length": p.atr_length, Multiplier: p.multiplier }), () => [], { upper: "Upper", middle: "Basis", lower: "Lower" }, true],
-  aroon: ["Aroon", "Aroon", p => ({ Period: p.period }), () => [], { up: "Aroon Up", down: "Aroon Down", oscillator: "Aroon Oscillator" }, true],
+  aroon: ["Aroon Oscillator", "Aroon", p => ({ Period: p.period }), () => [], { up: "Aroon Up", down: "Aroon Down", oscillator: "Aroon Oscillator" }, true],
   williams_r: ["Williams R", "Williams", p => ({ Period: p.period }), () => [], {}, true],
   fisher: ["FT (Fisher Transform)", "FT", p => ({ Period: p.period }), () => [], { fisher: "Fisher", trigger: "Trigger" }, true],
   ema: ["EMA (Exponential Moving Average)", "EMA", p => ({ Period: p.period }), () => [], {}, true],
@@ -132,15 +133,20 @@ const Q_IND = {       // Lens type → [option text, search word, fields(params)
   // 2026-12-20 (GUIDE UPDATE, two fills): fields Start, Increment, Max, Candle Interval, Field; in conditions just its name (no suffix)
   psar: ["Parabolic SAR", "Parabolic", p => ({ Start: p.start, Increment: p.increment, Max: p.maximum }), () => [], { value: "" }, true],
   // 2026-12-15 (the extension filled Q648): Name, Candle Interval, "Length", Field, "Lag" select true / false (default false); outputs Upper / Lower
-  donchian: ["Don Chian Channel", "Don Chian", p => ({ Length: p.period }), p => [p.lag === "yes" ? "true" : "false"], { upper: "Upper", lower: "Lower" }, true],
+  donchian: ["Don Chian Channel", "Don Chian", p => ({ Length: p.period }), p => [p.lag === "yes" ? "true" : "false"], { upper: "Upper", lower: "Lower", middle: "Basis" }, true],
   // 2026-12-21 (GUIDE UPDATE): "Period" = Lens's No of candles, "Signal Period"; no smoothing field (said in NOTES when Lens smooths); outputs "<name> K" / "D"
   stochastic: ["Stochastic Oscillator", "Stochastic", p => ({ Period: p.k_period, "Signal Period": p.d_period }), () => [], { k: "K", d: "D" }, true],
   // fields "Rsi Period", "Stochastic Period", "K Period", "D Period"; outputs "<name> K" / "D" (no "%"); Qubit can keep its defaults → QF checks the card
-  stoch_rsi: ["Stochastic RSI", "Stochastic", p => ({ "Rsi Period": p.rsi_period, "Stochastic Period": p.stoch_period, "K Period": p.k_smooth, "D Period": p.d_period }), () => [], { k: "K", d: "D" }, true],
+  stoch_rsi: ["Stochastic RSI", "Stochastic RSI", p => ({ "Rsi Period": p.rsi_period, "Stochastic Period": p.stoch_period, "K Period": p.k_smooth, "D Period": p.d_period }), () => [], { k: "K", d: "D" }, true],
+  // 2026-12-26 (the owner's catalogue of Qubit's indicators, read from Qubit's own code): fields, defaults and outputs of the five below
+  vwap: ["VWAP (Volume Weighted Average Price)", "VWAP", () => ({}), p => [p.price || "typical"], { value: "Current Day VWAP" }, false],
+  halftrend: ["Half Trend", "Half", p => ({ Amplitude: p.amplitude, "Channel Deviation": p.deviation, Period: 100 }), () => [], { value: "Half Trend", upper: "Atr High", lower: "Atr Low" }, true],
+  roc: ["ROC (Rate of Change)", "ROC", p => ({ Period: p.period }), () => [], {}, true],
+  mfi: ["MFI (Money Flow Index)", "MFI", p => ({ Period: p.period }), () => [], {}, true],
+  lastn: ["Last N Candles", "Last", p => ({ Period: p.period }), () => [], { high: "Highest High", low: "Lowest Low" }, true],
 };
-// in Qubit's list, but their fields were not seen yet → a MANUAL step with the option text
-const Q_SEEN_NAME = { vwap: "VWAP (Volume Weighted Average Price)",
-  halftrend: "Half Trend", roc: "ROC (Rate of Change)", mfi: "MFI (Money Flow Index)", lastn: "Last N Candles" };
+// the same indicator under another text in Qubit's list (its own code against what an earlier fill showed): QF tries it when the first is not there
+const Q_ALT = { aroon: "Aroon", yesterday: "Previous Day Candle", candle_at: "Range Breakout" };
 const Q_OP = { above: "isAbove", below: "isBelow", crosses_above: "crossesAbove", crosses_below: "crossesBelow", at_or_above: "equalOrAbove",
   at_or_below: "equalOrBelow", equal: "equalTo" };
 const Q_LEG = { profit_pct: "Profit %", loss_pct: "Loss %", profit_amount: "Profit Amount", loss_amount: "Loss Amount", profit_pts: "Profit Points",
@@ -196,6 +202,8 @@ export function qubitPlan(s, name) {
     return wMade[key];
   };
   const lab = (id, out) => label[`${id}|${out}`];
+  // an output Qubit does not offer for that indicator (Super Trend's direction, CPR's range, Last N's open …) → the row stops with the reason
+  const lacks = t => { const q = t && t.ind && byId[t.ind] && Q_IND[byId[t.ind].type]; return !!(q && lab(t.ind, t.out) === undefined && lab(t.ind, "*") === undefined && q[4] && Object.keys(q[4]).length); };
   const fieldOf = x => {
     const it = itemOf(x.script);
     if (x.source === "opt") return null;
@@ -232,6 +240,8 @@ export function qubitPlan(s, name) {
       const side = W_OPS[t.op], nm = wCopy(wOf(t.left), side, +t.right.num);
       const r0 = { l: `${nm} Is ${side === "narrow" ? "Narrow" : "Wide"}`, op: "equalTo", r: "True" }; if (j) r0.j = j; return r0;
     }
+    const no = [t.left, t.right].find(lacks);
+    if (no) return { manual: `Row "${opnd(t.left, raw, ci)} ${cmp(t.op)} ${t.right ? opnd(t.right, raw, ci) : ""}": Qubit's ${Q_IND[byId[no.ind].type][0]} has no "${OUTS[no.out] || no.out}" (it offers ${Object.values(Q_IND[byId[no.ind].type][4]).filter(Boolean).join(", ") || "its value only"}) — STOP and ask`, ...(j ? { j } : {}) };
     const [l, lb] = operand(t.left, ci);
     const r = { l }; if (j) r.j = j;
     if (UNARY.includes(t.op) || (lb && t.op === "equal" && t.right && "num" in t.right && [0, 1].includes(t.right.num))) {
@@ -288,18 +298,24 @@ export function qubitPlan(s, name) {
       label[`${x.id}|*`] = x.name; bool.add(`${x.id}|*`); continue;
     }
     let q = Q_IND[x.type], opt = q && q[0];
-    if (x.type === "candle" && p.shift) opt = p.shift === 1 ? "Previous Candle" : null;
-    const search = opt === "Previous Candle" ? "Previous" : q && q[1];
+    if (x.type === "candle" && p.shift) opt = p.shift === 1 ? "Previous Candle" : "Previous Nth Candle";
+    const search = opt === "Previous Candle" ? "Previous" : opt === "Previous Nth Candle" ? "Nth" : q && q[1];
+    // VWAP: Qubit works it out on the future only, with one of five prices
+    if (x.type === "vwap" && x.source !== "fut") extra.push("Lens reads it on the spot price, Qubit's VWAP takes a future only — STOP and ask");
+    if (x.type === "vwap" && !["typical", "close"].includes(p.price || "typical")) extra.push("Qubit's Price select has open, high, low, close, typical only — STOP and ask");
     // GUIDE UPDATE 2026-12-21: Qubit's day candle ("yesterday Candle" / "Previous Day Candle") has no Days back, and "Previous Nth Candle"
     // stops at 1 hour — a Lens day candle older than yesterday is planned as yesterday's (no stop mid-fill), said in NOTES (Lens no longer saves one)
     if (x.type === "yesterday" && (p.days || 1) > 1)
       notes.push(`"${x.name}" reads the day candle ${p.days} days back in Lens; Qubit's day candle is yesterday only, so the plan uses yesterday's — every row reading it can differ (a change against it comes out 0).`);
-    if (x.type === "atr" && p.smoothing && p.smoothing !== "wilder") opt = null;
+    if (x.type === "atr" && p.smoothing && p.smoothing !== "wilder") opt = p.smoothing === "sma" ? "Moving Average For ATR" : null;
+    if (x.type === "atr" && p.smoothing === "sma") notes.push(`"${x.name}" (ATR, simple average) is filled as Qubit's "Moving Average For ATR"; Qubit does not show its formula — compare its values once.`);
     const lensF = Object.entries(p).map(([a, b]) => `${(KINDS[x.type] || [0, 0, {}])[2][a] || a} ${CHOICE_L[b] && typeof b === "string" ? CHOICE_L[b] : b}`).join(", ");
     if (!opt || extra.length) {
-      const what = opt || Q_SEEN_NAME[x.type] || (x.type === "candle" ? "Previous Nth Candle" : x.type === "atr" ? "Moving Average For ATR" : x.type === "yesterday" ? "Previous Day Candle" : null);
+      const what = opt;
       inds.push({ name: x.name, manual: what
         ? `Add Indicator "${what}" named ${x.name}${lensF ? ` — Lens settings: ${lensF}` : ""}${DAILY.includes(x.type) ? "" : `, Candle Interval ${iv}`}${field ? `, Field ${field}` : ""}${extra.length ? `, ${extra.join(", ")}` : ""}. Then note its field labels and its outputs (as the condition list shows them) for GUIDE UPDATE`
+        : x.type === "atr" ? `"${x.name}": Qubit has no ATR with this smoothing (its ATR is Wilder's; "Moving Average For ATR" is the simple one) — STOP and ask`
+        : x.type === "dte" ? `"${x.name}": Qubit has no such indicator, but its condition list has "Days To Expire" (Equal to / Is above / Is below, 0 – 30) — STOP and ask whether to use it (Lens counts trading days, 0 on the expiry day)`
         : `"${TYPE(x.type)}" (${x.name}) is not in Qubit's indicator list — STOP and ask` });
       for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;
       label[`${x.id}|value`] = x.name;
@@ -307,15 +323,17 @@ export function qubitPlan(s, name) {
     }
     const why = nameCheck(r0, DAILY.includes(x.type) ? null : (x.tf || 5));
     if (why) misnamed.push(why);
-    const it = { opt, search, name: x.name, fields: q[2](p), sels: q[3](p).filter(Boolean) };
+    const it = { opt, search: opt === "Moving Average For ATR" ? opt : search, name: x.name, fields: opt === "Previous Nth Candle" ? { Period: p.shift } : q[2](p), sels: q[3](p).filter(Boolean) };
+    if (Q_ALT[x.type]) it.alt = Q_ALT[x.type];
     if (q[5]) it.iv = iv;
     if (field) it.field = field;
     if (x.type === "candle_at") it.hhmm = [p.start || "09:15", p.end || "09:16"].map(h => h.split(":"));
     if (x.type === "stoch_rsi") it.verify = Object.values(it.fields).map(String);   // Qubit can keep its defaults: QF reads the card after Save
     if (x.type === "stochastic" && +p.k_smooth > 1) notes.push(`"${x.name}" smooths %K over ${p.k_smooth} candles in Lens; Qubit's Stochastic Oscillator has no smoothing field — results can differ.`);
+    if (x.type === "vwap") notes.push(`"${x.name}": Qubit's VWAP has no Candle Interval${(x.tf || 1) > 1 ? ` (Lens reads it on ${x.tf}-minute candles)` : ""} and the plan reads its Current Day VWAP — values can differ a little.`);
+    if (x.type === "halftrend") notes.push(`"${x.name}": Lens's Half Trend always uses a 100-candle ATR, so the plan sets Period 100.`);
     inds.push(it);
     if (q[4]) for (const [out, l] of Object.entries(q[4])) label[`${x.id}|${out}`] = l ? `${x.name} ${l}` : x.name;
-    else for (const out of Object.keys(OUTS)) label[`${x.id}|${out}`] = `${x.name} ${OUTS[out]}`;   // (Ichimoku: outputs not seen yet)
     if (!q[4] || !Object.keys(q[4]).length) label[`${x.id}|*`] = x.name;
     if (x.type === "cpr") { bool.add(`${x.id}|wide`); bool.add(`${x.id}|narrow`); }
     if (x.type === "cpr" && wNeed.has(x.id)) {                    // its width read another way: TC − BC, ÷ Pivot, × 100
@@ -345,7 +363,7 @@ export function qubitPlan(s, name) {
     if (l.tp) L.tp = [Q_UNIT[l.tp.unit], l.tp.value];
     if (l.trail) L.trail = [l.trail.x, l.trail.y];
     if (l.trail && l.trail.book) why.push(`Book Profit on in the trailing dialog: ${l.trail.book.p1} / ${l.trail.book.p2}`);
-    if (l.reentry) why.push(`Re-Entry: ${(RE_OPTS.find(r => r[0] === `${l.reentry.after}:${l.reentry.mode}`) || [0, ""])[1]}, ${l.reentry.times} times`);
+    if (l.reentry) why.push(`Re-Entry: ${(RE_OPTS.find(r => r[0] === `${l.reentry.after}:${l.reentry.mode}`) || [0, ""])[1]}, ${l.reentry.times} times (Features → Re-Entry; Qubit offers "Re-Entry" and "Re-Execute", 0 – 5 times, and the leg needs its Stop Loss first${l.reentry.times > 5 ? " — 5 is the most, results can differ" : ""})`);
     return [L, why];
   };
   const legest = {};
@@ -374,7 +392,7 @@ export function qubitPlan(s, name) {
   if (allLegs.some(l => l.trail)) feat.push("Trailing Stop Loss");
   if (allLegs.some(l => l.reentry)) feat.push("Re-Entry");
   if (o.daily && (o.daily.sl || o.daily.tp)) manual.push(`Daily Targets: ${[o.daily.sl && `Stop Loss ₹${o.daily.sl}`, o.daily.tp && `Take Profit ₹${o.daily.tp}`].filter(Boolean).join(", ")}`);
-  if (o.positional) manual.push(`Expiry Trade Type: Positional — close ${o.positional.days_before} trading day(s) before expiry`);
+  if (o.positional) manual.push(`Expiry Trade Type: Positional — close ${o.positional.days_before} trading day(s) before expiry (Qubit: Auto Expiry with its exit time and days before expiry — weekly 0 – 4, monthly 0 – 29)`);
   const [sh, sm] = (o.start || "09:15").split(":"), [eh, em] = (o.end || "15:15").split(":");
   if (o.fill === "next_open") notes.push("Lens fills at the next minute's open; Qubit at the signal price — results can differ.");
   if (!o.signal_0915 && (o.start || "09:15") <= "09:15") notes.push("Lens waits for the 09:16 close before the first entry; Qubit can act on the 09:15 candle — results can differ.");

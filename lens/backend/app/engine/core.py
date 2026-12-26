@@ -17,7 +17,7 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 33                                    # 33: the Premium Finder's market scan + trade-leg tracking (prem.rs, 2026-12-24) · 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 35                                    # 35: the indicators’ candles worked out in Rust (indv.rs), a one-interval condition answered once a candle, the mutation’s trade limit (2026-12-26) · 34: the manual grid — trades remembered across an adjustment's changing condition, conditions joined where they are read, the variants a value a candle (sweep.rs, kern.rs Case.asked, 2026-12-25) · 33: the Premium Finder's market scan + trade-leg tracking (prem.rs, 2026-12-24) · 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
 LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
@@ -306,6 +306,58 @@ def window(x, n, kind):
     out = np.empty(len(x))
     LIB.lc_window(_addr(x), len(x), int(n), WINDOW[kind], _addr(out))
     return out
+
+
+# ── whole indicators, many variants at once on threads (core/src/indv.rs, 2026-12-26: "move the indicator work to Rust") ──
+# type → (its number there, its settings in order; a choice as its place in indicators.CHOICES)
+IV = {"sma": (1, ("period",)), "ema": (2, ("period",)), "rsi": (3, ("period",)), "macd": (4, ("fast", "slow", "signal")), "atr": (5, ("period", "smoothing")),
+      "supertrend": (6, ("period", "multiplier")), "adx": (7, ("di_length", "adx_smoothing")), "bollinger": (8, ("period", "deviation")),
+      "keltner": (9, ("length", "multiplier", "atr_length")), "stochastic": (10, ("k_period", "k_smooth", "d_period")),
+      "stoch_rsi": (11, ("rsi_period", "stoch_period", "k_smooth", "d_period")), "cci": (12, ("period",)), "williams_r": (13, ("period",)),
+      "roc": (14, ("period",)), "momentum": (15, ("period",)), "donchian": (16, ("period", "lag")), "mrc": (17, ("period", "filter", "inner", "outer")),
+      "tii": (18, ("major", "minor")), "aroon": (19, ("period",)), "ichimoku": (20, ("conversion", "base", "span", "displacement")),
+      "chandelier": (21, ("period", "multiplier", "use_close")), "halftrend": (22, ("amplitude", "deviation")), "psar": (23, ("start", "increment", "maximum")),
+      "mfi": (24, ("period",)), "fisher": (25, ("period",)), "lastn": (26, ("period",))}
+_IV_INT = ("period", "fast", "slow", "signal", "di_length", "adx_smoothing", "length", "atr_length", "k_period", "k_smooth", "d_period", "rsi_period",
+           "stoch_period", "major", "minor", "conversion", "base", "span", "displacement", "amplitude")
+_IVS = False
+
+
+class Vars:
+    """the candles of one source (indicators.bars' fields) on the core, and any indicator's variants worked out from them"""
+
+    def __init__(self, b, cap=600e6):
+        global _IVS
+        if not _IVS:
+            p, z, i = C.c_void_p, C.c_size_t, C.c_int
+            LIB.lc_iv_new.argtypes, LIB.lc_iv_new.restype = [p, z, z], p
+            LIB.lc_iv_free.argtypes, LIB.lc_iv_free.restype = [p], None
+            LIB.lc_iv_run.argtypes, LIB.lc_iv_run.restype = [p, i, p, z, z, p, z, p, z], i
+            _IVS = True
+        f = [np.ascontiguousarray(b[k], np.float64) if k in b else None for k in ("open", "high", "low", "close", "volume")]
+        at = np.array([_addr(x) if x is not None else 0 for x in f], np.uint64)
+        self.n = len(b["close"])
+        self.h = LIB.lc_iv_new(_addr(at), self.n, int(cap))          # (the core keeps its own copy)
+
+    def run(self, typ, params, outs, arrs, threads=1):
+        """params = each variant's settings (with the defaults), outs = [(the output's place in the catalogue, candles back)], arrs = the
+        address of each variant's array for each output → True, or False when the core does not work this one out (Python does)"""
+        kind, names = IV[typ]
+        ch = {"smoothing": ("wilder", "sma", "ema"), "lag": ("no", "yes"), "filter": ("rma", "sma", "ema"), "use_close": ("no", "yes")}
+        try:
+            pa = np.array([[ch[k].index(q[k]) if k in ch else int(q[k]) if k in _IV_INT else float(q[k]) for k in names] for q in params], np.float64)
+        except (ValueError, TypeError, KeyError):
+            return False                                             # a choice / number only Python knows
+        oa, aa = np.array(outs, np.int64).reshape(-1), np.array(arrs, np.uint64)
+        r = LIB.lc_iv_run(self.h, kind, _addr(pa), len(pa), len(names), _addr(oa), len(outs), _addr(aa), int(threads))
+        if r not in (0, -4):
+            raise RuntimeError(f"the engine core's {typ} (status {r})")
+        return r == 0
+
+    def __del__(self):
+        if getattr(self, "h", None):
+            LIB.lc_iv_free(self.h)
+            self.h = None
 
 
 # ── the template maker (core/src/tpl.rs, 2026-12-10): the calls are made by tplmake.py ──

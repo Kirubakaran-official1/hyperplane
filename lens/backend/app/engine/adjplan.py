@@ -108,7 +108,7 @@ class AdjPlan:
 
         def term_ops(k):
             pos = d0["cond_at"][k]
-            if int(cd[pos]) != 2:
+            if int(cd[pos]) not in (2, 3):                          # (3 = touched inside the minute, 2026-12-24)
                 return []
             n, p, out = int(cd[pos + 6]), pos + 7, []
             for _ in range(n):
@@ -163,7 +163,7 @@ class AdjPlan:
             v = np.asarray(rg.operand(t["left"]), np.float64)
             if v.shape[0] != self.DN:
                 raise Unsupported("a gene's minutes")
-            self.gbytes[i] = gmplan.GmPlan.bucket(v, lv)
+            self.gbytes[i] = gmplan.GmPlan.bucket(v, lv, t["op"] == "at_or_above")   # (the op as normalize reads "above")
         del rg
         dummy = next(iter(self.gbytes.values()))
         ptrs = np.array([_a(self.gbytes.get(i, dummy)) for i in range(len(self.genes))], np.uint64)

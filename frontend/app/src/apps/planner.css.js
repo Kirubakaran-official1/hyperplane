@@ -122,7 +122,27 @@ export const CSS = `
 .pl-drf{display:flex;justify-content:flex-end;gap:8px}
 
 /* the dashboard */
-.pl-dash{display:grid;grid-template-columns:minmax(340px,1fr) minmax(0,1.75fr);grid-template-rows:minmax(0,1.35fr) minmax(0,1fr);gap:8px;height:max(620px,calc(100vh - 214px))}
+.pl-dash{--plw:clamp(260px,calc((100% - 8px)*var(--plx,.364)),calc(100% - 348px));--plh:clamp(130px,calc((100% - 8px)*var(--ply,.575)),calc(100% - 60px));
+  position:relative;display:grid;grid-template-columns:var(--plw) minmax(0,1fr);grid-template-rows:var(--plh) minmax(0,1fr);gap:8px;height:max(620px,calc(100vh - 214px))}
+/* the dividers (planner-split.jsx): the gaps between the parts, and the point where they meet */
+.pl-sash{position:absolute;z-index:4;touch-action:none;outline:none}
+.pl-sash.x{left:calc(var(--plw) - 1px);top:0;width:10px;height:var(--plh);cursor:col-resize}
+.pl-sash.y{top:calc(var(--plh) - 1px);left:0;right:0;height:10px;cursor:row-resize}
+.pl-sash.xy{z-index:5;left:calc(var(--plw) - 8px);top:calc(var(--plh) - 8px);width:24px;height:24px;cursor:move}
+.pl-sash::after{content:"";position:absolute;border-radius:3px;background:var(--acc);opacity:0;transition:opacity .15s ease,inset .15s ease}
+.pl-sash.x::after{left:3px;width:4px;top:0;bottom:-4px}
+.pl-sash.y::after{top:3px;height:4px;left:0;right:0}
+/* the ball: the same distance (3 px) from all three parts — the two upper corners are rounded (8 px), so that point is 3 px above the gap's middle;
+   when the lines are lit it sits on their crossing */
+.pl-sash.xy::after{inset:5px 8px 11px;border-radius:50%;background:var(--t3);opacity:.45}
+.pl-sash.xy.on::after,.pl-sash.xy:focus-visible::after{inset:6px;background:var(--acc);opacity:1}
+.pl-sash.on::after,.pl-sash:focus-visible::after,.pl-sash.xy:focus-visible~.pl-sash::after{opacity:1}
+@media (hover:hover){
+  .pl-sash.xy:hover::after{inset:6px;background:var(--acc);opacity:1}
+  .pl-sash:hover::after,.pl-sash.xy:hover~.pl-sash::after{opacity:1}
+}
+html.pl-drag,html.pl-drag *{user-select:none!important}
+html.pl-drag-x,html.pl-drag-x *{cursor:col-resize!important}html.pl-drag-y,html.pl-drag-y *{cursor:row-resize!important}html.pl-drag-xy,html.pl-drag-xy *{cursor:move!important}
 .pl-dash>#pl-notes{grid-column:1 / -1}
 .pl-wid{display:flex;flex-direction:column;min-width:0;min-height:0;padding:8px 10px 0;overflow:hidden}
 .pl-wid>.pl-ch{flex:none;padding-bottom:6px}
@@ -283,7 +303,7 @@ button.pl-dc{border:0;font:500 12px var(--sans)}
 .pl-tr:hover .pl-tcell.a .pl-ib,.pl-tr:focus-within .pl-tcell.a .pl-ib,.pl-tcell.a .pl-ib[aria-expanded="true"]{opacity:1}
 .pl-addc{display:flex;align-items:center;gap:6px;width:100%;height:34px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--t2);font:600 12.5px var(--sans);cursor:pointer}
 .pl-addc:hover{background:var(--s2);color:var(--acc)}
-@container plt (max-width:540px){
+@container plt (max-width:660px){
   .pl-tr.head{display:none}
   .pl-tr,.pl-full .pl-tr{grid-template-columns:24px repeat(3,minmax(0,1fr)) minmax(0,1.1fr);row-gap:4px;padding-top:4px;padding-bottom:6px}
   .pl-tr>.pl-rn{grid-row:1 / 3}
@@ -612,7 +632,7 @@ button.pl-dc{border:0;font:500 12px var(--sans)}
 .pl-toast.bad{background:var(--short);color:#fff}
 
 /* the width the main area is given */
-@container plv (max-width:1000px){ .pl-dash{grid-template-columns:minmax(0,1fr);grid-template-rows:none;height:auto} .pl-dash>.pl-wid{height:460px} .pl-dash>#pl-notes{grid-column:auto;height:480px} }
+@container plv (max-width:1000px){ .pl-dash{grid-template-columns:minmax(0,1fr);grid-template-rows:none;height:auto} .pl-sash{display:none} .pl-dash>.pl-wid{height:460px} .pl-dash>#pl-notes{grid-column:auto;height:480px} }
 @container plv (max-width:860px){ .pl-cal{grid-template-columns:minmax(0,1fr)} .pl-gbox{grid-template-columns:minmax(0,1fr)} }
 @container plv (max-width:560px){
   .pl-wk{grid-template-rows:auto!important;min-height:54px}
@@ -819,4 +839,15 @@ button.pl-tsel{border:0;font:500 12px var(--sans);font-feature-settings:"tnum";c
 .pl-trow:not(.wide) .pl-tsel.none:hover{background:var(--s2)}
 .pl-trow:not(.wide) .pl-rep span{display:none}
 .pl-trow:not(.wide) .pl-rep{padding:0 5px}
+/* the dashboard's To-do dragged narrow (planner-split.jsx): the name on its own line, its date and time under it */
+.pl-dash>#pl-todo{container:pltd/inline-size}
+@container pltd (max-width:340px){
+  .pl-trow:not(.wide){flex-wrap:wrap;row-gap:0;padding-bottom:4px}
+  .pl-trow:not(.wide)>.pl-sb,.pl-trow:not(.wide)>.pl-tinw{order:-2}
+  .pl-trow:not(.wide)>.pl-menu{order:-1}
+  .pl-trow:not(.wide) .pl-tinw{flex:1 1 calc(100% - 76px)}
+  .pl-trow:not(.wide) .pl-tinw+*{margin-left:28px}
+  .pl-qa{flex-wrap:wrap;height:auto;padding:4px 4px 6px 12px;row-gap:4px}
+  .pl-qa input:not([type=date]){flex:1 1 calc(100% - 30px)}
+}
 `;

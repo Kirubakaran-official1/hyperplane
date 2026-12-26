@@ -684,7 +684,8 @@ class Search:
             want.setdefault(part, set()).update(f(x) for x in names)
         add(0, goal | {"profit", "trades", "sharpe", "skew", "kurt", "kelly", "max_dd"})   # (round 68: the honest tags read Kelly / drawdown here)
         add(1, goal | {"profit", "sharpe"})                       # (round 68: the ranking's quarter for the Sharpe, wherever it is scored)
-        add(2, {"profit", "kelly", "max_dd", "smooth"})
+        add(2, {"profit", "trades", "kelly", "max_dd", "smooth"})   # (2026-12-25: trades — "around N trades" of Deep research reads the whole
+        # period's; without it a grid above DICT_MAX settings stopped at its report: run 3116, 1 crore)
         parts = 3
         if self.edges is not None:
             for i in range(4):
@@ -718,7 +719,7 @@ class Search:
         plan.keep = []
         for k in ("tb", "_var", "specs", "picks"):                 # (the native tables hold the option chains: let go with the plan)
             plan.__dict__.pop(k, None)
-        if getattr(self, "_store", None) is not None:
+        if getattr(self, "_store", None) is not None and not (self.job.get("_keep_chains") and _mem_free() > CHAINS_ROOM):
             mk = self.mk
             mk._kept.clear()
             mk._keep = 0
@@ -1258,6 +1259,9 @@ class Search:
         items = range(len(M))
         _trace("items")
         ok = M[:, ni] >= self.min_trades if len(items) else np.zeros(0, bool)
+        if self.job.get("trades_cap") and len(items):           # the mutation's most trades on the ranked days (genmut._trades_cap)
+            few = ok & (M[:, ni] <= self.job["trades_cap"])
+            ok = few if few.any() else ok
         tg = np.stack(self.tags_all(M), axis=1) if len(items) else np.zeros((0, 2), bool)
         n_better = int((ok & tg[:, 1]).sum()) if len(items) else 0
         if self.only_better:                                      # Rank and test: only settings better than the current quant in every way
@@ -1379,7 +1383,7 @@ class Search:
             wholes(self._top_robust(R, ok))
         top = [full(i) for i in order[:100]]
         _trace("top 100")
-        pick, robust = None, None
+        pick, robust, yres = None, None, None
         if rinfo:                                                  # the recommended: the most robust among the top quarter by the goals
             V = np.flatnonzero(ok)
             cand = V[rinfo["rank"][V] >= 0.75] if (rinfo["rank"][V] >= 0.75).any() else V
@@ -1388,7 +1392,18 @@ class Search:
             c1 = cand[rc == rc.max()]
             ic = is_t[c1]
             pick = int(c1[np.flatnonzero(ic == ic.max())[0]])
-            del rc, c1, ic
+            del c1, ic
+            if not lean_rep:                                       # the worst-year test (engine/years.py): the searches that choose the
+                from . import years as Y                           # numbers themselves take the first of the most robust ones that
+                ys = [pick]                                        # survives its worst year; a manual one only shows it
+                if self.job.get("year_test"):
+                    near = np.flatnonzero(rc >= np.partition(rc, len(rc) - Y.TRY)[len(rc) - Y.TRY]) if len(rc) > Y.TRY else np.arange(len(rc))
+                    ys += [int(i) for i in cand[near[np.lexsort((-is_t[cand[near]], -rc[near]))]] if int(i) != pick]
+                at = lambda c: apply(self.base, self.knobs, c)     # noqa: E731
+                k_, y_, now_, n_ = Y.choose(self, [tuple(int(x) for x in combos[i]) for i in ys], at)
+                yres, pick = Y.result(y_, now_, n_), ys[k_]
+                _trace("worst year")
+            del rc
             rb = full(pick)
             x = rb["robust"]
             checks = [["plateau", x["plateau"] >= 0.6, "Its neighbouring settings are good too (not a lone peak)"],
@@ -1429,6 +1444,8 @@ class Search:
         if self.refd:                                              # the finder: the references' cumulative profit per day (the together chart)
             out["corr_refs"] = np.cumsum(np.sum(self.refd, axis=0)).round(2).tolist()
         out["summary"]["robust"] = robust
+        if yres:
+            out["years"] = yres
         _trace("importance, walk-forward, robust top")
         if best and not lean_rep:
             di, pnl = self._tc(tuple(best["combo"]))
@@ -1588,15 +1605,30 @@ _W = {}
 KEEP_LAST = False                                             # bench_opt.py sets it to read run.last; never in the engine (it holds the chains)
 
 
+CHAINS_ROOM = 5e9                                               # a genetic run's grids keep the option chains while this much is free (the next step needs them)
+
+
+def mem_used():
+    """what the engine's container really needs: its processes' memory, the shared blocks (indicator variants, the gene bank) and what the
+    system has already moved to the disk (2026-12-25: that part was left out — the memory looked free while 6.7 GB lay on the disk, so 16
+    helper cores were forked again and the main process read its own data back at 50 MB/s). File pages are given back, they do not count"""
+    st = dict(x.split() for x in open("/sys/fs/cgroup/memory.stat"))
+    try:
+        swap = int(open("/sys/fs/cgroup/memory.swap.current").read())
+    except (OSError, ValueError):
+        swap = 0
+    return int(st["anon"]) + int(st.get("shmem") or 0) + swap
+
+
 def _mem_free():
     """bytes this process may still take: the engine container's memory limit less what it uses (no limit: the machine's free memory)"""
     try:
         lim = open("/sys/fs/cgroup/memory.max").read().strip()
         # the container's own memory, not the file pages (the store's file read through a map: the system gives those back)
-        anon = next(int(x.split()[1]) for x in open("/sys/fs/cgroup/memory.stat") if x.startswith("anon "))
+        anon = mem_used()
         if lim != "max":
             return int(lim) - anon
-    except (OSError, ValueError, StopIteration):
+    except (OSError, ValueError, KeyError):
         pass
     try:
         return int(next(x for x in open("/proc/meminfo") if x.startswith("MemAvailable")).split()[1]) * 1024

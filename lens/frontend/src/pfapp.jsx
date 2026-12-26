@@ -3,7 +3,7 @@
 // script with only monthly shows monthly alone) … a Premium Finder button at the top: script, CE or PE, from / to premium with steps, more than
 // 40 steps … graphs, not tables: filling the lots, deviation from the spot, liquidity upward and downward … a professional UI like Hyperplane …
 // the same Rust engine"). Server: main.py /api/pf/*, engine/pfmarket.py, runner.pfmkt_job; the shared best premiums live in pf_best.
-import React, { useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { api, Info, fmtDT } from "./ui.jsx";
 import { HoverChart, LineChart, Legend, xLabels, yGrid, niceMax, tickList, colX, PAD, fmtN, Checks, posTxt } from "./premfind.jsx";
 
@@ -20,21 +20,58 @@ const countOf = (a, b, s) => (a > 0 && b > a && s > 0 ? Math.floor((b - a) / s +
 const live = (s, k) => s[k] && !((s.cells[`${k}_CE`] || {}).stopped || (s.cells[`${k}_PE`] || {}).stopped);   // a stopped expiry = none now
 const dur = x => x == null ? "—" : x < 1 ? "under 1 s" : x < 60 ? `${Math.round(x)} s` : x >= 3600 ? "over 1 h"
   : `${Math.floor(Math.round(x) / 60)} min${Math.round(x) % 60 ? ` ${Math.round(x) % 60} s` : ""}`;          // seconds in words (pfmarket.dur)
+
+// your size (owner 2026-12-26: "your share of the market's volume"): the lots you trade and how much of the market's trading you can expect to get.
+// Every premium's time grows by the same factor, so the best premium stays the best: only the times and the "fills fast" check follow.
+// 100 % = every lot that trades is yours (how the engine measures it). Kept on this device.
+const SHARES = [10, 25, 50, 100], SIZE_KEY = "lens_pf_size", SizeCtx = createContext({ lots: 10, share: 100, set: () => {} });
+const sizeNow = () => { try { const v = JSON.parse(localStorage.getItem(SIZE_KEY) || "{}");
+  return { lots: v.lots > 0 && v.lots <= 10000 ? v.lots : 10, share: SHARES.includes(v.share) ? v.share : 100 }; } catch (e) { return { lots: 10, share: 100 }; } };
+const secsOf = (lpm, lots, share) => (lpm > 0 ? 6000 * lots / (lpm * share) : null);
+const lotsTxt = n => `${n} lot${n === 1 ? "" : "s"}`;
+const cellAt = (s, z) => {                                                                   // a table cell at your size: its time and its checks
+  const secs = secsOf(s.lpm, z.lots, z.share), was = s.fill_ok != null ? s.fill_ok : s.tier === 1;
+  return { secs, ok: s.ok - (was ? 1 : 0) + (secs != null && secs <= 60 && (s.traded != null ? s.traded >= 50 : was) ? 1 : 0) };
+};
+function repAt(rep, lots, share) {                                                           // a report's words at your size (pfmarket._why, checks, _fill_words)
+  const row = (rep.rows || []).find(r => r.premium === rep.best), b = row && row.best && row.best.raw, ref = rep.ref_lots || 10;
+  if (!b || b.secs == null || (lots === ref && share === 100)) return rep;
+  const k = lots / ref * 100 / share, secs = secsOf(b.lpm, lots, share), f = row.best.fastest, g = row.best.gates;
+  const why = `Fills your ${lotsTxt(lots)} in ${dur(secs)}` + (f && f[0] !== rep.best ? ` — the fastest premium, ₹${f[0]}, takes ${dur(f[1] * k)}, so paying more fills no faster`
+    : f ? " — the fastest of all the premiums tried" : "") + (g === 2 ? ". It moves with the index and does not hunt the stop loss."
+    : g === 1 ? ". It passes one of the two other checks — the others pass fewer." : ". No premium passes the other checks.") + (rep.tier === 3 ? " No premium moves with the index at least half the time." : "");
+  const checks = (rep.checks || []).map(c => (c.k !== "fill" ? c : { ...c, ok: secs <= 60 && (b.traded || 0) >= 50,
+    text: `${lotsTxt(lots)} fill in ${dur(secs)}${share < 100 ? ` when you get ${share}% of the trading` : ""} · ${fmtN(b.lpm)} lots trade a minute · a trade in ${b.traded}% of minutes` }));
+  return { ...rep, why, checks, fill: `${lotsTxt(lots)} fill in ${dur(secs)}` };
+}
+function SizeBar({ lots }) {                                                                 // lots given = a search's own lots (fixed)
+  const z = useContext(SizeCtx), [t, setT] = useState(String(z.lots));
+  return (<div className="pfa-size">
+    {lots ? <span className="pfa-szl">Your {lotsTxt(lots)}</span> : <label className="pfa-szl">Your lots <input id="pfa-lots" type="number" min="1" max="10000" step="1" value={t}
+      onChange={e => { setT(e.target.value); const v = Math.floor(+e.target.value); if (v >= 1 && v <= 10000) z.set({ lots: v }); }} onBlur={() => setT(String(z.lots))}/></label>}
+    <span className="pfa-szl">Your share of the market's volume</span>
+    <div className="seg sm" id="pfa-share">{SHARES.map(v => <button key={v} type="button" data-v={v} className={z.share === v ? "on" : ""} aria-pressed={z.share === v} onClick={() => z.set({ share: v })}>{v}%</button>)}</div>
+    <Info label="Your share of the market's volume">Other people trade too, so you rarely get every lot that trades. 100% counts every traded lot as yours — the quickest it could be.
+      10% is a careful choice: one lot in ten is yours, so filling takes ten times as long. It changes the fill times and the "fills fast" check; the best premium stays the same,
+      because every premium slows down alike.</Info></div>);
+}
 function Cell({ s, has, busy, onOpen, id }) {
+  const z = useContext(SizeCtx);
   if (s && s.stopped) return <span className="pfa-na pfa-stop" id={id} title={s.why || ""}>No weekly now<small>stopped {monYr(s.stopped)}</small></span>;
   if (!has) return <span className="pfa-na">—</span>;
   if (!s) return <span className={`pfa-na ${busy ? "pfa-wait" : ""}`}>{busy ? "Working out…" : "Not worked out yet"}</span>;
   if (s.none || s.best == null) return <span className="pfa-na" title={s.why || ""}>No premium found</span>;
-  const n = s.n || 3, tip = `Best now ${rupee(s.best)} · best over all history ${rupee(s.best_whole)} · ${s.ok} of ${n} checks pass`;
+  const n = s.n || 3, at = cellAt(s, z), tip = `Best now ${rupee(s.best)} · best over all history ${rupee(s.best_whole)} · ${at.ok} of ${n} checks pass`;
   return (<button type="button" className="pfa-cell" id={id} onClick={onOpen} title={tip}>
     <b>{rupee(s.best)}</b>
-    <span className="pfa-dots" aria-label={`${s.ok} of ${n} checks pass`}>{Array.from({ length: n }, (_, k) => <i key={k} className={k < s.ok ? "y" : ""}/>)}<small>{s.ok}/{n}</small></span>
-    {s.secs != null && <small className="pfa-cfill" title={s.fill || ""}>{s.ref_lots ? `${s.ref_lots} lots` : "fills"} in {dur(s.secs)}</small>}
+    <span className="pfa-dots" aria-label={`${at.ok} of ${n} checks pass`}>{Array.from({ length: n }, (_, k) => <i key={k} className={k < at.ok ? "y" : ""}/>)}<small>{at.ok}/{n}</small></span>
+    {at.secs != null && <small className="pfa-cfill">{lotsTxt(z.lots)} in {dur(at.secs)}</small>}
     {s.ended && <em>ended {monYr(s.to)}</em>}</button>);
 }
 
 export function PremiumApp() {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [f, setF] = useState("all"), [q, setQ] = useState("");
+  const [size, setSize] = useState(sizeNow), z = { ...size, set: x => setSize(o => { const v = { ...o, ...x }; try { localStorage.setItem(SIZE_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } return v; }) };
   const [form, setForm] = useState(false), [open, setOpen] = useState(null), [run, setRun] = useState(null), [runs, setRuns] = useState([]);
   const load = () => Promise.all([api("/api/pf/list"), api("/api/pf/runs")]).then(([a, b]) => { setD(a); setRuns(b); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); }, []);
@@ -46,9 +83,9 @@ export function PremiumApp() {
   const all = d.scripts, cnt = k => (k === "all" ? all.length : all.filter(s => s.grp === k).length);
   const shown = all.filter(s => (f === "all" || s.grp === f) && (!q || `${s.idx} ${s.name}`.toLowerCase().includes(q.toLowerCase())));
   const cells = all.flatMap(s => COLS.filter(([k]) => live(s, k)).map(([k, cp]) => s.cells[`${k}_${cp}`]));
-  const done = cells.filter(c => c && !c.none && c.best != null), pass = done.filter(c => c.ok === (c.n || 3)).length;
+  const done = cells.filter(c => c && !c.none && c.best != null), pass = done.filter(c => cellAt(c, z).ok === (c.n || 3)).length;
   const last = all.flatMap(s => Object.values(s.cells).map(c => c.at)).filter(Boolean).sort().pop();
-  return (<div className="pfa" id="pfa">
+  return (<SizeCtx.Provider value={z}><div className="pfa" id="pfa">
     <header className="pfa-band">
       <div className="pfa-band-t"><span className="pfa-eyebrow">Options</span><h3>Premium Finder</h3>
         <span className="pfa-sub">The best premium to trade for every script with options — fills your lots fast, moves with the index, does not hunt the stop loss.</span></div>
@@ -69,11 +106,12 @@ export function PremiumApp() {
       <div className="pfa-tools">
         <div className="seg" id="pfa-filter">{FILTERS.map(([k, l]) => <button key={k} type="button" data-v={k} className={f === k ? "on" : ""} onClick={() => setF(k)}>{l} <span className="pfa-n">{cnt(k)}</span></button>)}</div>
         <input type="search" id="pfa-q" placeholder="Search a script" value={q} onChange={e => setQ(e.target.value)} aria-label="Search a script"/>
-        <Info label="How the best premium is chosen" wide>Every stored day and minute of each expiry is read. For each premium it measures how fast 10 lots fill,
+        <Info label="How the best premium is chosen" wide>Every stored day and minute of each expiry is read. For each premium it measures how fast your lots fill,
           how closely it moves with the index and its futures, and whether it falls faster than it rises (stop-loss hunting). The best premium is the most
           liquid one that also follows the index and does not hunt the stop loss — profit plays no part. The latest six months decide; the best over all
           history is shown on hover. An expiry that has stopped (BANKNIFTY weekly since Nov 2024) gets no best premium.</Info>
       </div>
+      <SizeBar/>
       <div className="tw"><table className="pfa-t" id="pfa-t">
         <colgroup><col className="pfa-c0"/>{COLS.map(([k, cp]) => <col key={k + cp}/>)}<col className="pfa-c5"/></colgroup>
         <thead><tr><th>Script</th>{COLS.map(([k, cp]) => <th key={k + cp} className="c">{KN[k]} {cp}</th>)}<th className="r">Data up to</th></tr></thead>
@@ -101,7 +139,7 @@ export function PremiumApp() {
     {form && <FinderForm scripts={all} max={d.max_values} onClose={() => setForm(false)} onStarted={id => { setForm(false); setRun(id); load(); }}/>}
     {open && <BestModal o={open} onClose={() => setOpen(null)}/>}
     {run && <RunModal id={run} onClose={() => { setRun(null); load(); }}/>}
-  </div>);
+  </div></SizeCtx.Provider>);
 }
 
 function Modal({ title, sub, onClose, wide, full, children, foot, id }) {
@@ -159,7 +197,7 @@ function BestModal({ o, onClose }) {
   const [r, setR] = useState(null), [err, setErr] = useState("");
   useEffect(() => { api(`/api/pf/best/${o.idx}/${o.kname}/${o.cp}`).then(x => setR(x.report)).catch(e => setErr(e.message)); }, []);
   return (<Modal full title={`${o.idx} · ${KN[o.kname]} ${o.cp}`} sub="the best premium and why" onClose={onClose} id="pfa-best">
-    {err ? <p className="err">{err}</p> : !r ? <p className="muted">Loading…</p> : <PfReport rep={r}/>}</Modal>);
+    {err ? <p className="err">{err}</p> : !r ? <p className="muted">Loading…</p> : <PfReport rep={r} mine/>}</Modal>);
 }
 
 function RunModal({ id, onClose }) {
@@ -187,12 +225,12 @@ function RunModal({ id, onClose }) {
 
 // ── one expiry and side: the best premium, the four checks, four graphs and the comparison table
 const PARTS = [["fill", "Liquidity"], ["track", "Tracks index"], ["hunt", "Stop loss"]];
-export function PfReport({ rep }) {
+export function PfReport({ rep: rep0, mine }) {                                              // mine = the shared table's report: your lots, not the engine's 10
+  const z = useContext(SizeCtx), lots = mine ? z.lots : rep0.ref_lots || 10, rep = repAt(rep0, lots, z.share);
   const [per, setPer] = useState("recent");
   const key = per === "recent" ? "best" : "best_whole", pick = per === "recent" ? rep.best : rep.best_whole;
   const rows = rep.rows.map(r => ({ premium: r.premium, g: r[per === "recent" ? "recent" : "whole"] || (per === "recent" ? r.whole : null), s: r[key] || {} })).filter(r => r.g);
   const bestRow = rep.rows.find(r => r.premium === rep.best), parts = rep.parts || {};
-  const lots = rep.ref_lots || 10;
   return (<div className="pfa-rep" id="pfa-rep" data-best={rep.best ?? ""}>
     <div className="pfa-hero">
       <div className="pfa-hero-l">
@@ -210,8 +248,9 @@ export function PfReport({ rep }) {
       <div className="seg sm" id="pfa-per">{[["recent", "Latest 6 months"], ["whole", "All history"]].map(([k, l]) => <button key={k} type="button" data-v={k} className={per === k ? "on" : ""} onClick={() => setPer(k)}>{l}</button>)}</div>
       <span className="muted small">{day(per === "recent" ? rep.since : rep.from)} – {day(rep.to)} · {fmtN(rep.days)} stored days read in all · {rep.values.length} premiums ₹{rep.range.from} – ₹{rep.range.to}, step ₹{rep.range.step}
         {rep.range.atm ? ` · the at-the-money premium is about ₹${Math.round(rep.range.atm)}` : ""}</span></div>
+    <SizeBar lots={mine ? 0 : lots}/>
     {rows.length < 2 ? <p className="muted">Not enough market data in this period to draw the graphs.</p> : <div className="pfa-grid">
-      <FillChart rows={rows} pick={pick} lots={lots}/>
+      <FillChart rows={rows} pick={pick} lots={lots} share={z.share}/>
       <div className="card c-pad pfa-gc" id="pfa-g-track"><GHead t="Moves with the index" i="How closely the premium follows the index and its futures, minute by minute (100 % = always together). Higher is better."/>
         <LineChart id="pfa-c-track" rows={rows} unit="%" max={100} label="Moves with the index and futures by premium"
           series={[{ label: "with the index", color: "var(--c1)", get: r => r.g.corr }, { label: "with the futures", color: "var(--c2)", get: r => r.g.corr_f, dash: true }]}
@@ -224,14 +263,14 @@ export function PfReport({ rep }) {
             ["Loses when it turns", r.g.against != null ? `₹${r.g.against}` : "—"], ["Falls ÷ rises", r.g.ratio != null ? `${r.g.ratio}× ${r.g.ratio <= 1.1 ? "· fair" : "· hunts the stop loss"}` : "—"]] })}/></div>
       <PlaceChart rep={rep} per={per} rows={rows} pick={pick}/>
     </div>}
-    <CmpTable rows={rows} pick={pick} lots={lots}/>
+    <CmpTable rows={rows} pick={pick} lots={lots} share={z.share}/>
   </div>);
 }
 const GHead = ({ t, i }) => <div className="pfa-gh"><h4>{t}</h4><Info label={t}>{i}</Info></div>;
 
 // time to fill your lots: seconds on a log scale (under a second … over 10 minutes), the minute line dashed
-function FillChart({ rows, pick, lots }) {
-  const n = rows.length, secs = r => (r.g.lpm > 0 ? 60 * lots / r.g.lpm : 3600), lo = 0.1, hi = 3600;
+function FillChart({ rows, pick, lots, share }) {
+  const n = rows.length, secs = r => secsOf(r.g.lpm, lots, share) ?? 3600, lo = 0.1, hi = 3600;
   const ticks = [[0.1, "0.1 s"], [1, "1 s"], [10, "10 s"], [60, "1 min"], [600, "10 min"], [3600, "1 h+"]];
   const draw = (W, H, hv) => { const X = i => colX(i, n, W), Y = v => PAD.t + (H - PAD.t - PAD.b) * (1 - (Math.log10(Math.min(hi, Math.max(lo, v))) + 1) / (Math.log10(hi) + 1));
     const bw = Math.max(3, Math.min(26, (W - PAD.l - PAD.r) / n * 0.72));
@@ -239,10 +278,10 @@ function FillChart({ rows, pick, lots }) {
       <text x={PAD.l - 8} y={Y(v) + 4} textAnchor="end" fontSize="12" fill="var(--t2)">{l}</text></g>)}{xLabels(n, W, i => `₹${rows[i].premium}`, H)}
       {rows.map((r, i) => { const y = Y(secs(r)); return <rect key={i} x={X(i) - bw / 2} y={y} width={bw} height={Math.max(1, Y(lo) - y)} rx="3"
         fill={r.premium === pick ? "var(--long)" : "var(--c1)"} opacity={hv == null || hv === i ? 1 : 0.55}/>; })}</>); };
-  const tip = i => { const r = rows[i]; return { title: `₹${r.premium} premium${r.premium === pick ? " · the best" : ""}`, rows: [[`${lots} lots fill in`, secsTxt(secs(r))],
+  const tip = i => { const r = rows[i]; return { title: `₹${r.premium} premium${r.premium === pick ? " · the best" : ""}`, rows: [[`${lotsTxt(lots)} fill in`, secsTxt(secs(r))],
     ["Lots traded a minute (usual)", fmtN(r.g.lpm)], ["A slow minute (1 in 4)", fmtN(r.g.lpm_lo)], ["Minutes with a trade", `${r.g.traded}%`], r.g.oi != null ? ["Open interest (lots)", fmtN(r.g.oi)] : null] }; };
-  return (<div className="card c-pad pfa-gc" id="pfa-g-fill"><GHead t={`How fast your ${lots} lots fill`} i={`From the lots traded each minute at that premium. Shorter is better; under the dashed line = within a minute.`}/>
-    <HoverChart id="pfa-c-fill" label={`Time to fill ${lots} lots by premium`} n={n} tip={tip} draw={draw}/>
+  return (<div className="card c-pad pfa-gc" id="pfa-g-fill"><GHead t={`How fast your ${lotsTxt(lots)} fill`} i={`From the lots traded each minute at that premium${share < 100 ? `, when ${share}% of them are yours` : ""}. Shorter is better; under the dashed line = within a minute.`}/>
+    <HoverChart id="pfa-c-fill" label={`Time to fill ${lotsTxt(lots)} by premium`} n={n} tip={tip} draw={draw}/>
     <Legend items={[{ label: "time to fill", color: "var(--c1)", bar: true }, ...(pick != null ? [{ label: "the best premium", color: "var(--long)", bar: true }] : []), { label: "one minute", color: "var(--t3)", dash: true }]}/></div>);
 }
 
@@ -272,16 +311,16 @@ function PlaceChart({ rep, per, rows, pick }) {
     <p className="muted small" style={{ margin: 0 }}>Most traded: <b>{peak.label}</b> · {fmtN(peak.g.lpm)} lots a minute.</p></div>);
 }
 
-function CmpTable({ rows, pick, lots }) {
+function CmpTable({ rows, pick, lots, share }) {
   const ref = useRef(null);
   useEffect(() => { const box = ref.current, el = box && box.querySelector("tr.pfa-pick");     // inside the table only — the window stays put
     if (el) box.scrollTop = Math.max(0, el.offsetTop - box.clientHeight / 2); }, [pick]);
   return (<div className="card c-pad" id="pfa-cmp"><div className="pfa-gh"><h4>Every premium side by side</h4><span className="muted small">the best one highlighted · a dash = left out (fills too slowly or does not follow the index)</span></div>
-    <div className="tw pfa-cmpw" ref={ref}><table className="pfa-ct"><thead><tr><th>Premium</th><th className="r" title="Lots in an average minute against the most liquid premium tried (100 = the most liquid)">Liquidity</th><th className="r">{lots} lots fill in</th><th className="r">Lots a minute</th>
+    <div className="tw pfa-cmpw" ref={ref}><table className="pfa-ct"><thead><tr><th>Premium</th><th className="r" title="Lots in an average minute against the most liquid premium tried (100 = the most liquid)">Liquidity</th><th className="r">{lotsTxt(lots)} fill in</th><th className="r">Lots a minute</th>
       <th className="r">Minutes traded</th><th className="r">With index</th><th className="r">With futures</th><th className="r">Falls ÷ rises</th><th className="r">₹ for 100 points</th></tr></thead>
       <tbody>{rows.map(r => <tr key={r.premium} className={r.premium === pick ? "pfa-pick" : r.s.score == null ? "pfa-out" : ""} data-p={r.premium}>
         <td><b>₹{r.premium}</b>{r.premium === pick && <span className="chip ok pfa-tag">best</span>}</td><td className="r">{r.s.score != null ? Math.round(r.s.score) : "—"}</td>
-        <td className="r">{secsTxt(r.g.lpm > 0 ? 60 * lots / r.g.lpm : null)}</td><td className="r">{fmtN(r.g.lpm)}</td><td className="r">{r.g.traded}%</td>
+        <td className="r">{secsTxt(secsOf(r.g.lpm, lots, share))}</td><td className="r">{fmtN(r.g.lpm)}</td><td className="r">{r.g.traded}%</td>
         <td className="r">{r.g.corr ?? "—"}%</td><td className="r">{r.g.corr_f ?? "—"}%</td><td className="r">{r.g.ratio != null ? `${r.g.ratio}×` : "—"}</td>
         <td className="r">{r.g.per100 != null ? `₹${r.g.per100}` : "—"}</td></tr>)}</tbody></table></div></div>);
 }

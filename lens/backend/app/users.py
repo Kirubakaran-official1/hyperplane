@@ -123,6 +123,11 @@ CREATE TABLE IF NOT EXISTS lens_sessions (
   ended_at timestamptz,
   ended_why text NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS lens_sessions_user ON lens_sessions (user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS lens_totp (
+  user_id bigint PRIMARY KEY REFERENCES lens_users(id) ON DELETE CASCADE,
+  sealed text NOT NULL,
+  file_fp text NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT now());
 """
 
 
@@ -171,6 +176,50 @@ def totp_step(secret, code, last, now=None):
         if n > int(last or 0) and hmac.compare_digest(totp_at(secret, n), code):
             return n
     return 0
+
+
+# ── the authenticator key changed on the page (owner 2026-12-25: "bring the option in the frontend for the TOTP change"). lens/.env stays
+# read-only for the web app, so the new key is kept in lens_totp, sealed (AES-256-GCM, HKDF from LENS_SECRET). It counts only while the
+# person's key in lens/.env is the one it replaced (file_fp): `user.sh key <email>` — the lost-phone rescue — always wins over it ──
+def _seal_key():
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"lens-totp", info=b"lens-totp-v1").derive(os.environ["LENS_SECRET"].encode())
+
+
+def _file_fp(p):
+    return hashlib.sha256(b"lens-totp-file:" + p["totp"].encode()).hexdigest()
+
+
+def new_key():
+    return base64.b32encode(os.urandom(20)).decode()
+
+
+def set_totp(c, uid, p, key):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    n = os.urandom(12)
+    blob = base64.b64encode(n + AESGCM(_seal_key()).encrypt(n, key.encode(), str(uid).encode())).decode()
+    c.execute("INSERT INTO lens_totp (user_id, sealed, file_fp) VALUES (%s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET "
+              "sealed = EXCLUDED.sealed, file_fp = EXCLUDED.file_fp, changed_at = now()", (uid, blob, _file_fp(p)))
+
+
+def totp_of(c, uid, p):
+    """the person's authenticator key now ("" = none: only the laptop's test accounts). A changed key that cannot be opened (another
+    LENS_SECRET) raises: the replaced key never quietly works again — `user.sh key` makes a new one"""
+    r = c.execute("SELECT sealed, file_fp FROM lens_totp WHERE user_id = %s", (uid,)).fetchone()
+    if not r or not hmac.compare_digest(r["file_fp"], _file_fp(p)):
+        return p["totp"]
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    raw = base64.b64decode(r["sealed"])
+    try:
+        return AESGCM(_seal_key()).decrypt(raw[:12], raw[12:], str(uid).encode()).decode()
+    except InvalidTag:
+        raise TotpUnreadable from None
+
+
+class TotpUnreadable(Exception):
+    pass
 
 
 def role_of(u):

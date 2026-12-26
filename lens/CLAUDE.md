@@ -5529,3 +5529,190 @@ premium (`#pfa-fillt`) and `why` saying the fastest premium and its time; dashbo
 `fill` / `ref_lots`). The dashboard's own picks are for its reference lots (10): with few lots many premiums fill at once, so the cheaper one
 wins (NIFTY weekly ₹60, under a second) — the form gives the answer for the owner's own lots. Tests: `pf_knee.py` (P3010's search, the rule
 checked row by row), `pfapp_ui.py` (47 pass).
+
+## 2026-12-25 (later): the genetic mutation faster, the same results; the "pass-all" stepped search tried and NOT switched on
+Owner: "1 crore under 10 to 15 minutes … stepped … better, intelligent, not over-fitted … the strategy must pass all … not 30 to 40 indicators".
+Plan: `~/.claude/plans/stepped-fast-search.md` (5 phases).
+- **Phase 1, exact speed** (`core/src/bits.rs` new, `kern.rs`, `sweep.rs`, `gmform.rs`, `gm.rs`, `gmsearch.rs`): a trade already worked out from
+  the same entry is reused (trade memory), conditions are read only where they are needed (lazy), a quant that can no longer enter the
+  kept ones stops early (`LENS_GM_RACE=0` = off; the bound is exact), a formula's values are worked out in pieces and only for the quants run,
+  and the refine walks go side by side on all cores. Gate: every candidate of a 30,000 search = the engine before, bit for bit (scratchpad
+  `gate1.txt` + `jcmp.py`: 24,739 quants, 4,000 formulas), 60 random quants = the Python engine.
+- **The pass-all search** (`job["search"] == "strong"`; `genmut._strong_par / fit_strong` = `gm.rs Strong`, FFI `lc_gm_strong`; `gmsearch.rs`
+  `build` = every condition alone, then the best added one by one, `trim`, `plateau`). NOTHING sends it: no page and no route. Judged on the
+  days it never saw, 1 % slippage, several fresh starts of 40,000 a quant (the ranking looked good every time — only the unseen days tell):
+
+  | quant | the search | unseen Sharpe | quants that made money |
+  |---|---|---|---|
+  | BANKNIFTY PE buy (O2925) | the new one | +1.0 | 100 % (random quants 3 %) |
+  | NIFTY CE buy (O1987) | the new one | −1.0 … +0.3 | 0 – 28 % (100 % at +0.3 when only 2 values fitted the timeframe rule) |
+  | CRUDEOIL CE buy (O2865) | the new one | −1.1 … +0.4 | 0 – 72 % |
+
+  Learning from all seven years and asking for more trades a year did not repair NIFTY / CRUDEOIL. A higher score on the learned days said
+  nothing about the unseen ones among the winners (rank correlation −0.05 … −0.10): with 10 – 50 trades a year, the best of 40,000 tries is
+  mostly luck. Do not switch it on, or claim it is better, without passing this test on at least three quants.
+- **Every condition on the quant's own interval** (`formulas.library_tf`, `_more`; `genmut.tf_pool`): 299 values instead of 2 – 32 when the
+  timeframe rule is on. Off unless `LENS_GM_TFLIB=1`: more to choose from did not give better unseen results (NIFTY Sharpe 0.97 → 0.18,
+  CRUDEOIL −0.43 → +0.29).
+- Trap met: `explore(cap_e − spent)` instead of `explore(cap_e)` changed the islands' size by one and so every path of the ordinary search —
+  run the journal gate after ANY edit of gmsearch.rs, also one meant for another mode.
+
+## 2026-12-25 (evening): where the time really went — memory; the quick tests on Rust; the stored library
+Owner: "find every place that takes too much time … move all the time-taking code to Rust … store the formulas with the indicators, use them
+directly, else the existing one". Results are the same by fingerprint (md5 of the best and the robust pick); only the time changed.
+- **The cause was memory, not arithmetic.** Idle forked helpers (1.1 – 1.4 GB each) pushed the engine's memory to swap, and the main process
+  read it back at ~50 MB/s (the last grid's load: 122 s). `auto._mem_free` did not count swap or shared blocks → `optimise.mem_used()` = anon +
+  shmem + swap; use it for every "is there room" question.
+  - Helpers are let go before every grid (`_grid`, `genmut._final`, `adjres` once its Rust plan is accepted) and not forked again after the
+    Rust search. After a grid: `gc.collect(); O.trim()` (a finished plan is ~0.4 GB and waited for the full collection).
+  - The option-price tables (`mk._nat`, 3 s) are built once before any fork (`warm_tables`) and kept (`_keep_chains`, `CHAINS_ROOM` 5 GB free).
+  - `_hold`: the indicators a batch shares are worked out once and pinned.
+- **Quick tests on Rust threads** (`auto.rows_alone` → `sweep.Plan` with `S.singles`, `sweep.quick_prepare`): one number changed at a time, as
+  small sweep plans; the variants come from one short-lived pool (indicators.py keeps module globals: never call it from threads). What a
+  plan does not take goes the old way (`rows`). `LENS_QUICK_RUST=0` = off. 527 of 527 rows = Python. `auto_phases` has `quick_rust` (count),
+  `q_hold`, `q_prepare`, `q_rust`, `q_cores` (seconds).
+- **The stored library** (`engine/genestore.py`, read by `gmplan._genes_chunk`): every gene's bytes and levels, and the formula bank's exact
+  values, in `$FAST_BLOCKS_DIR/_library/<script>/<fingerprint>/`. The fingerprint = the code of indicators / optind / sim / market / gmplan /
+  genmut + the core VERSION + the data build + the days loaded, so a data update or a code change makes a new folder by itself; missing or
+  damaged files are worked out as before and written. At most `LENS_GENE_STORE_GB` 6 (`tidy`); `LENS_GENE_STORE=0` = off; no fast disk (the
+  server) = off. A level keeps its number type (`_AS`: np.float64 and float round differently). The genes of one search 11 s → 0.6 s, the
+  preparation 20.0 s (first run, which writes) → 9.3 s; the whole search was 2 min 16 s with it and 2 min 4 s without, so it is a small
+  gain inside the run-to-run noise. The big gains are the memory and the Rust quick tests.
+- **Measured** (laptop, a BANKNIFTY copy, Math on, through the page's own route):
+
+  | search | before the day | now |
+  |---|---|---|
+  | mutation 10 L | 11 min 47 s | 2 min 4 – 16 s |
+  | mutation 1 Cr | 13 min 1 s (after phase 1) | 9 min 7 s |
+  | genetic optimization 10 L | 8 min 4 s (after phase 1) | 2 min 53 s |
+  | genetic optimization 1 Cr | – | 6 min 30 s |
+- **The adjustment research back on Rust** (found by re-running O2873: 1 min 55 s had become 4 min 16 s). Since 116bd2a (24 Dec, 17:37) an
+  adjustment reading a leg's profit / loss / price is condition kind 3 (checked inside the minute); `adjplan.term_ops` knew only kind 2, so
+  every such search silently went to Python (`why_python` "a removable term's place" in the report, a line in the engine's log). Now kinds 2
+  and 3; in a touched minute the added genes' gate is read at the last closed minute (`kern.rs` manage: gi − 1), as `sim.cond_touch` reads
+  every indicator, and that minute belongs to what the trade looked at (`note`).
+  - Found on the way with a larger check (600 random versions instead of 40): Aroon read directly, "Is Above" passes on an equal value
+    (`strategy._aroon_equal`), but the genes' bytes did not know it. `GmPlan.bucket(…, incl)` follows the op as normalize reads it.
+  - Gate: 600 random versions of O2873, 1,500 of O2871 and 1,500 of O2052 = the Python engine, bit for bit (scratchpad `prof_adj.py`, `CHK`).
+  - After ANY change of how a condition is read (a new kind, op or timing): re-run one adjustment research and look at `why_python`.
+- **Deep research judged on two hidden years** (scratchpad `dr_cmp.py`, `dr_cmp2.py`, `lock1.py`; test account, 10 L a run, around 240 trades, 1 %
+  slippage; BANKNIFTY / NIFTY / CRUDEOIL x CE / PE buy; 4 years seen, the next year only for judging; "now" = as it is, "strong" = the pass-all
+  score in its mutation steps, `job["search"]`):
+
+  | hidden year | now | strong |
+  |---|---|---|
+  | 11 Dec 2025 – 11 Dec 2026 | 2 of 6 up, −71,452 | 4 of 6 up, +71,108 |
+  | 11 Dec 2024 – 11 Dec 2025 | 1 of 6 up, −1,12,443 | 1 of 6 up, −92,624 |
+
+  4 of the 12 pairs are the same quant (the kept steps were the optimization's). Not switched on: it did not win the second year.
+  - **One hidden year is not an exam.** The 10 different quants found up to Dec 2024: 2025 1 of 10 up (−2,01,794), 2026 8 of 10 up (+1,81,807);
+    the only one that passed 2025 lost in 2026. A "must pass the last year" rule would have thrown away the eight that earned next. The year
+    itself (2025 was bad for all these option buys) decides more than the pick, so judge on several years, never on one.
+- A mutation's result depends on the person's learning store (`tpl_kb`: what to try first). Compare runs only with the same store: the same
+  code gave another md5 after the test account's rows were cleared; old code = new code with the same store, and without one (`prof_gm.py`).
+
+## 2026-12-25 (night): the 1-crore Deep research error, "More indicators", the mutation's clean-up
+- **Deep research at 1 crore** (run 3116) stopped with `KeyError: "the search's store does not keep number 23 of the row"`. A grid above
+  `DICT_MAX` (2 lakh settings) keeps only `optimise.lean_cols`; `trades_band` reads the whole period's trades, which were not in it. Added.
+  Checked with small runs only (owner: no 1-crore tests, they take too long): the same search with the lean store forced
+  (`LENS_SWEEP_DICT=300`) and without it gives the same result. **A new number read from `s.done` rows must be added to `lean_cols`.**
+- **"More indicators"** (mutation page, `#opt-gm-moreind`, `allow.more`, off by default): `genmut.more_pool`, about 1,029 values to build
+  conditions from instead of about 300 (more periods and more timeframes, `MORE_TF`). The usual values keep their ids. With the timeframe
+  rule on, its own pool is used. It needs about half a minute more; the result shows "N values to build from".
+- **The clean-up at the end** (`_clean_up`, `_clean`): over the 12 finalists and the quant as it is now, a condition goes ONLY when the quant
+  loses nothing without it. Owner: "cleaning only happens if the indicator has 0 value to the quant, don't forcefully do the clean-up".
+  - Nothing may get worse: profit, Kelly and worst fall (ranked days and whole period), every goal, the latest quarter, the unseen profit; no
+    new fade; not over 10 % more trades; Deep research's trades band is kept.
+  - No target count and nothing given up for fewer indicators, so the count can stay above the quant's own. An earlier version that forced
+    the count down made a small CRUDEOIL quant worse on the unseen days; do not bring it back.
+  - Singles first, then pairs (up to 40 conditions). Its tests are on top of the budget (`clean_n`), or the final tuning would lose its
+    share. It takes 0.1 – 1.6 s. Deep research and the non-correlated finder use the same mutation, so they get it too.
+  - Report `genmut.clean` {start, before, after, removed}; chip `#opt-gm-clean`; journey "Cleaned up".
+- **Measured at a 40,000 budget** (small on purpose): BANKNIFTY 45 → 44 indicators (quant now 32), three others 15 → 15, 21 → 21, 45 → 45.
+  The search's own conditions nearly always do something; what adds nothing is rare. Every cleaned quant = the Python engine.
+- Tests (scratchpad): `more.sh` (a stored job, each cleaned quant = Python), `more_ui.py`, `gates79.sh a|b`, `genmut_unit.py`.
+
+## 2026-12-25 (late): "I choose the numbers" (every combination) 3 – 17× faster, the same results
+Owner: "I want the manual optimization to be faster than everything, with the same quality as Quantman … 1 crore in 5 minutes, in Rust". No
+1-crore run was made (owner: they take too long): speeds are measured on slices and scaled. Core `VERSION` 34 (Rust and Python together).
+- **A variant is held one value a CANDLE** (`Slot.tf`, `lc_sw_slot_tf`, `Worker::slot_arr`; Python `indicators.compute_bars`, `Plan.tfs`):
+  each thread spreads it to minutes when it needs it. `LENS_SWEEP_BARS=0` = off. The plan refuses if the trade loop would read such an array.
+- **A trade is worked out once per way it closes by itself** (`Case.solo`, `Paths.solo`): when SL / TP / trail of an entry leg are the knobs,
+  the leg alone is run once per entry and numbers. Intraday, no re-entry, no condition that reads "moved to cost" / "stop-loss trails".
+- **Boxes** (`bits.rs Boxes`): for numbers inside minute-by-minute conditions and trade SL / TP targets a trade is kept with the RANGE those
+  numbers may move in without changing one answer; a setting inside the range takes it. `lc_sw_set` 8 = 0 switches solo and boxes off.
+- **Settings a second** (slices, 16 threads, 5 GB): O3125 5,206 → ~86,600 · O1538 7,632 → 36,807 · O642 21,251 → 138,976 · O2060 2,590 → 30,732 ·
+  O1937 2,346 → 34,445 · O620 45,350 → 112,093 · O749 150,250. 1 crore in 5 minutes needs 33,333. **Still over it:** grids whose
+  indicator itself is expensive to work out for each variant (MACD, O2924: 654 → 11,283, ~15 minutes a crore) — next = variants in Rust.
+- **Gates:** 24 stored grids row by row = the engine before; every engine suite; the report four ways; `core_cmp` (35); mutation, smart and
+  memory suites; four Quantman comparisons identical to before. Failing before and after alike (outdated tests): better_unit 2, opt_unit 1.
+- **Trailing X × Y grids fell back to the Python engine** (found by the live check, there before this work): above 50,000 mixes
+  `Plan._validity` judged a value beside the quant's OWN other values, so "Y at most X" called every Y above the quant's own X impossible →
+  "the knobs' validity is not pairwise". Now a value or a pair is out only when no choice of the others allows it. `valid80.py`: 83,040 mixes
+  = strategy.normalize, 608 rows = Python. The live 83,607-setting grid: 40 s → 12 s in all (testing 33.5 → 4.3 s), 3 of 3 = plain backtests.
+  When an optimization is slow, look in the engine's log for "the Rust sweep did not take this search" and the reason.
+- **Jobs no longer wait for the lot sizes** (`runner.lots_job`): the engine downloaded Fyers' lists (several MB) before it started any job, so
+  on a slow line every run stood at "queued" for minutes after a restart and each morning at 08:00. Its own process now; until the lists are
+  in, a job uses the stored sizes (as when the download failed before).
+- Test containers: at most 2 – 3 grids each at 5 GB. `core_cmp.py` must skip catalogue types without a function (`dte`): `core_cmp80.py`.
+
+## 2026-12-25 (late): Account → Change authenticator
+Owner lost the server's authenticator entry, then: "bring the option in the frontend for the TOTP change".
+- **Page** (`app.jsx TotpChange`, `#ac-totp-btn`): password → a QR picture (drawn in the browser, package `qrcode-generator`, loaded only
+  then), the key with Copy, "Open in the authenticator app" → the first code from the new entry. The old code works until that code is right;
+  then every other device is signed out. The sign-in's code step says what to do when the authenticator is lost (`#auth-lost`).
+- **Server** (`POST /api/account/totp/start {password}`, `POST /api/account/totp {ticket, code}`): wrong passwords count toward the 15-minute lock; the
+  ticket belongs to this session, 10 minutes; the code used cannot sign in as well; logged in lens_logins. The old code is not asked (the
+  usual reason is a lost phone).
+- **Where the key is**: `lens/.env` stays read-only for the web app. The new key is in `lens_totp`, sealed (AES-256-GCM from LENS_SECRET), closed
+  to `lens_web`. It counts only while the person's key in lens/.env is the one it replaced (`file_fp`), so **`user.sh key <email>` always
+  wins** (the rescue when no device is signed in). Another LENS_SECRET → refused, the replaced key never comes back. Read the key only through
+  `users.totp_of`, never `p["totp"]`. The laptop and the server have separate keys.
+- Tests (scratchpad): `totp_unit.py` (7), `totp_ui.py` (16, browser and API).
+
+## 2026-12-26: indicators in Rust, the trade limit, the worst-year test, step by step, the share of the volume, Qubit's own list
+Owner: "build the whole list … test everything properly … don't run the 1 crore or 50 lakh … and finally move to production".
+Core VERSION **35** (`lc_version()` = `engine/core.py VERSION`).
+- **Copy for Claude / the Qubit guide (v10)**: `qubit-qf.js`, `quantman.jsx`, `quantman-guide.js` follow the catalogue of Qubit's own indicators, outputs and
+  settings the owner pasted. Candle patterns (hammer, hanging man …) are left alone: their formulas are not published.
+- **Indicator work in Rust** (`core/src/indv.rs`, `core.Vars / IV`, `indicators.on_core / compute_bars_many`, `sweep._load_core`, `sweep.rs term_bars`;
+  `LENS_IV=0` = the earlier way): the variants of a grid's indicators are worked out by the core, kept per candle and not per minute. A slice of the
+  slow MACD grid (O2924): 4,850 → 20,445 settings a second, so about 8 minutes of testing for 1 crore (scaled from the slice, never run;
+  the 4 – 6 minutes hoped for is not reached). `indv_cmp.py`: 12,400 outputs, 10.86 crore numbers, 0 different.
+- **Why some mutations were slow**: the search drifted to quants that trade many times more often than the owner's, and the time of a test is the
+  number of trades. **Trade limit** (`genmut._trades_cap`, `lc_gm_cap`, `job["trades_cap"]`): at most 2 × the quant's own trades or 100 a year,
+  whichever is more; with "around N" 1.5 × N or 1.2 × now. A test stops as soon as it passes the limit. `LENS_GM_CAP=0` = off, `LENS_GM_CAPSTOP=0` = work to the
+  end (same result). The slow case (O3132) is 3.4 × faster. Median profit on the unseen days of the best 8, off → on: O3132 53,579 → 52,698 ·
+  O3121 4,417 → 8,487 · O3119 17,921 → 3,411 · O2865 −16,081 → −4,405 · O3134 27,798 → 27,211. A gain in speed; no clear change in quality.
+- **Worst-year test** (`engine/years.py`): the pick must also survive its worst calendar year, after slippage (1 % one-sided buying, 0.5 % otherwise, never under
+  the quant's own). Among the 24 most robust settings (≤ 60 s) the first of the best grade is taken: 2 = every year up, 1 = no year worse than the quant's
+  now, 0 = worse. It chooses on the RANKED days only; the unseen years are only shown. A part of a year under 60 trading days joins its neighbour. Used by the
+  last grid of the genetic optimization, the mutation, the adjustment research and Deep research (`job["year_test"]`); a manual grid only shows
+  the years. Report `rep["years"]`, page `#opt-years` ("Can you trust it?") and a tick in the checklist. `LENS_YEARS=0` = shown only.
+- **Step by step** (`engine/steps.py`, method `steps`, tick box `#opt-steps` in the mutation and the genetic optimization, OFF by default, budget ≥ 20,000):
+  tuning and new ideas in turn, each on a sixth of the budget and starting from the best quant so far; a step is kept only when it is better AND no worse in its
+  worst year; stops after 3 steps in a row without a gain. Every comparison on the page is against the person's own quant (`_against`). Card
+  `#opt-steps-card`. It cannot be paused (Stop ends it).
+- **The fair exam** (`exam2.py`, scratchpad): exam on the owner's own quants is unfair (they were built knowing every year), so it starts from plain template
+  quants that see only the days up to the cut, then reads the years after it. NIFTY and BANKNIFTY CE / PE buying cut at the end of 2023 and of 2024, crude oil CE / PE at the end of 2024 (10 cases), budget 60,000, 1 % slippage,
+  all hidden years added up:
+
+  | | profit in the hidden years | hidden years up | indicators | worst fall (mean) | time |
+  |---|---|---|---|---|---|
+  | the start quant | −3,42,965 | 5 of 24 | – | 65,829 | – |
+  | one large mutation | −1,26,655 | 6 of 24 | 23 | 38,370 | 25 s |
+  | + worst-year test | −39,708 | 6 of 24 | 24 | 33,302 | 26 s |
+  | step by step | −98,270 | 10 of 24 | 20 | 45,988 | 84 s |
+
+  A second round (other start quants, NIFTY / BANKNIFTY only, 8 cases, 20 hidden years): start −82,925 (8 years up) · with the worst-year test −52,658 (7 up,
+  worst year −48,052) · step by step −59,345 (8 up, worst year −26,310, 20 indicators against 24). The same picture.
+
+  Read it honestly: all of them lose much less than the start, NONE makes money on the sum of the hidden years. The worst-year test changed the pick in
+  2 cases of 10, and its whole gain is one of them (CRUDEOIL CE). Step by step has more years up and fewer indicators, not more profit: so it stays a choice, not
+  the default. Never call either "better quants" without a wider exam.
+- **Premium Finder: your share of the market's volume** (`#pfa-share` beside `#pfa-lots`, kept in localStorage `lens_pf_size`; `pfmarket.summary_of` stores traded /
+  fill_ok): the fill time follows the share of each minute's volume you allow yourself.
+- Tests: `years_unit.py` (17), `steps_ui.py`, `indv_cmp.py`, `iveq.sh` (grids row for row, old image against new, one 5 GB container a grid), `capq`, `gates80.sh a / b`,
+  `qmnew.sh` (the four Quantman comparisons, installed image against new). `better_unit` 2 and `opt_unit` 1 fail as before (outdated tests).
+  Results: 18 stored grids row for row the same (old image = new), the four Quantman comparisons identical, a mutation paused twice = the straight run in every
+  result field, the adjustment research and the mutation all on Rust. `gm_cmp.py` now counts Python's None and Rust's NaN (over the trade limit) as the same answer.

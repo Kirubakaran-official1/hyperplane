@@ -334,6 +334,126 @@ def library(ses=NSE):
     return out
 
 
+def _more():
+    """2026-12-25 (owner: "more indicators with changed parameters … store the predefined math around 1000 as well"): the same kinds of formulas
+    at more settings — what a trader would try next to the usual one, never every number (neighbours say the same thing twice)"""
+    p, atr14 = PRICE, ("atr", {"period": 14, "smoothing": "wilder"})
+    T, V, B, M, S = "Trend spread", "Volatility", "Position in a band", "Momentum mixes", "Trend strength"
+    out = []
+    for kind, nm in (("ema", "EMA"), ("sma", "SMA")):
+        for a, b in ((3, 8), (5, 13), (8, 34), (10, 30), (13, 34), (20, 100), (21, 55)):
+            out.append(_f(f"{kind}{a}_{b}_spread", f"{nm} {a} − {nm} {b} %", T, f"The gap between the {nm} {a} and the {nm} {b}, as % of the price.", "%",
+                          {"f": (kind, {"period": a}), "s": (kind, {"period": b}), "c": p}, "( f.value - s.value ) / c.close * 100"))
+        for n in (5, 13, 34, 75, 150):
+            out.append(_f(f"px_{kind}{n}", f"Price vs {nm} {n} %", T, f"The price against the {nm} {n}, in %.", "%",
+                          {"m": (kind, {"period": n}), "c": p}, "( c.close - m.value ) / m.value * 100"))
+    for a, b in ((9, 21), (20, 50), (50, 100)):
+        out.append(_f(f"ema{a}_{b}_atr2", f"EMA {a} − EMA {b} in ATRs (50)", T, f"The gap between the EMA {a} and the EMA {b}, in slow ATRs.", "×",
+                      {"f": ("ema", {"period": a}), "s": ("ema", {"period": b}), "a": ("atr", {"period": 50, "smoothing": "wilder"})},
+                      "( f.value - s.value ) / a.value"))
+    for kind, nm, n, k in (("ema", "EMA", 9, 2), ("ema", "EMA", 20, 3), ("sma", "SMA", 20, 5), ("hma", "HMA", 20, 3), ("wma", "WMA", 20, 5), ("ema", "EMA", 100, 5)):
+        out.append(_f(f"{kind}{n}_slope{k}", f"{nm} {n} slope ({k} candles) %", T, f"How much the {nm} {n} rose or fell over the last {k} candles, in %.", "%",
+                      {"m": (kind, {"period": n})}, f"( m.value - m.value@{k} ) / m.value@{k} * 100"))
+    for k in (2, 3):
+        out.append(_f(f"ret{k}", f"Change over {k} candles %", T, f"The close against the close {k} candles back, in %.", "%", {"c": p},
+                      f"( c.close - c.close@{k} ) / c.close@{k} * 100"))
+    for per, mul in ((7, 2), (10, 1.5), (10, 4), (14, 2), (20, 3), (20, 5)):
+        sp = {"s": ("supertrend", {"period": per, "multiplier": mul}), "c": p}
+        out.append(_f(f"px_st{per}_{mul}", f"Price vs Super Trend {per}·{mul} %", T, "The price against the Super Trend line, in %. Above 0 = above the line.", "%",
+                      sp, "( c.close - s.value ) / s.value * 100"))
+    for f, s, g in ((3, 10, 16), (6, 13, 5), (19, 39, 9)):
+        m = ("macd", {"fast": f, "slow": s, "signal": g})
+        out += [_f(f"macd{f}_{s}_atr", f"MACD {f}·{s}·{g} histogram ÷ ATR", T, "The MACD histogram in ATRs.", "×", {"m": m, "a": atr14}, "m.histogram / a.value"),
+                _f(f"macd{f}_{s}_pct", f"MACD {f}·{s} line %", T, "The MACD line as % of the price.", "%", {"m": m, "c": p}, "m.macd / c.close * 100")]
+    for n, d in ((10, 1.5), (14, 2), (30, 2), (50, 2.5), (100, 2)):
+        b = ("bollinger", {"period": n, "deviation": d})
+        out += [_f(f"bbw{n}_{d}", f"Bollinger width {n}·{d} %", V, "The Bollinger band's width as % of its middle.", "%", {"b": b}, "( b.upper - b.lower ) / b.middle * 100"),
+                _f(f"pctb{n}_{d}", f"Bollinger %B {n}·{d}", B, "Where the price is in the Bollinger band: 0 = the lower band, 1 = the upper.", "0-1", {"b": b, "c": p},
+                   "( c.close - b.lower ) / ( b.upper - b.lower )")]
+    for ln, mu, al in ((10, 1.5, 10), (50, 2, 14)):
+        kc = ("keltner", {"length": ln, "multiplier": mu, "atr_length": al})
+        out += [_f(f"kcw{ln}_{mu}b", f"Keltner width {ln}·{mu} %", V, "The Keltner channel's width as % of its middle.", "%", {"k": kc}, "( k.upper - k.lower ) / k.middle * 100"),
+                _f(f"kcpos{ln}_{mu}", f"Keltner position {ln}·{mu}", B, "Where the price is in the Keltner channel: 0 = lower, 1 = upper.", "0-1", {"k": kc, "c": p},
+                   "( c.close - k.lower ) / ( k.upper - k.lower )")]
+    for n in (5, 14, 30, 100):
+        d = ("donchian", {"period": n, "lag": "no"})
+        out += [_f(f"dcw{n}", f"Donchian width {n} %", V, f"The highest high − lowest low of {n} candles, as % of the price.", "%", {"d": d, "c": p},
+                   "( d.upper - d.lower ) / c.close * 100"),
+                _f(f"dcpos{n}", f"Donchian position {n}", B, f"Where the price is between the lowest low (0) and the highest high (1) of {n} candles.", "0-1",
+                   {"d": d, "c": p}, "( c.close - d.lower ) / ( d.upper - d.lower )")]
+    for a, b in ((3, 14), (7, 21), (14, 50), (20, 100)):
+        out.append(_f(f"atr{a}_{b}", f"ATR {a} ÷ ATR {b}", V, "Short-term volatility against the longer one: above 1 = waking up.", "×",
+                      {"f": ("atr", {"period": a, "smoothing": "wilder"}), "s": ("atr", {"period": b, "smoothing": "wilder"})}, "f.value / s.value"))
+    for n in (5, 9, 28):
+        out.append(_f(f"rsi{n}_c", f"RSI {n} − 50", M, f"RSI {n} centred on 0.", "pts", {"r": ("rsi", {"period": n})}, "r.value - 50"))
+    for a, b in ((5, 14), (14, 28)):
+        out.append(_f(f"rsi{a}_{b}", f"RSI {a} − RSI {b}", M, "Fast RSI against slow RSI: above 0 = momentum picking up.", "pts",
+                      {"a": ("rsi", {"period": a}), "b": ("rsi", {"period": b})}, "a.value - b.value"))
+    for n, k in ((14, 2), (21, 5)):
+        out.append(_f(f"rsi{n}_chg{k}", f"RSI {n} change over {k} candles", M, f"How much RSI {n} rose or fell over the last {k} candles.", "pts",
+                      {"r": ("rsi", {"period": n})}, f"r.value - r.value@{k}"))
+    for kp, ks, dp in ((9, 3, 3), (21, 3, 3), (21, 1, 3), (50, 3, 3)):
+        st = ("stochastic", {"k_period": kp, "k_smooth": ks, "d_period": dp})
+        out += [_f(f"stoch{kp}_{ks}_kd", f"Stochastic {kp}·{ks}·{dp}: K − D", M, "Stochastic %K against %D: above 0 = turning up.", "pts", {"s": st}, "s.k - s.d"),
+                _f(f"stoch{kp}_{ks}_c", f"Stochastic {kp}·{ks} K − 50", M, "Stochastic %K centred on 0.", "pts", {"s": st}, "s.k - 50")]
+    for n in (9, 30, 100):
+        out.append(_f(f"cci{n}_n", f"CCI {n} ÷ 100", M, f"CCI {n} in hundreds.", "×", {"c": ("cci", {"period": n})}, "c.value / 100"))
+    for n in (7, 50):
+        out.append(_f(f"willr{n}_c", f"Williams %R {n} + 50", M, f"Williams %R {n} centred on 0.", "pts", {"w": ("williams_r", {"period": n})}, "w.value + 50"))
+    for n in (5, 30):
+        out.append(_f(f"roc{n}_atr", f"ROC {n} ÷ ATR %", M, f"The {n}-candle rate of change in units of the ATR %.", "×",
+                      {"r": ("roc", {"period": n}), "a": atr14, "c": p}, "r.value / ( a.value / c.close * 100 )"))
+    for mj, mn in ((30, 15), (20, 10)):
+        out.append(_f(f"tii{mj}_c", f"Trend intensity {mj} − 50", M, "The trend intensity index centred on 0.", "pts", {"t": ("tii", {"major": mj, "minor": mn})}, "t.value - 50"))
+    for n in (10, 28):
+        a = ("adx", {"di_length": n, "adx_smoothing": 14})
+        out += [_f(f"di{n}_osc", f"DI oscillator ({n})", S, "(+DI − −DI) ÷ (+DI + −DI): from −1 to 1.", "×", {"a": a}, "( a.plus_di - a.minus_di ) / ( a.plus_di + a.minus_di )"),
+                _f(f"adx{n}_v", f"ADX {n} − 25", S, "The trend's strength against the usual 25.", "pts", {"a": a}, "a.adx - 25")]
+    for n in (7, 50):
+        out.append(_f(f"aroon{n}_n", f"Aroon oscillator {n} ÷ 100", S, "Aroon up − down in hundreds: from −1 to 1.", "×", {"a": ("aroon", {"period": n})}, "( a.up - a.down ) / 100"))
+    out += [
+        _f("lower_wick", "Lower wick ÷ range", V, "The close above the candle's low as a share of its range (buying from below).", "0-1", {"c": p},
+           "( c.close - c.low ) / ( c.high - c.low )"),
+        _f("body_atr", "Candle body ÷ ATR", V, "Close − open in ATRs: a strong candle against the usual noise.", "×", {"c": p, "a": atr14}, "( c.close - c.open ) / a.value"),
+        _f("px_hh", "Close vs the previous high %", V, "The close against the candle before's high, in %.", "%", {"c": p}, "( c.close - c.high@1 ) / c.close * 100"),
+        _f("px_ll", "Close vs the previous low %", V, "The close against the candle before's low, in %.", "%", {"c": p}, "( c.close - c.low@1 ) / c.close * 100"),
+        _f("st_2lines", "Super Trend 10·2 − 10·3 %", T, "The gap between two Super Trend lines, as % of the price: 0 = both on one side and close.", "%",
+           {"a": ("supertrend", {"period": 10, "multiplier": 2}), "b": ("supertrend", {"period": 10, "multiplier": 3}), "c": p}, "( a.value - b.value ) / c.close * 100"),
+    ]
+    return out
+
+
+def library_tf(tf, ses=NSE):
+    """2026-12-25: the whole library on ONE candle interval — every indicator and the price itself read on it, so a quant that keeps the
+    timeframe rule ("80 % the same timeframe") has everything to build from (until then the rule left 2 – 32 of 311 values: the formulas read
+    the price on the 1-minute candle). A candle's own numbers are known at its close, so these conditions act on closed candles. Formulas
+    that mix intervals on purpose are left out"""
+    out, seen = [], set()
+    for f in _gaps(ses) + _trend() + _vol() + _bands() + _momentum() + _strength() + _volume() + _more():
+        inds, ok = {}, True
+        for k, sp in f["inds"].items():
+            if len(sp) > 2:
+                if sp[0] != "candle" or sp[2] != 1:
+                    ok = False
+                    break
+                inds[k] = (sp[0], sp[1], tf)
+            else:
+                inds[k] = sp
+        if not ok or f["key"] in seen:
+            continue
+        seen.add(f["key"])
+        out.append({**f, "key": f"{f['key']}@{tf}", "name": f"{f['name']} · {_tf_name(tf)}" if any(sp[0] not in _DAY for sp in inds.values()) else f["name"],
+                    "inds": inds, "tf": tf})
+    return out
+
+
+_DAY = ("cpr", "yesterday", "candle_at", "dte")
+
+
+def _tf_name(tf):
+    return f"{tf} min" if tf < 60 else "1 h"
+
+
 def by_key(ses=NSE):
     return {f["key"]: f for f in library(ses)}
 
