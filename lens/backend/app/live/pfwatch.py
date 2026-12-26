@@ -141,6 +141,12 @@ def check_portfolio(c, pid, market, today, rng=None):
                 elif last >= FADE_PACE * bt.mean():
                     _settle(c, uid, key, f"{name}: back to its backtest pace ✓")
     n += compound(c, p, deps, market, today)
+    # 2026-12-27: what the quants stopped or taken out made and lost in these live copies stays in the portfolio's own line — a losing quant taken
+    # out must not make the drawdown look smaller
+    lps = sorted({d["live_pf_id"] for d in deps if d.get("live_pf_id")})
+    for r in (c.execute("SELECT x.day, sum(x.pnl) AS pnl FROM live_dep_days x JOIN live_deployments d ON d.id = x.dep_id WHERE d.live_pf_id = ANY(%s) "
+                        "AND d.status NOT IN ('running', 'paused') GROUP BY x.day", (lps,)).fetchall() if lps else []):
+        by_day[r["day"]] = by_day.get(r["day"], 0.0) + float(r["pnl"])
     # the portfolio together
     if limit > 0 and by_day:
         series = np.array([by_day[k] for k in sorted(by_day)])
@@ -193,7 +199,10 @@ def compound(c, p, deps, market, today):
     prm = cmp_["params"]
     last = cmp_.get("last_day")
     lots1 = {int(k): float(v) for k, v in cmp_["lots1"].items()}
-    allrows = live_days(c, deps, lots1, cmp_["start"], today)
+    # (2026-12-27: the account's profit is every quant's, one stopped or taken out since too — as view() counts it; only the running ones get new lots)
+    gone = c.execute(f"SELECT {ib.DEP_COLS} FROM live_deployments d WHERE d.live_pf_id = %s AND d.status NOT IN ('running', 'paused')", (lp,)).fetchall() \
+        if lp is not None else []
+    allrows = live_days(c, [*deps, *gone], lots1, cmp_["start"], today)
     by = {str(r["day"]): r for r in allrows}
     # every TRADING day is a step, a quiet one too (P&L 0) — as the tested rule counts its days (owner 2026-12-18 forward test: a day when no
     # quant traded was skipped live, so "at most one step up every N days" drifted from the test). A weekday counts when a quant of the

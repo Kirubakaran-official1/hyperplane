@@ -1,11 +1,13 @@
 """Lens Live — alerts to Telegram (2026-12-11, before production). Lens's own bot settings (lens/.env: LENS_TELEGRAM_TOKEN, LENS_TELEGRAM_CHAT
 — never Hyperplane's config): an order refused, a position mismatch, a trade not taken, both feeds down in the session, a deployment that
 cannot step. The same text is sent once in 10 minutes; at most 20 a minute; sending never blocks or breaks trading (a thread, errors kept)."""
+import asyncio
 import json
 import os
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 _SENT = {}
 _RECENT = []
@@ -18,6 +20,18 @@ def on():
 
 
 _ADMIN = {}
+_BG = ThreadPoolExecutor(1, thread_name_prefix="notify")          # asked from the event loop (orders, stops): done here, never waited for (2026-12-26)
+
+
+def _behind(fn, *a, **k):
+    """in the event loop → on the notify thread (→ True), else not (→ False: the caller does it itself)"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    if _BG._work_queue.qsize() < 500:
+        _BG.submit(fn, *a, **k)
+    return True
 
 
 def for_admin(uid):
@@ -39,7 +53,9 @@ def for_admin(uid):
 
 
 def inbox(uid, cat, kind, title, body=None, ref=None, key=None, sev="info"):
-    """a notice in the Inbox (lens/backend/app/inbox.py) — uid "admins" = every admin; never raises, never blocks trading for long"""
+    """a notice in the Inbox (lens/backend/app/inbox.py) — uid "admins" = every admin; never raises, never blocks trading"""
+    if _behind(inbox, uid, cat, kind, title, body, ref, key, sev):
+        return True
     try:
         from .. import inbox as ib
         from ..db import pool
@@ -55,9 +71,22 @@ def inbox(uid, cat, kind, title, body=None, ref=None, key=None, sev="info"):
         return False
 
 
+def left_behind(dep, name, uid, left):
+    """a quant stopped or deleted while it still held something (left = ["65 × NIFTY…"]): said to its owner — by the service, and by the delete
+    itself (main.deployment_act), so that a restart in between never swallows it (2026-12-26)"""
+    text = (f"{name} #{dep} was stopped or deleted while it still held {', '.join(left)} — Lens does not look after it any more: check the "
+            "broker and close it there, and cancel its stop / target order there too")
+    inbox(uid, "safety", "left", f"{name}: still held at the broker", {"text": text}, {"dep": dep}, key=f"left-{dep}", sev="alert")
+    send(text, key=f"left:{dep}", every=3600, uid=uid)
+
+
 def send(text, key=None, every=600, uid=None):
     """queue one alert (deduplicated by key or text: the same one at most once in `every` seconds); uid = whose alert it is (see for_admin)"""
-    if not on() or not for_admin(uid):
+    if not on():
+        return False
+    if uid is not None and _behind(send, text, key, every, uid):  # (whose alert it is: asked from the database)
+        return True
+    if not for_admin(uid):
         return False
     now = time.time()
     k = key or text

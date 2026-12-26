@@ -209,7 +209,9 @@ function Deployments() {
   const sl = useSlicers(all, LIVE_SLICERS, "live");                 // the shared slicer engine (slicer.jsx) — tiles and table follow it
   if (!d) return <p className="muted">{err || "Loading…"}</p>;
   const on = sl.rows.filter(r => ["running", "paused", "stopping"].includes(r.status));
-  const rows = view === "running" ? on : view === "open" ? on.filter(r => r.open) : sl.rows;
+  // owner 2026-12-27: "if it is stopped don't show it in the main page, keep it in a separate tab" — Stopped is its own tile; one that needs a look stays in view
+  const stopped = sl.rows.filter(r => r.status === "stopped"), main = sl.rows.filter(r => r.status !== "stopped");
+  const rows = view === "stopped" ? stopped : view === "open" ? on.filter(r => r.open) : main;
   const tile = (k, label, val, sub, cls) => <button type="button" className={`tile pick${view === k ? " on" : ""}`} id={`dp-tile-${k}`} aria-pressed={view === k}
     onClick={() => setView(k)}><span>{label}</span><b className={cls}>{val}</b><small>{sub}</small></button>;
   const day = on.reduce((a, r) => a + (r.pnl || 0), 0);
@@ -228,14 +230,14 @@ function Deployments() {
         <td><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}><NotifyToggle d={r}/>
           <button type="button" className="ghost sm" onClick={e => { e.stopPropagation(); go(`/live/${r.id}`); }}>Open</button></span></td></tr>;
   const pfRows = lid => {
-    const ds = groups[lid], lp = lps[lid] || {}, isOpen = openPf.has(lid), pnl = ds.reduce((a, r) => a + (r.today ? r.pnl || 0 : 0), 0);
+    const ds = groups[lid], lp = lps[lid] || {}, nOff = view === "stopped" ? 0 : (lp.deployments || []).filter(x => x.status === "stopped").length, isOpen = openPf.has(lid), pnl = ds.reduce((a, r) => a + (r.today ? r.pnl || 0 : 0), 0);
     const n = s => ds.filter(r => r.status === s).length, live = ds.some(r => r.mode === "live" && !r.shadow);
     const kinds = [...new Set(ds.map(r => r.mode === "paper" ? "Paper" : r.shadow ? "Shadow" : "Live"))].join(" + ");
     const stTxt = [["running", "running"], ["paused", "paused"], ["stopping", "stopping"], ["stopped", "stopped"], ["error", "need a look"]].filter(([s]) => n(s)).map(([s, w]) => `${n(s)} ${w}`).join(" · ");
     const toggle = () => setOpenPf(o => { const x = new Set(o); if (x.has(lid)) x.delete(lid); else x.add(lid); return x; });
     return [<tr key={`pf${lid}`} data-lpf-row={lid} className="dp-row dp-pf" onClick={toggle}>
       <td><button type="button" className="dp-caret" aria-expanded={isOpen} aria-label={isOpen ? "Hide its quants" : "Show its quants"} onClick={e => { e.stopPropagation(); toggle(); }}>{isOpen ? "▾" : "▸"}</button>
-        <span className="chip">Portfolio</span> <b>{lp.name || `Live portfolio ${lid}`}</b><small className="muted"> · LP{lid} · {ds.length} quants</small></td>
+        <span className="chip">Portfolio</span> <b>{lp.name || `Live portfolio ${lid}`}</b><small className="muted"> · LP{lid} · {ds.length} quant{ds.length === 1 ? "" : "s"}{nOff > 0 && ` · ${nOff} stopped`}</small></td>
       <td><span className={`chip ${kinds === "Paper" ? "run" : ""}`}>{kinds}</span>{ds[0].client && ds[0].mode !== "paper" ? <small className="muted"> · {ds[0].broker} {ds[0].client}</small> : null}</td>
       <td>{stTxt}</td><td className="num">—</td>
       <td className={`num ${pnl >= 0 ? "up" : "down"}`}>{ds.some(r => r.today) ? inr(Math.round(pnl * 100) / 100) : "—"}</td>
@@ -252,14 +254,15 @@ function Deployments() {
     {all.length > 0 && <SlicerBar sl={sl} id="lv-slicers"/>}
     {pfMsg && <div className="err-box" role="alert">{pfMsg}</div>}
     <div className="tiles" id="dp-tiles">
-      {tile("all", "Today's P&L", inr(Math.round(day * 100) / 100), `all deployments · ${sl.rows.length}`, day >= 0 ? "up" : "down")}
+      <div className="tile" id="dp-tile-day"><span>Today's P&L</span><b className={day >= 0 ? "up" : "down"}>{inr(Math.round(day * 100) / 100)}</b><small>every running quant together</small></div>
       {tile("running", "Running", on.length, `of ${d.max} at most`)}
       {tile("open", "Open positions", on.reduce((a, r) => a + (r.open || 0), 0), "trades open now")}
+      {tile("stopped", "Stopped", stopped.length, "start again or look back")}
     </div>
     <div className="card"><div className="tw"><table className="t" id="dp-list">
       <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
       <tbody>{items.map(it => it.r ? depRow(it.r, false) : pfRows(it.g))}
-        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view !== "all" ? "Nothing here — press Today's P&L above to see every deployment." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
+        {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view === "stopped" ? "Nothing is stopped." : view === "open" ? "No open position now." : stopped.length ? "Nothing is running — the stopped ones are under Stopped above." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
   </>);
 }
 

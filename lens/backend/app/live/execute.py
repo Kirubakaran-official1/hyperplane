@@ -11,11 +11,20 @@ turns its decisions into orders through the account's Desk (orders.py), and the 
 Quantities are the engine's (lots × the multiplier); the real quantity is what filled. Every order and status → live_orders."""
 import ast
 import asyncio
+import itertools
 import json
+import time
 
 from .brokers.base import Contract
+from .later import spawn, writer
 from .orders import Desk, freeze_units
 
+# 2026-12-26 (the full audit): an exit Lens could not finish used to be given up for good — the broker's position book unreadable for two
+# seconds, and the position stayed there until somebody looked. Now it is tried again by itself: {the kind of reason: (seconds between two
+# rounds, the most rounds; None = as long as the session lasts — those rounds send no order, they only look)}. Each round reads the broker's
+# position first and ends after exit_retries + 1 orders, so it can never become a stream; what is not here (a safety limit) is not repeated
+AGAIN = {"unread": (15, None), "noprice": (20, None), "cancel": (20, None), "unfilled": (30, 6), "failed": (30, 6), "refused": (60, 3)}
+ENDING_S = 45                   # an intraday leg still held this long before the market closes goes out now (later no order is taken any more)
 MAX_FAILED_ENTRIES = 5          # entries the broker refused in a day after which the deployment stops taking new trades for the day
 
 
@@ -40,10 +49,40 @@ class Exec:
         # anything but a clear "MIS" goes NRML (a lower-case "nrml" once fell through to MIS)
         self.product = "I" if str(self.s.get("product") or "NRML").strip().upper() == "MIS" else "M"
         self.busy = set()
+        self.w = writer(pool)   # everything stored goes in order, in the background (later.py)
+        self.jobs = set()       # the order steps working now: the deployment is not rebuilt under them (working)
+        self.cons = {}          # today's contracts looked up already
         self.pending = {}       # (tno, k) → an Event set when its entry is finished (an exit decided meanwhile waits for it)
+        # 2026-12-26 (owner: "strengthen the live trading … what happens if I restart with a positional holding"): what is held at the broker is
+        # kept in the database (live_deployments.held) at every change. The broker's order book holds TODAY's orders only — a position from an
+        # earlier day is known from here
+        h = dep.row.get("held") or {}
+        self.held0 = h if h.get("day") == dep.today.isoformat() else {}
+        self.unknown = bool(getattr(dep, "carry_in", None)) and (not self.held0 or bool(self.held0.get("unknown")))
+        #                         (a trade held over the night with no record of what the broker holds: said once, never dropped)
+        self._kept = None
+        self.unread = False     # the broker's order book could not be read after a restart: nothing is decided until it is (ensure)
+        self._first_failed = set()
 
     def key(self, tno, k):
         return f"{self.d.id}:{tno}:{k}"
+
+    def go(self, coro):
+        """an order step of its own (kept referenced, its error printed, counted in working())"""
+        t = spawn(coro)
+        jobs = self.__dict__.setdefault("jobs", set())
+        jobs.add(t)
+        t.add_done_callback(jobs.discard)
+        return t
+
+    def working(self):
+        """is an entry / exit of this deployment on its way right now?"""
+        return bool(self.__dict__.get("jobs")) or bool(self.busy) or any(not e.is_set() for e in self.pending.values()) or bool(getattr(self, "_ensuring", False))
+        #      (_ensuring: a stop on its way for a leg held overnight — rebuilt under it, the new one placed a second stop: case 22051)
+
+    def later(self, fn, alt=None):
+        w = getattr(self, "w", None) or writer(self.pool)
+        w.put(fn, alt)
 
     def alert(self, text):
         self.log("alert", {"text": text})
@@ -53,21 +92,31 @@ class Exec:
         self.d.alerts = (getattr(self.d, "alerts", []) + [text])[-20:]
 
     def log(self, kind, detail, tag=None, oid=None):
-        try:
-            with self.pool.connection() as c:
-                c.execute("INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
-                          (self.acc["id"], self.d.id, kind, tag, oid, json.dumps(detail, default=str)))
-        except Exception:                                        # noqa: BLE001 — the log never stops an order
-            pass
+        row = (self.d.id, kind, tag, oid, json.dumps(detail, default=str))
+        q = "INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)"
+        self.later(lambda c: c.execute(q, (self.acc["id"],) + row), lambda c: c.execute(q, (None,) + row))     # (the account removed: logged all the same)
 
     def event(self, kind, detail):
         """a row of the deployment's own log (live_events) — what a restart reads back"""
-        try:
-            with self.pool.connection() as c:
-                c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, %s::jsonb)",
-                          (self.d.id, self.d.today, kind, json.dumps(detail, default=str)))
-        except Exception:                                        # noqa: BLE001
-            pass
+        row = (self.d.id, self.d.today, kind, json.dumps(detail, default=str))
+        self.later(lambda c: c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, %s, %s::jsonb)", row))
+
+    async def contract_now(self, ref, script=None):
+        """contract() on a thread, kept for the day; the database asked three times"""
+        at = (script, tuple(ref))
+        cons = self.__dict__.setdefault("cons", {})
+        for n in range(3):
+            if at in cons:
+                return cons[at], None
+            try:
+                got, why = await asyncio.to_thread(self.contract, ref, script)
+                if got is not None:
+                    cons[at] = got
+                return got, why
+            except Exception as e:                               # noqa: BLE001
+                why = f"its contract could not be looked up ({type(e).__name__})"
+                await asyncio.sleep(0.5 * (n + 1))
+        return None, why
 
     def contract(self, ref, script=None):
         """the engine's contract → the broker's symbol from today's checked instrument map (None: not tradable — refused in words)"""
@@ -120,65 +169,346 @@ class Exec:
     def contract_of(self, tsym):
         """a broker symbol → its contract (today's instrument map) and the hub's instrument for its live price"""
         with self.pool.connection() as c:
-            r = c.execute(f"SELECT * FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND {self.col} = %s", (tsym,)).fetchone()
-        if not r:
-            return Contract(exch="NFO", tsym=tsym)
+            r = c.execute(f"SELECT * FROM live_instruments WHERE {self.col} = %s ORDER BY day DESC LIMIT 1", (tsym,)).fetchone()
+        if not r:                                                # (in no list: its exchange by the quant's own market, never "NFO" for a commodity)
+            return Contract(exch="MCX" if getattr(self.d, "mkt", "NSE") == "MCX" else "BFO" if self.d.idx in ("SENSEX", "BANKEX") else "NFO", tsym=tsym)
         hub = self.d.hub
         return Contract(exch=r["exch"], tsym=tsym, lot=int(r["noren_lot"] or r["lot"]) if r["exch"] == "MCX" else int(r["lot"]),
                         tick=float(r["tick"] or 0.05), freeze=freeze_units(r), inst=hub.by_fyers.get(r["fyers"]), label=r["fyers"] or tsym)
 
+    def snapshot(self):
+        """what this deployment holds at the broker now, as plain numbers"""
+        out = []
+        for (tno, k), r in sorted(self.real.items()):
+            L = self.desk.legs.get(r["key"])
+            if L is None or L.qty <= 0:
+                continue
+            out.append({"tno": tno, "k": k, "tsym": L.c.tsym, "side": L.side, "qty": int(L.qty), "avg": L.avg, "sl": L.sl_level, "tp": L.tp_level,
+                        **({"unwound": True} if r.get("unwound") else {}),
+                        **({"due": L.waits or "exit"} if getattr(L, "waits", None) or r["key"] in self.desk.waiting else {})})      # (its exit waits)
+        return out
+
+    def keep(self):
+        """the snapshot → the database, when it changed (never while the order book is unread: an empty list would forget what is held)"""
+        if not hasattr(self, "held0") or self.unread:
+            return
+        h = {"day": self.d.today.isoformat(), "start": self.held0.get("start") or [], "left": self.held0.get("left") or [], "legs": self.snapshot()}
+        cut = {x.split(":", 1)[1]: L.cut for x, L in sorted(self.desk.legs.items()) if x.startswith(f"{self.d.id}:") and getattr(L, "cut", 0)}
+        if cut:                                                   # closed by hand today (no order of Lens's shows it)
+            h["cut"] = cut
+        if self.unknown:
+            h["unknown"] = True
+        s = json.dumps(h, default=str, sort_keys=True)
+        if s == self._kept:
+            return
+        self._kept = s
+        self.later(lambda c: c.execute("UPDATE live_deployments SET held = %s::jsonb WHERE id = %s AND coalesce(held->>'day', '') <= %s", (s, self.d.id, h["day"])))
+
+    @staticmethod
+    def _of_day(o, day):
+        """is this order of `day`? (Noren's norentm "HH:MM:SS DD-MM-YYYY"; no time given → yes) — around midnight and before the broker's
+        morning reset the order book still shows the day before, whose trade numbers mean other trades today"""
+        t = str((getattr(o, "raw", None) or {}).get("norentm") or "")
+        d = t.split(" ")[-1]
+        return not (len(d) == 10 and d[2] == "-") or d == day.strftime("%d-%m-%Y")
+
     async def recover(self, failed=()):
         """a restart (owner: "if the server restarts, every live quant must start again properly"): what this deployment holds at the broker,
         rebuilt from its own tagged orders in today's order book — the filled entries, the exits, the stop / target orders still resting
-        (watched again); entry orders the restart interrupted are cancelled (the filled part is kept), an interrupted exit is finished"""
+        (watched again); entry orders the restart interrupted are cancelled (the filled part is kept), an interrupted exit is finished.
+        2026-12-26: + what it held when the day began (live_deployments.held: a position from an earlier day has no entry order today) less
+        what today's orders closed; each such leg is checked against the broker's positions before anything is sent for it (ensure). An order
+        book that cannot be read is NOT "nothing held": nothing is decided until it is read"""
         from .orders import Leg
         self.failed |= set(failed)
-        await self.desk.refresh_all()
+        self._first_failed |= set(failed)
         pre = f"{self.d.id}:"
+        days = self.desk.__dict__.setdefault("dep_day", {})
+        if days.get(self.d.id, self.d.today) != self.d.today:
+            self.desk.new_day(self.d.id)
+        days[self.d.id] = self.d.today
+        read = await self.desk.refresh_all()
+        for _ in range(2):
+            if read or self.desk.blocked or not self.in_session():
+                break
+            await asyncio.sleep(1.0)
+            read = await self.desk.refresh_all()
+        if not read:
+            if not self.unread:
+                self.log("recover", {"unread": True})
+                if self.in_session():
+                    self.alert("After a restart the broker's order book could not be read — Lens does not know yet what is held and takes no "
+                               "decision for this quant until it can (it keeps trying). Resting stop losses stay at the broker")
+            self.unread = True
+            return
+        self.unread = False
+        start = {(int(x["tno"]), int(x["k"])): x for x in self.held0.get("start") or []}
+        last = {(int(x["tno"]), int(x["k"])): x for x in self.held0.get("legs") or []}      # (the latest levels known: a trailed stop)
         by = {}
         for o in list(self.desk.book.values()):
+            if not self._of_day(o, self.d.today):
+                continue
             parts = (o.tag or "").split(":")
             if not o.tag.startswith(pre) or len(parts) < 4 or not parts[1].isdigit() or not parts[2].isdigit():
                 continue
             by.setdefault((int(parts[1]), int(parts[2])), []).append((parts[3], o))
         held, finish = [], []
+        # a leg the database says is held whose orders the book does not show (a shadow account's private book is gone after a restart)
+        for x in self.held0.get("legs") or []:
+            at = (int(x["tno"]), int(x["k"]))
+            if at not in start and not any(r.startswith("in") for r, _ in by.get(at, ())):
+                start[at] = x
+        if getattr(self.desk, "shadow", False) and not self.desk.b.pos:
+            for x in start.values():
+                self.desk.b.pos[x["tsym"]] = self.desk.b.pos.get(x["tsym"], 0) + (int(x["qty"]) if x["side"] == "B" else -int(x["qty"]))
+        for at in start:
+            by.setdefault(at, [])
         for (tno, k), xs in sorted(by.items()):
+            x0 = start.get((tno, k))
             ins = [o for r, o in xs if r.startswith("in")]
             fixes = [o for r, o in xs if r.startswith("fix")]          # 2026-12-13: an over-close bought / sold back (orders._undo)
             outs = [o for r, o in xs if not r.startswith("in") and not r.startswith("fix")]
             for o in ins + [o for r, o in xs if r.startswith("out")]:
                 if o.status == "open":                           # interrupted entries / exits: cancelled; an exit is done again below
                     await self.desk._cancel(o.oid)
-            await self.desk._wait([o.oid for o in ins + outs], 10)
-            n_in = sum(self.desk.book[o.oid].filled for o in ins)
+            await self.desk._wait([o.oid for o in ins + outs if o.status == "open" and not o.tag.split(":")[3].startswith(("sl", "tp"))], 10)
+            n_in = sum(self.desk.book[o.oid].filled for o in ins) + (int(x0["qty"]) if x0 else 0)
+            gen = lambda r: int(r.rsplit(".r", 1)[1]) if ".r" in r and r.rsplit(".r", 1)[1].isdigit() else 0           # noqa: E731
+            num = lambda r, w: int("".join(itertools.takewhile(str.isdigit, r[len(w):])) or 0)                         # noqa: E731
+            top = max([gen(r) for r, _ in xs] or [0])
             if not n_in:
+                if xs:                                           # nothing of it filled: its tags are used all the same (one tag is one order)
+                    L = Leg(self.key(tno, k), await asyncio.to_thread(self.contract_of, xs[0][1].tsym), ins[0].side if ins else "B", self.product)
+                    L.gen = top
+                    self.desk.legs[L.key] = L
                 continue
             n_out = sum(self.desk.book[o.oid].filled for o in outs) - sum(self.desk.book[o.oid].filled for o in fixes)
-            avg = sum(self.desk.book[o.oid].filled * (self.desk.book[o.oid].avg or 0) for o in ins) / n_in
+            # the price it was entered at: the LAST entry of this leg (a re-entry, a trade number used again) — not the average with the
+            # finished ones before it, whose stop loss would then be a wrong one (2026-12-26)
+            got = [(gen(r), self.desk.book[o.oid]) for r, o in xs if r.startswith("in") and self.desk.book[o.oid].filled]
+            last_in = [o for g, o in got if g == max(x for x, _ in got)]
+            avg = sum(o.filled * (o.avg or 0) for o in last_in) / sum(o.filled for o in last_in) if last_in else float(x0.get("avg") or 0)
             key = self.key(tno, k)
-            L = Leg(key, self.contract_of(ins[0].tsym), ins[0].side, self.product)
-            L.qty, L.avg = max(0, n_in - n_out), avg
-            L.gen = max([int(r.rsplit(".r", 1)[1]) for r, o in xs if ".r" in r and r.rsplit(".r", 1)[1].isdigit()] or [0])   # re-entries' tags
+            tsym, side = (ins[0].tsym, ins[0].side) if ins else (x0["tsym"], x0["side"])
+            L = Leg(key, await asyncio.to_thread(self.contract_of, tsym), side, self.product)
+            L.cut = int((self.held0.get("cut") or {}).get(f"{tno}:{k}") or 0)
+            L.qty, L.avg = max(0, n_in - n_out - L.cut), avg
+            L.gen = top                                          # re-entries' tags
             L.prot_n = sum(1 for r, o in xs if r.startswith("sl") or r.startswith("tp"))   # a stop placed again gets new tags
+            L.out_n = max([num(r, "out") + 1 for r, o in xs if r.startswith("out")] or [0])       # … and so does an exit, a close-back
+            L.fix_n = max([num(r, "fix") + 1 for r, o in xs if r.startswith("fix")] or [0])
             L.sl = [o.oid for r, o in xs if r.startswith("sl") and self.desk.book[o.oid].status == "open"]
             L.tp = [o.oid for r, o in xs if r.startswith("tp") and self.desk.book[o.oid].status == "open"]
             if L.sl:
                 L.sl_level = self.desk.book[L.sl[0]].trigger
             if L.tp:
                 L.tp_level = self.desk.book[L.tp[0]].price
+            for x in (last.get((tno, k)), x0):                   # its orders ended with the session: the last levels, not the first ones
+                if x:
+                    L.sl_level = L.sl_level if L.sl_level is not None else x.get("sl")
+                    L.tp_level = L.tp_level if L.tp_level is not None else x.get("tp")
             self.desk.legs[key] = L
+            self.desk.waiting.pop(key, None)                     # (an exit that waited for the deployment before this one: decided again)
+            if L.qty <= 0 and outs and (tno, k) not in self.d_out():
+                self.closed_meanwhile(tno, k, [self.desk.book[o.oid] for o in outs])
             self.real[(tno, k)] = {"qty": n_in, "avg": avg, "key": key, "state": "open" if L.qty > 0 else "closed",
-                                   "side": "buy" if ins[0].side == "B" else "sell"}
+                                   "side": "buy" if side == "B" else "sell", **({"check": True} if x0 and L.qty > 0 else {})}
+            back = bool((last.get((tno, k)) or {}).get("unwound"))        # it was going out because its trade was not taken: finished now
+            if back:
+                self.real[(tno, k)]["unwound"] = True
+            due = (last.get((tno, k)) or {}).get("due")          # its exit waited (the market closed / the account on hold): done now
+            if due:
+                self.real[(tno, k)]["due"] = due
             if L.qty > 0:
-                held.append(f"trade {tno} leg {k + 1}: {L.qty} × {L.c.tsym}" + (" (stop at the broker)" if L.sl else ""))
-                if any(r.startswith("out") for r, o in xs):
+                held.append((f"trade {tno} leg {k + 1}: " if tno else "from an earlier day: ") + f"{L.qty} × {L.c.tsym}"
+                            + (" (stop at the broker)" if L.sl else ""))
+                if back or due or any(r.startswith("out") for r, o in xs):
                     finish.append((tno, k))
         self.recovered = True
         self.log("recover", {"held": held, "finish": [list(x) for x in finish]})
+        self._drop_carry(start)
+        self.keep()
         if held:
             self.alert("After a restart Lens found at the broker: " + "; ".join(held))
         for tno, k in finish:
-            asyncio.create_task(self.exit_leg(tno, k, "an exit interrupted by a restart"))
+            self.go(self.exit_leg(tno, k, self.real[(tno, k)].get("due") or "an exit interrupted by a restart"))
+
+    def d_out(self):
+        """the legs the engine already knows to be out (its log, the watcher's events)"""
+        return ({(e[1], e[2]) for e in getattr(self.d, "seen", ()) if e[0] == "out"}
+                | {at for at, v in getattr(self.d, "ticks", {}).items() if any(e[1] in (2, 4, 5) for e in v)})
+
+    def closed_meanwhile(self, tno, k, outs):
+        """2026-12-26: its stop loss / target filled at the broker while Lens was not running — the engine is told, with the time and the price it
+        really went out at (before, the quant went on as if it still held: no new entry until its own exit, a wrong profit)"""
+        last = max((o for o in outs if o.filled), key=lambda o: str((o.raw or {}).get("norentm") or ""), default=None)
+        what = last.tag.split(":")[3][:2] if last is not None else ""
+        if what not in ("sl", "tp"):
+            return
+        try:
+            h, m = str((last.raw or {}).get("norentm") or "").split(" ")[0].split(":")[:2]
+            u = int(h) * 60 + int(m) - self.d.open_min
+        except (ValueError, IndexError):
+            u = None
+        self.engine_out(tno, k, 2 if what == "sl" else 4, last.avg, u)
+
+    def _drop_carry(self, start):
+        """the engine still holds a trade over the night of which nothing was left at the broker (its stop filled in the session's last
+        seconds, or its entry never filled): the quant is free for its next entry — kept, it would block it until the engine's own exit"""
+        ci = getattr(self.d, "carry_in", None)
+        if not ci or self.unknown or not self.held0 or any(at[0] == 0 for at in start) or any(e[1] == 0 for e in getattr(self.d, "seen", ())):
+            return
+        self.d.carry_in = None
+        self.later(lambda c: c.execute("UPDATE live_deployments SET state = state || '{\"carry\": null, \"carry_in\": null}'::jsonb WHERE id = %s", (self.d.id,)))
+        self.alert("The trade the quant held from an earlier day has nothing left at the broker (it was closed there, or never filled) — "
+                   "it is over; the quant looks for its next entry")
+
+    def in_session(self):
+        """is its market trading now? (not one price today = a holiday: the position book then says nothing)"""
+        from .hours import in_session
+        return in_session(getattr(self.d, "mkt", "NSE")) and getattr(self.d, "ever_priced", lambda: True)()
+
+    def holding(self):
+        """does it still hold — or possibly hold — anything at the broker that Lens is still working on?"""
+        return bool(getattr(self, "unread", False)) or any((r["state"] == "open" or r["state"] == "stuck" and r.get("again"))
+                                                          and getattr(self.desk.legs.get(r["key"]), "qty", 0) > 0 for r in self.real.values())
+
+    def engine_closed(self, tno, k):
+        """has the engine closed this leg (by the end of the last minute it stepped)?"""
+        run = getattr(self.d, "last_run", None)
+        L = self.leg(tno, k)
+        return L is not None and L.get("xg") is not None and L["xg"] <= (len(run.mk.days) - 1) * run.N + getattr(self.d, "last_t", 0) + 1
+
+    async def tend(self):
+        """every 2 s in the session (paper.commands), 2026-12-26 — what is held at the broker and what the quant wants are brought together again,
+        whatever went wrong on the way:
+          · an exit that could not be finished is tried again (AGAIN: bounded; the broker's position is read before every order);
+          · a leg the quant closed more than 10 s ago that nobody is closing goes out (its exit was lost: an error, a restart, a rebuild);
+          · a leg the desk counts as closed is closed here too;
+          · an intraday leg still held 45 s before the market closes goes out while orders are still taken."""
+        if self.unread or getattr(self, "recovered", False) or not self.in_session() or self.desk.blocked:
+            return
+        now = time.monotonic()
+        ending = self.ending()
+        for (tno, k), r in list(self.real.items()):
+            L, ev = self.desk.legs.get(r["key"]), self.pending.get((tno, k))
+            if L is not None and L.qty > 0 and r["key"] in self.desk.waiting and not L.busy and self.desk.takes(L.c.exch):
+                self.go(self.desk.waiting.pop(r["key"])())       # it waited for the open: out now
+                continue
+            if L is None or L.dead or L.busy or L.entering or (tno, k) in self.busy or r.get("check") or r["state"] == "closed" \
+                    or r["key"] in self.desk.waiting or ev is not None and not ev.is_set():
+                continue
+            if L.qty <= 0:
+                r["state"], r["exit"] = "closed", r.get("exit") or L.exit_avg
+                self.keep()
+                continue
+            if r["state"] == "stuck":
+                a = r.get("again")
+                g = r.get("gave_up")
+                if not a and g and getattr(self.desk, "resumes", 0) > g["resumes"]:
+                    # 2026-12-26 (case 53800): the exit was refused until Lens stopped the account; the owner pressed Resume orders — and the
+                    # position stayed there, nobody closing it. Resume = try again (the position is read first, the rounds are bounded)
+                    r["gave_up"], r["rounds"] = None, {}
+                    a = r["again"] = {"at": now, "n": 1, "why": g["why"]}
+                if a and now >= a["at"]:
+                    r["state"], L.stuck = "open", None
+                    self.go(self.exit_leg(tno, k, a["why"], a["n"]))
+                continue
+            if ending and not r.get("ended") and (not self.d.s["options"].get("positional") or self.last_day(tno, k)):
+                r["ended"] = True
+                self.go(self.exit_leg(tno, k, "the market is about to close"))
+            elif self.engine_closed(tno, k):
+                if now - r.setdefault("late", now) > 10:
+                    r.pop("late")
+                    self.go(self.exit_leg(tno, k, (self.leg(tno, k) or {}).get("reason") or "exit"))
+
+    def ending(self):
+        """is this the last moment of the session (ENDING_S)?"""
+        from . import hours
+        return 0 < hours.left(getattr(self.d, "mkt", "NSE")) <= ENDING_S
+
+    def last_day(self, tno, k):
+        """does this leg's contract expire today? (an option held over its expiry cannot be sold any more)"""
+        ref = (self.leg(tno, k) or {}).get("ref") or []
+        e = str(ref[1])[:10] if ref and ref[0] == "opt" else str(ref[2])[:10] if len(ref) > 2 else ""
+        return bool(e) and e <= self.d.today.isoformat()
+
+    async def ensure(self):
+        """every 2 s in the session (paper.commands), 2026-12-26: a leg known from the database — held from an earlier day — is compared with
+        the broker's positions; what is really held gets its stop again (DAY orders ended with yesterday's session) or, with the price already
+        past the stop (a gap), goes out at once. Waits while the account is signed out / on hold, and does it as soon as orders may go"""
+        if getattr(self, "_ensuring", False) or not self.in_session() or not getattr(self.desk, "ready", True):
+            return
+        self._ensuring = True
+        try:
+            if self.unread:
+                await self.recover(self._first_failed)
+                if self.unread:
+                    return
+            for x in self.held0.pop("left", None) or []:           # yesterday's legs no trade of the quant owns any more (an exit that failed)
+                self.alert(f"{x['qty']} × {x['tsym']} was still counted as held at the end of an earlier day, and no open trade owns it — Lens "
+                           "does nothing with it: check the broker and close it there if it is still open")
+            for (tno, k), r in list(self.real.items()):
+                if not r.get("check") or r["state"] != "open" or (tno, k) in self.busy or r["key"] in self.desk.waiting:
+                    continue
+                L = self.desk.legs.get(r["key"])
+                if L is None or L.qty <= 0:
+                    r.pop("check", None)
+                    continue
+                if self.desk.blocked:
+                    if not r.get("told"):
+                        r["told"] = True
+                        self.alert(f"{L.c.tsym} is held from an earlier day and has NO stop at the broker yet — {self.desk.blocked}. Lens places "
+                                   "it as soon as orders can go out")
+                    continue
+                got = (await self.desk.reconcile({})).get("got")     # (read without Desk.held: a session not renewed yet is no reason to
+                # (stop the account) · 2026-12-26 (case 302): with the other quants' legs the other way added back — one that sold the same contract
+                # made the account's net smaller, and this quant went on with a part of its position, or counted it as closed
+                mine = getattr(self.desk, "_mine", None)
+                have = None if got is None else mine(got, L) if mine else int(got.get(L.c.tsym, 0)) * (1 if L.side == "B" else -1)
+                if not r.get("check") or r["state"] != "open" or (tno, k) in self.busy:
+                    continue                                     # (its exit took over while the positions were read: no stop beside it)
+                if have is None:
+                    r["unread"] = r.get("unread", 0) + 1
+                    if r["unread"] == 5:
+                        self.alert(f"{L.c.tsym} is held from an earlier day, but the broker's positions cannot be read — no stop is placed "
+                                   "until they can. Check the broker")
+                    continue
+                if have <= 0:                                    # read again before it is believed (a position book still being prepared)
+                    r["zero"] = r.get("zero", 0) + 1
+                    if r["zero"] < 5:
+                        continue
+                    for oid in list(L.sl + L.tp):                 # its stop placed earlier today would open a new position (cases 21745, 22207)
+                        await self.desk._cancel(oid)
+                    L.cut, L.sl, L.tp = getattr(L, "cut", 0) + L.qty, [], []
+                    L.qty, r["state"] = 0, "closed"
+                    r.pop("check", None)
+                    self.event("closed_by_hand", {"tno": tno, "k": k, "key": r["key"]})
+                    self.alert(f"{L.c.tsym}, held from an earlier day, is not at the broker any more — counted as closed, nothing is sent")
+                    if not any(t == 0 and x["state"] == "open" for (t, _), x in self.real.items()):
+                        self._drop_carry(())
+                    continue
+                if have < L.qty:
+                    self.alert(f"{L.c.tsym}: {L.qty} were held from an earlier day, the broker has {have} — Lens goes on with {have}")
+                    L.cut = getattr(L, "cut", 0) + L.qty - have
+                    L.qty = have
+                    if L.sl or L.tp:
+                        await self.desk._trim(L)
+                r.pop("check", None)
+                if r.get("due"):                                  # (its exit goes out now: no stop on top)
+                    continue
+                sl, tp = L.sl_level, L.tp_level
+                px, d = self.desk.ltp(L.c), 1 if L.side == "B" else -1
+                if sl is not None and px and d * (px - sl) <= 0 and not self.desk.protected(r["key"])[0]:
+                    # opened past the stop: a stop order would be refused — out now
+                    await self.exit_leg(tno, k, "stop loss (the price opened past it)")
+                    if r["state"] == "closed" and r.get("exit") and not any(e[1] in (2, 4) for e in self.d.ticks.get((tno, k), ())):
+                        self.engine_out(tno, k, 2, r["exit"])
+                elif self.s.get("sl_at_broker", True) and (sl is not None or tp is not None):
+                    await self.desk.protect(r["key"], sl, tp, self.s)
+            self.keep()
+        finally:
+            self._ensuring = False
 
     async def settle(self, t):
         """the first step after a restart: the engine and the broker agree — a leg the engine has closed meanwhile goes out, a held leg
@@ -195,46 +525,76 @@ class Exec:
                 r = self.real.get((tno, k))
                 closed = L["xg"] is not None and L["xg"] <= D + t + 1
                 if r is None:
+                    if L["eg"] < D and any(t == tno for t, _ in self.real):
+                        continue                                  # (another leg of it is held: this one was closed there, or never filled)
+                    if not closed and L["eg"] < D and tno not in self.failed:
+                        self.failed.add(tno)
+                        self.alert(f"The quant holds a trade from an earlier day ({L.get('desc')}), but Lens has no record of it at the broker — "
+                                   "nothing is sent for it: check the broker")
                     if not closed and tno not in self.failed and L["eg"] >= D:
                         self.failed.add(tno)
                         self.alert(f"Trade {tno} leg {k + 1} was decided but has no order at the broker (a restart) — not taken")
                     continue
-                if r["state"] != "open":
+                if r["state"] != "open" or (tno, k) in self.busy:
                     continue
                 if closed:
                     await self.exit_leg(tno, k, L.get("reason") or "exit (after a restart)")
+                elif r.get("check"):                              # held from an earlier day: ensure compares it with the broker first
+                    continue
                 elif self.s.get("sl_at_broker", True) and not any(self.desk.protected(r["key"])):
                     DL = self.desk.legs.get(r["key"])
                     have = await self.desk.held(DL) if DL else None
-                    if DL and have is not None and have < DL.qty:          # closed (partly) by hand while Lens was down: never a stop for
+                    if DL and have is not None and have < DL.qty and not DL.busy:          # closed (partly) by hand while Lens was down: never a stop for
+                        DL.cut = getattr(DL, "cut", 0) + DL.qty - max(0, have)
                         DL.qty = max(0, have)                              # more than the account holds — it could open a short
                         if DL.qty == 0:
                             r["state"] = "closed"
                             self.alert(f"Trade {tno} leg {k + 1}: closed at the broker while Lens was restarting — not sent again")
                             continue
                     sl, tp = self.levels(L, r["avg"])
-                    if any(e[1] == 1 for e in self.d.ticks.get((tno, k), ())):
+                    if L.get("trails") or any(e[1] == 1 for e in self.d.ticks.get((tno, k), ())):     # (trailed today, or on an earlier day)
                         sl = L["sl"]
                     await self.desk.protect(r["key"], sl, tp, self.s)
 
     async def on_step(self, st):
         """after a step: its new decisions → orders"""
+        if getattr(self, "unread", False):                        # what is held is not known yet: settle does it all once the book is read
+            return
         if getattr(self, "recovered", False):
             await self.settle(st.get("minute", 0))
         new = [tuple(e) for e in st.get("new") or []]
         ins = [e for e in new if e[0] == "in" and e[1] not in self.failed]
         outs = [e for e in new if e[0] == "out"]
-        for tno in sorted({e[1] for e in ins}):
-            legs = [e for e in ins if e[1] == tno]
-            if self.s.get("margin_seq", True):                   # buy legs first: the sold legs then need less margin
-                legs.sort(key=lambda e: 0 if e[5] == "buy" else 1)
-            await self.enter_trade(tno, legs)
-        for e in outs:
-            await self.exit_leg(e[1], e[2], e[5])
+        for e in ins:                                            # (an exit of the same step waits for its own entry)
+            self.pending[(e[1], e[2])] = asyncio.Event()
+        # 2026-12-26: the exits first, the legs of a trade together (the sold ones before the bought ones: their margin). Before, an exit waited until
+        # the entries of the same step were done (up to minutes), and the second leg until the first was out
+        out = self.go(self.exit_legs(outs)) if outs else None
+        if out is not None and ins:
+            await asyncio.wait({out}, timeout=3.0)
+        try:
+            for tno in sorted({e[1] for e in ins}):
+                legs = [e for e in ins if e[1] == tno]
+                if self.s.get("margin_seq", True):               # buy legs first: the sold legs then need less margin
+                    legs.sort(key=lambda e: 0 if e[5] == "buy" else 1)
+                await self.enter_trade(tno, legs)
+        finally:
+            for e in ins:
+                self.pending[(e[1], e[2])].set()
+        if out is not None:
+            await asyncio.wait({out})
+        self.keep()
+
+    async def exit_legs(self, outs):
+        sold = [e for e in outs if (self.real.get((e[1], e[2])) or {}).get("side") == "sell"]
+        for es in (sold, [e for e in outs if e not in sold]):
+            if es:
+                await asyncio.gather(*(self.exit_leg(e[1], e[2], e[5]) for e in es))
 
     async def enter_trade(self, tno, legs):
         for e in legs:
-            self.pending.setdefault((tno, e[2]), asyncio.Event())
+            if (tno, e[2]) not in self.pending or self.pending[(tno, e[2])].is_set():      # (a trade number used again: its own new wait)
+                self.pending[(tno, e[2])] = asyncio.Event()
         try:
             await self._enter_trade(tno, legs)
         finally:
@@ -244,11 +604,13 @@ class Exec:
     async def _enter_trade(self, tno, legs):
         done = []
         first = not any(t2 == tno for t2, _ in self.real)         # the trade's own entry (not an adjustment's new leg or a re-entry)
+        if first and await self._still_held(tno, int(legs[0][3])):
+            return
         for e in legs:
             _, _, k, _, ref_s, action, qty, _px = e[:8]
             ref = parse_ref(ref_s)
             L = self.leg(tno, k)
-            c, why = self.contract(ref, (L or {}).get("script")) if ref else (None, "no contract")
+            c, why = await self.contract_now(ref, (L or {}).get("script")) if ref else (None, "no contract")
             why2, by_desk = why, False
             if c is None:
                 self.alert(f"Trade {tno} leg {k + 1}: {why}")
@@ -265,9 +627,12 @@ class Exec:
                     self.real[(tno, k)] = {"qty": n, "avg": avg, "key": key, "state": "open", "side": action}
                     if n < bq:
                         self.alert(f"Trade {tno} leg {k + 1}: {why2} — Lens holds the {n} that filled")
+                    self.keep()
                     if self.s.get("sl_at_broker", True) and L is not None:
                         sl, tp = self.levels(L, avg)
                         await self.desk.protect(key, sl, tp, self.s)
+                        self.keep()
+                    await self._watch_now()
                     done.append((k, key))
                 else:
                     self.alert(f"Trade {tno} leg {k + 1}: not filled — {why2}")
@@ -275,11 +640,10 @@ class Exec:
                 self.failed.add(tno)
                 self.not_placed = getattr(self, "not_placed", 0) + 1
                 if self.s.get("squareoff_on_fail", True):
-                    for k2, key2 in done:                        # the trade is not taken: what filled goes out again
-                        await self.desk.exit(key2, self.s, "an entry leg failed")
-                        L2 = self.desk.legs.get(key2)
-                        self.real[(tno, k2)]["state"] = "stuck" if L2 is not None and L2.qty > 0 else "closed"
-                        self.real[(tno, k2)]["unwound"] = True   # (the run page: squared off because the trade was not taken)
+                    for k2, _ in done:                           # the trade is not taken: what filled goes out again — like any exit (2026-12-26,
+                        self.real[(tno, k2)]["unwound"] = True   # cases 20239, 21371: refused / on hold it was given up for good). unwound: the
+                        self.keep()                              # run page says why it went out, and a restart finishes it
+                        await self.exit_leg(tno, k2, "an entry leg failed", inside=True)
                 no = self._wait_next(tno, int(e[3]), first, by_desk, done)
                 if no is None:                                   # 2026-12-15 (owner): not stopped for the day — the next entry from the next minute
                     self._void(tno, int(e[3]), why2)
@@ -296,6 +660,50 @@ class Exec:
                     self.d.day_stop = getattr(self.d, "last_t", 0)
                     self.d.day_stop_why = f"No new trades today: trade {tno} was not taken ({no})"
                 return
+
+    async def _still_held(self, tno, em):
+        """2026-12-26 (the audit, case 46): an earlier trade of this quant is over for the engine but not at the broker (its exit still works, waits
+        for a sign-in, was refused …) — a new trade on top would hold twice what the quant asks for. Its exit gets 20 seconds; still held → this
+        entry is not taken, the quant looks for its next one (→ True)"""
+        def left():
+            out = []
+            for (t2, k2), r in self.real.items():
+                L = self.desk.legs.get(r["key"])
+                if t2 != tno and L is not None and L.qty > 0 and (r["state"] == "stuck" or (t2, k2) in self.busy or L.waits or r.get("due") or self.engine_closed(t2, k2)):
+                    out.append(f"{L.qty} × {L.c.tsym}")
+            return out
+        for _ in range(40):
+            if not left():
+                return False
+            await asyncio.sleep(0.5)
+        what = ", ".join(left())
+        if not what:
+            return False
+        if getattr(self, "_told_held", None) != what:
+            self._told_held = what
+            over = any(r["state"] == "stuck" and not r.get("again") and getattr(self.desk.legs.get(r["key"]), "qty", 0) > 0
+                       for (t2, _), r in self.real.items() if t2 != tno)
+            self.alert(f"Trade {tno} was not taken: {what} of an earlier trade is still held at the broker, and Lens never opens a second position on top. "
+                       + ("Lens could not close the earlier one and is not trying any more: check the broker and close it there"
+                          if over else "Lens goes on closing the earlier one") + "; the quant looks for its next entry after that")
+        run = getattr(self.d, "last_run", None)
+        if run is not None and tno in run._trs:
+            self._void(tno, em, f"{what} of an earlier trade is still held", count=False)
+        else:
+            self.failed.add(tno)
+        return True
+
+    async def _watch_now(self):
+        """the leg that just filled is watched from now (paper.Deployment.arm_filled)"""
+        arm = getattr(self.d, "arm_filled", None)
+        for _ in range(20 if arm else 0):
+            rows = arm()
+            if rows is not None:
+                for kind, det in rows:
+                    self.event(kind, det)
+                await self.on_ticks(rows)
+                return
+            await asyncio.sleep(0.25)
 
     def _wait_next(self, tno, em, first, by_desk, done):
         """2026-12-15 (owner, his live CRUDEOILM at Shoonya: three entries refused for margin, then "no new trades today"): "if the live entry
@@ -327,14 +735,14 @@ class Exec:
             return "Lens is not sure what the account holds for it — check the broker"
         return None
 
-    def _void(self, tno, em, why):
+    def _void(self, tno, em, why, count=True):
         """the trade not taken is dropped from today's replay: its signal minute (em - 1) no longer enters its case (paper.apply_voids, at the
         next step) — the deployment looks for its next entry from the next minute. Its trade number is free again (the next trade gets it)."""
         from .hours import now_ist
         n = now_ist()
         upto = n.hour * 60 + n.minute - self.d.open_min
         ci = self.d.last_run._trs[tno].get("ci")
-        self.voids += 1
+        self.voids += int(count)
         self.failed.discard(tno)
         for x in [x for x in self.real if x[0] == tno]:
             del self.real[x]
@@ -343,16 +751,28 @@ class Exec:
         self.d.void_q.append((em - 1, ci, tno, upto))
         self.event("live_failed", {"tno": tno, "t": em - 1, "void": True, "case": ci, "upto": upto, "why": why})
 
-    async def exit_leg(self, tno, k, why):
-        ev = self.pending.get((tno, k))
+    async def exit_leg(self, tno, k, why, again=0, inside=False):
+        """one leg out at the broker (again = the rounds made before: tend; inside = called by its own trade's entry: nothing to wait for)"""
+        ev = None if inside else self.pending.get((tno, k))
         if ev is not None and not ev.is_set():                    # its entry is still working: the exit follows it
-            await ev.wait()
+            try:
+                await asyncio.wait_for(ev.wait(), 600)
+            except asyncio.TimeoutError:                         # (never for ever: what is held goes out all the same)
+                pass
         r = self.real.get((tno, k))
+        for _ in range(24):                                       # held from an earlier day: first compared with the broker (ensure, ≤ 12 s)
+            if not r or not r.get("check") or r["state"] != "open" or self.desk.blocked or not self.in_session():
+                break
+            await asyncio.sleep(0.5)
         if not r or r["state"] != "open" or (tno, k) in self.busy:
             return
         self.busy.add((tno, k))
         try:
-            n, avg = await self.desk.exit(r["key"], self.s, why)
+            if not again:
+                r["rounds"] = {}
+            rounds = r.setdefault("rounds", {})                   # {the kind of reason: how many rounds ended with it}
+            n, avg = await self.desk.exit(r["key"], self.s, why, again=again, more=True,
+                                          wide=sum(x for q, x in rounds.items() if AGAIN[q][1] is not None))
             L = self.desk.legs.get(r["key"])
             if L is not None and L.qty > 0 and getattr(L, "waits", None):
                 # the account is on hold / signed out: nothing was touched (the stop rests) — the exit is done again on Resume
@@ -360,12 +780,29 @@ class Exec:
                 self.event("exit_waits", {"tno": tno, "k": k, "key": r["key"], "why": why, "left": L.qty})
             elif L is not None and L.qty > 0:
                 # 2026-12-14: Lens stopped trying (closed by hand, refused, a safety limit …) — never tried again by a later step or tick
+                # 2026-12-26: … unless the reason is one that passes (AGAIN): then tend tries again, a bounded number of times
+                # (case 53800: each kind has its own count — two rounds waiting for a cancel used up the three of a refused exit)
+                kind = getattr(L, "kind", None)
+                wait, most = AGAIN.get(kind) or (0, 0)
+                n2 = again + 1
+                if wait:
+                    rounds[kind] = rounds.get(kind, 0) + 1
                 r["state"], r["exit"] = "stuck", avg
-                self.event("exit_stopped", {"tno": tno, "k": k, "key": r["key"], "why": L.stuck, "left": L.qty})
+                r.pop("check", None)                             # (case 54987: ensure looks after open legs only, tend skipped one still to be compared —
+                # nobody closed it. The exit reads the position itself before every order)
+                r["again"] = {"at": time.monotonic() + wait, "n": n2, "why": why} if wait and (most is None or rounds[kind] < most) and not L.dead else None
+                # given up: the owner's Resume orders gives it a fresh, equally bounded set of rounds (tend)
+                r["gave_up"] = {"resumes": getattr(self.desk, "resumes", 0), "why": why} if wait and not r["again"] and not L.dead else None
+                self.event("exit_stopped", {"tno": tno, "k": k, "key": r["key"], "why": L.stuck, "left": L.qty, "again": bool(r["again"])})
+                if again and not r["again"]:
+                    self.alert(f"Trade {tno} leg {k + 1}: {L.qty} × {L.c.tsym} could not be closed after {n2} rounds ({L.stuck}) — Lens stops trying now. "
+                               "Check the broker and close it there")
             else:
                 r["state"], r["exit"] = "closed", avg
+                r.pop("again", None)
         finally:
             self.busy.discard((tno, k))
+            self.keep()
 
     async def square_leg(self, tno, k):
         """owner 2026-12-14 ("a square off button for each leg"): this leg closed now at the broker (bounded, the position read first — Desk.exit),
@@ -386,6 +823,7 @@ class Exec:
         if r["state"] == "stuck" and DL is not None:
             DL.stuck = None
             r["state"] = "open"
+            r.pop("again", None)
         await self.exit_leg(tno, k, "squared off by you")
         r = self.real.get((tno, k)) or {}
         DL = self.desk.legs.get(r.get("key"))
@@ -413,35 +851,47 @@ class Exec:
             ps, pt = self.desk.protected(r["key"]) if self.s.get("sl_at_broker", True) else (False, False)
             if det["kind"] == 1 and ps and det.get("sl") is not None:
                 await self.desk.move_sl(r["key"], det["sl"], self.s)  # (the watcher holds the traded levels: its stop is the broker's)
+                self.keep()
             elif det["kind"] in (2, 4):
                 # the touched level's own order rests at the broker → give it a moment (chase); none → out at once (2026-12-14: the target is
                 # watched by Lens while the stop rests — Desk.protect — so a touched target waited 3 s for an order that was never sent)
                 if ps if det["kind"] == 2 else pt:
-                    asyncio.create_task(self.chase(tno, k, r))
+                    self.go(self.chase(tno, k, r))
                 else:
-                    asyncio.create_task(self.exit_leg(tno, k, "stop loss" if det["kind"] == 2 else "take profit"))
+                    self.go(self.exit_leg(tno, k, "stop loss" if det["kind"] == 2 else "take profit"))
 
     async def chase(self, tno, k, r):
         """the stop / target was touched: the broker's order should fill — if it does not (a stop-limit jumped over its limit), Lens takes
         the leg out; either way the leg is closed here once the broker holds nothing of it"""
-        await self.desk.ensure_out(r["key"], self.s)
+        if await self.desk.not_out(r["key"]):
+            await self.exit_leg(tno, k, "stop loss (chased)")
+            return
         L = self.desk.legs.get(r["key"])
         if L is not None and L.qty == 0 and r["state"] == "open":
             r["state"], r["exit"] = "closed", L.exit_avg
+            self.keep()
+
+    def engine_out(self, tno, k, kind, avg, u=None):
+        """a leg that went out at the broker → the engine closes it there too (2 = stop, 4 = target). In the session's last seconds no step
+        follows any more: its exit is logged here"""
+        from .hours import now_ist
+        n = now_ist()
+        u = n.hour * 60 + n.minute - self.d.open_min if u is None else u
+        self.d.ticks.setdefault((tno, k), []).append((u, kind, float(avg or 0), float("nan"), 0.0, 0))
+        self.event("tick", {"tno": tno, "k": k, "u": u, "kind": kind, "price": float(avg or 0), "sl": None, "best": 0.0, "trails": 0,
+                            "ts": int(n.timestamp()), "broker": True})
+        last = {"NSE": 375, "MCX": 895}.get(getattr(self.d, "mkt", "NSE"), 375)
+        if u >= last:
+            self.event("paper_out", {"e": ["out", tno, k, last - 1, round(float(avg or 0), 4), "stop loss" if kind == 2 else "take profit"], "tick": True})
 
     def protect_filled(self, key, which, qty, avg):
         """the broker's stop / target filled (orders.Desk.on_protect) → the engine closes the leg there too"""
         for (tno, k), r in self.real.items():
-            if r["key"] == key and r["state"] == "open":
+            if r["key"] == key and r["state"] in ("open", "stuck"):
                 r["state"], r["exit"] = "closed", avg
-                from .hours import now_ist
-                n = now_ist()
-                u = n.hour * 60 + n.minute - self.d.open_min
-                kind = 2 if which == "sl" else 4
-                self.d.ticks.setdefault((tno, k), []).append((u, kind, float(avg or 0), float("nan"), 0.0, 0))
-                self.event("tick", {"tno": tno, "k": k, "u": u, "kind": kind, "price": float(avg or 0), "sl": None, "best": 0.0, "trails": 0,
-                                    "ts": int(n.timestamp()), "broker": True})
+                self.engine_out(tno, k, 2 if which == "sl" else 4, avg)
                 self.log("fill", {"tno": tno, "k": k, "which": which, "qty": qty, "avg": avg})
+        self.keep()
 
     def adopted(self, key, qty):
         """2026-12-14: an order of this deployment whose answer was lost turned up at the broker and filled (orders.Desk.on_adopted) — the
@@ -456,25 +906,35 @@ class Exec:
         if str(dep) != str(self.d.id) or L is None:
             return
         r = self.real.get((tno, k))
-        if r is not None and r["state"] == "open":
+        if r is not None and r["state"] in ("open", "stuck"):
             r["qty"] = qty
+            if qty <= 0 and (tno, k) not in self.busy:           # the rest of its exit filled
+                r["state"], r["exit"] = "closed", L.exit_avg or r.get("exit")
+            self.keep()
             return
         if qty <= 0:
             return
         self.real[(tno, k)] = {"qty": qty, "avg": L.avg, "key": key, "state": "open", "side": "buy" if L.side == "B" else "sell"}
+        self.keep()
         self.alert(f"Trade {tno} leg {k + 1}: a lost entry order DID fill at the broker ({qty} held)"
                    + (" — squared off, as the trade was not taken" if self.s.get("squareoff_on_fail", True) and tno in self.failed else ""))
         if self.s.get("squareoff_on_fail", True) and tno in self.failed:
-            asyncio.get_running_loop().create_task(self.exit_leg(tno, k, "a lost entry order filled after the trade was not taken"))
+            self.go(self.exit_leg(tno, k, "a lost entry order filled after the trade was not taken"))
 
     def closed_by_hand(self, keys):
         """the desk found these legs closed at the broker (not by Lens): the deployment counts them closed — the engine's own exit later sends
         nothing (the desk holds 0)"""
         for (tno, k), r in self.real.items():
-            if r["key"] in keys and r["state"] == "open":
+            if r["key"] in keys and r["state"] in ("open", "stuck"):
                 r["state"] = "closed"
                 self.event("closed_by_hand", {"tno": tno, "k": k, "key": r["key"]})
-                self.alert(f"Trade {tno} leg {k + 1}: closed at the broker by hand — Lens cancelled its stop / target and sends no exit")
+                L = self.desk.legs.get(r["key"])
+                n = getattr(L, "other", 0) if L is not None else 0
+                self.alert(f"Trade {tno} leg {k + 1}: closed at the broker by hand — Lens cancelled its stop / target and sends no exit" if not n else
+                           f"Trade {tno} leg {k + 1}: the account now holds {n} × {L.c.tsym} the OTHER way — closed by hand, or you hold this contract "
+                           "yourself in the opposite direction (the broker nets the two). Lens counts its leg as closed, cancelled its stop / target and "
+                           f"sends no exit. Check the broker: what is left there is yours to manage")
+        self.keep()
 
     def expected(self):
         """{broker symbol: net quantity} Lens holds on this account for this deployment"""

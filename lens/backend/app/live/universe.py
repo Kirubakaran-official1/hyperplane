@@ -64,13 +64,31 @@ def _mcx_tokens():
     return _list("MCX_COM")
 
 
+def held_contracts(c):
+    """the contracts the live quants hold over the night (positional) → [(script, ref)]. 2026-12-26: the list holds the strikes around the last
+    close — after a big move a held contract fell out of it, and Lens had no price for its stop, its trail and its exit"""
+    out = []
+    for r in c.execute("SELECT strategy->>'index' AS idx, state->'carry' AS carry FROM live_deployments WHERE status IN ('running', 'paused', 'stopping') "
+                       "AND jsonb_typeof(state->'carry') = 'object'").fetchall():
+        for L in r["carry"].get("legs") or []:
+            x = (L.get("script") or r["idx"], L.get("ref"))
+            if L.get("open") and x[1] and x not in out:
+                out.append(x)
+    return out
+
+
 def build(c, day=None):
     """→ list of instruments [{i, key, label, under, kind, expiry, strike, cp, fyers, dhan_seg, dhan_id}]"""
     day = day or datetime.now(fy.IST).date()
     mday = c.execute("SELECT max(day) AS d FROM live_instruments WHERE day <= %s", (day,)).fetchone()["d"]
     out = []
 
+    have = set()
+
     def add(key, label, under, kind, fyers, seg, sid, expiry=None, strike=None, cp=None):
+        if key in have:
+            return
+        have.add(key)
         out.append({"i": len(out), "key": key, "label": label, "under": under, "kind": kind, "expiry": expiry.isoformat() if expiry else None,
                     "strike": strike, "cp": cp, "fyers": fyers, "dhan_seg": seg, "dhan_id": sid})
 
@@ -138,6 +156,16 @@ def build(c, day=None):
         for k in MCX_OPTS:
             if k in fy.INDICES:
                 near_opts(k, MCX_WIDTH, "MCX")
+        for under, ref in held_contracts(c):                     # (before the stocks: never cut by the limit)
+            opt = ref[0] == "opt"
+            r = c.execute("SELECT * FROM live_instruments WHERE day = %s AND underlying = %s AND kind = %s AND expiry = %s"
+                          + (" AND strike = %s AND cp = %s" if opt else "") + " LIMIT 1",
+                          (mday, under, "OPT" if opt else "FUT", str(ref[1] if opt else ref[2])[:10]) + ((float(ref[2]), ref[3]) if opt else ())).fetchone()
+            if r and r["fyers"]:
+                mcx, idx = r["exch"] == "MCX", under in INDEX_DHAN
+                add(f"{r['exch']}:{r['token']}", f"{under} {r['expiry']:%d %b} {r['strike']:g} {r['cp']}" if opt else f"{under} FUT {r['expiry']:%d %b}",
+                    under, ("MOPT" if mcx else "OPT" if idx else "SOPT") if opt else ("MCX" if mcx else "FUT" if idx else "SFUT"), r["fyers"],
+                    DHAN_SEG[r["exch"]], r["token"], r["expiry"], r["strike"] if opt else None, r["cp"] if opt else None)
         try:
             eq = _eq_tokens()
         except Exception:                                        # noqa: BLE001

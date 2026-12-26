@@ -97,6 +97,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
                 ok, why = False, "its worst year is worse than before"
         if row is not None:
             st.update(_brief(row, yr))
+            st["_q"] = copy.deepcopy(q)                            # (plain.py works it out at the quant page's own slippage, then takes it out)
         st["kept"], st["text"] = ok, "Kept" if ok else f"Not kept — {why}"
         stages.append(st)
         if ok:

@@ -750,6 +750,15 @@ def optimise_job(c, r, t0):
         res = optimise.run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, resume=resume, save=save, spent=spent,
                            sweep_resume=sweep_resume)
     res["summary"]["cores"] = cores
+    try:                                                          # the comparison at the slippage of the quant's own page too (engine/plain.py, 2026-12-26)
+        from . import plain
+        q0 = c.execute("SELECT strategy FROM lens_quants WHERE id = %s", (r["quant_id"],)).fetchone()
+        if q0 and not cf:
+            res["plain"] = plain.attach(job, res, mk, lot, plain._of(q0["strategy"]))
+    except Exception:                                             # noqa: BLE001 — the result itself is never lost for it
+        traceback.print_exc()
+    for st in (res.get("steps") or {}).get("stages") or []:
+        st.pop("_q", None)
     sm = res["summary"]
     ms = int((time.monotonic() - t0) * 1000)
     secs = round(ms / 1000)

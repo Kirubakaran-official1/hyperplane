@@ -335,7 +335,9 @@ class Run:
         # Exit when and the adjustments: all minutes at once, unless they read a leg's numbers (then minute by minute: None)
         self.exit = [cond(c["exit"]) if c["exit"] and not reads_legs(c["exit"]) else None for c in strat["cases"]]
         self.adj = [[None if reads_legs(a["when"]) else cond(a["when"]) for a in c.get("adjustments") or []] for c in strat["cases"]]
-        self.adj_touch = [[touches(a["when"]) for a in c.get("adjustments") or []] for c in strat["cases"]]      # (checked inside the minute)
+        # (checked inside the minute) — the BACKTEST only. Lens Live, owner 2026-12-26: "quick exit: condition based: wait for the minute end for
+        # the close, if the condition met exit" — a leg's profit / loss / price is read on the minute's close there, never on its low / high
+        self.adj_touch = [[frozenset() if live is not None else touches(a["when"]) for a in c.get("adjustments") or []] for c in strat["cases"]]
         # owner 2026-11-25 ("BN 3N - 1 live"): Quantman reads the time of day as a minute starts and fills such an order at that minute's first
         # price (its "time = 15:14" exits: the 15:14 open, 17 of 20) — an order a condition makes only because of the clock fills at the next
         # minute's open; an order on a candle's close, at that close. The same conditions read with the time of day one minute earlier tell the
@@ -1311,7 +1313,9 @@ class Run:
             L["eg"] = pos.get(x["e_day"], -1) * N + x["e_min"]
             L["xg"] = pos.get(x["x_day"], -1) * N + x["x_min"] if x.get("x_day") else None
             L["s"], L["last"] = {}, x["last"]
-            L["series"] = np.array([[np.nan, np.nan, np.nan, x["last"]]], np.float32)
+            # (a whole day's shape: roll() gives an open leg today's minutes; a leg already closed on an earlier day keeps this one, and the Rust
+            # kernel reads every leg's day — one row made each minute of the next day fail when one of two legs was closed (2026-12-26))
+            L["series"] = np.full((N, 4), np.nan, np.float32)
             L.setdefault("trails", 0)
             L.setdefault("re", 0)
             L.setdefault("re_left", 0)

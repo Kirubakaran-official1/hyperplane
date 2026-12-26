@@ -31,6 +31,10 @@ class Disconnected(Exception):
     pass
 
 
+QUIET_S = 45                    # prices came and then nothing for this long while a market trades → a new connection (2026-12-26: a line that
+#                                 broke without a word stayed "connected" for the rest of the day)
+
+
 def _ts(ltt):
     """Dhan's last-trade time → epoch seconds (it may come as IST clock seconds: then it is 5½ h ahead of the real epoch)"""
     if ltt > time.time() + 3600:
@@ -46,7 +50,12 @@ async def run(hub, stop):
             hub.state("dhan", "off", hours.why_off(hub.markets))
             await asyncio.sleep(30)
             continue
-        cr = await asyncio.to_thread(creds)
+        try:
+            cr = await asyncio.to_thread(creds)
+        except Exception as e:                                   # noqa: BLE001 — the database away: asked again
+            hub.state("dhan", "reconnecting", f"its settings could not be read ({type(e).__name__})")
+            await asyncio.sleep(5)
+            continue
         if not cr:
             hub.state("dhan", "off", "Dhan is not set up, or Paused")
             await asyncio.sleep(30)
@@ -63,12 +72,16 @@ async def run(hub, stop):
                 hub.feed["dhan"]["subscribed"] = len(subs)
                 hub.state("dhan", "connected")
                 backoff = 2
-                last_ts = {}
+                last_ts, got = {}, 0.0
                 while not stop.is_set():
                     try:
-                        msg = await asyncio.wait_for(ws.recv(), 30)
+                        msg = await asyncio.wait_for(ws.recv(), 10)
                     except asyncio.TimeoutError:
                         msg = None
+                    if msg is not None:
+                        got = time.time()
+                    elif got and time.time() - got > QUIET_S and any(hours.in_session(m) for m in hub.markets):
+                        raise ConnectionError(f"no prices for {QUIET_S} s — connecting again")
                     if not hours.feeds_on(hub.markets):          # the day's last session ended: close the socket
                         hub.state("dhan", "off", hours.why_off(hub.markets))
                         break

@@ -5716,3 +5716,99 @@ Core VERSION **35** (`lc_version()` = `engine/core.py VERSION`).
   `qmnew.sh` (the four Quantman comparisons, installed image against new). `better_unit` 2 and `opt_unit` 1 fail as before (outdated tests).
   Results: 18 stored grids row for row the same (old image = new), the four Quantman comparisons identical, a mutation paused twice = the straight run in every
   result field, the adjustment research and the mutation all on Rust. `gm_cmp.py` now counts Python's None and Rust's NaN (over the trade limit) as the same answer.
+
+## 2026-12-26 (evening): Lens Live — a positional trade held over a restart, quick exits at the minute's close
+Owner: "check what happens if I restart with a positional trade held, in market hours and out of the market hours … strengthen the live trading … create the proper test cases".
+- **When each exit fires** (owner's rule): stop loss, trail and target any time inside the minute, on live prices · Exit when on the minute's close, live = backtest ·
+  **Quick exit** (an adjustment reading a leg's profit / loss / price): live waits for the minute's end and reads the CLOSE (`Run.adj_touch` empty when `live is not None`),
+  the backtest reads the minute's low / high and closes there (Qubit). So a loss-based quick exit is a little worse in the backtest than live, but a PROFIT-based one is
+  BETTER in the backtest (it closes at the minute's high; live needs a close there and may not get one).
+- **What is held is in the database**: `live_deployments.held` {day, start, left, legs[, unknown]}, written by `Exec.keep()` at every change. The broker's order book holds only
+  today's orders, so a position from an earlier day was unknown after a restart. `paper.rolled` / `roll_day` hand the trade and the record over ONCE a day (`state.carry_day`,
+  not `state.day`: that also moves when a build fails or a minute has no prices, and the trade was then lost); it becomes trade number 0, legs keep their places.
+- **The next open**: `arm_carry` watches the held trade from the first price (it was unwatched until the first candle closed); `Exec.ensure` (every 2 s in the session) compares it
+  with the broker's positions, puts ONE stop back at the last (trailed) level, sells at once when the price opened past it; 0 at the broker on 5 readings → counted closed
+  by hand; fewer → goes on with those; signed out → "NO stop at the broker yet", placed as soon as orders can go.
+- **An order book that cannot be read is not "nothing held"**: `Exec.unread` → no entry, no exit, no guess until it is read; resting stops stay at the broker.
+- **Nights**: `Desk.hours` (`trading(exch, grace)`; no price today = a holiday): the DAY stop's own end, an empty position book and the broker's overnight sign-out are no alarm and do not
+  stop the account; no exit is sent outside the session. `Desk.new_day` clears yesterday's trade numbers when the service lives through midnight.
+- **A live fill is watched at once** (`arm_filled` / `_watch_now`): its target and trail were watched only from the next minute.
+- Also fixed: Stop is finished only when nothing is held (`Exec.holding`) · stop → start of the same deployment was blocked for ever (`Desk.dead`) · a held contract outside today's strike list
+  had no price (`universe.held_contracts`) · **a two-leg trade with one leg closed on an earlier day made every minute of the next day fail** (`Run._restore`: a closed leg's
+  minutes had one row, the kernel wants the whole day) · **11 order actions in one second at the broker** when a quantity above the freeze limit was closed: the pacer counted from the
+  sending, now from the broker's answer (`Desk._pacer`, `flatten.pace`).
+- Tests in the repo (one-off lens-api container, nothing real is called): `tests.live.positional_restart_unit` (made-up clock, cases A – K; the code before: 54 checks fail) ·
+  `tests.live.positional_replay` (two stored days through the real engine, orders and simulated exchange, never restarted against restarted 7 times; `NAMES=a|b`, ~4 minutes each) ·
+  `tests.live.quick_exit_unit` (12 stored days, exits worked out by hand, Rust and Python). All others: `run` 1,500 / 1,500, `chaos` 3,000 / 3,000, control, entry59 (+ replay), deploy_start,
+  entryfail, exec_ticks, livetest. The scratchpad's `orders_unit` / `noren_unit` / `live_watch_unit` fail the same way on the old code (they expect a target order at the broker / core 18).
+  `live_features` "adjust" differs from the backtest by the quick-exit rule only (with the touch switched off: all 40 decisions identical).
+
+## 2026-12-26 (night): the Optimizer's comparison at the quant page's own slippage
+Owner: "the actual P&L is 1,83,280 (Q1719) … on its mutation it shows a lesser value". Same quant, same 97 trades: step by step charges 1 % slippage unasked,
+the quant's page 0 % — 1,83,280 − 65,856.6 = 1,17,423.4. The numbers were right, nothing said so.
+- `engine/plain.py` `attach(job, rep, mk, lot, own)`, called by `runner.optimise_job` for every search but the non-correlated finder: the quant now and the settings of the
+  comparison (★ + the first 25) run once more at the quant's own slippage → `rep["plain"]` {slip, judged, current, cur_equity, rows}. Only when the two slippages differ,
+  and only when the quant run again at the search's slippage gives the report's own numbers exactly (else `why`).
+- Page (`optimise.jsx` `SlipSwitch`): the comparison (chart + table) opens at the quant page's slippage, a switch shows it as the search judged it; a line says when the
+  winner depends on slippage. Verdict, steps, ranking, chips: marked "after N % slippage" (the choice stays after slippage). A result without `plain`: a note.
+- A winner run as a new quant gets the slippage of the quant it came from (was the search's), so both pages compare like for like.
+- Older results: scratchpad `plain_fill.py` (`pf.sh "ids"`) filled the laptop's four (1529, 2857, 3143, 3150). Tests: `slip_ui.py`, `slip_run.py` (a real run through the engine).
+- **The whole page follows the switch** (owner, the same evening, with a picture of row #31: "the bottom table is not yet resolved … check the complete output page"). `plain.attach` works out
+  EVERY ranking row (≤ 100; before: ★ + 25, so a click on #31 fell back to 1 %), the mutation's other quants (`hall`), both Monte Carlos and step by step's steps
+  (`steps.run` hands each step's quant over in `st["_q"]`, taken out before the report is stored); `full` = every row is there. One state (`slipAt`): the switch is above the comparison
+  AND in the Ranking's header (`#opt-slip-rank`). Always as judged, and said so: the verdict, the ranking's order (Score), the worst-year test, walk-forward, the chance of luck, "What the genetic
+  … did". `Ranking only=`: a row keeps its place when only the better ones are shown (#31 in the table = #31 above). Runs made before show "—" for a step whose quant was not kept.
+- **Is the engine right?** O3164 checked three ways: all 61 settings + the quant now = ordinary backtests (profit, trades); 5 of them on the Python engine, the same; every trade's entry and exit price of
+  the quant now (97), ★ (49) and #31 (59) found in Fyers' raw minute files. Tests: scratchpad `slip2_ui.py`, `true3164.py`, `raw3164.py`, `slip_run2.py`.
+
+## 2026-12-26 (night, the full audit): Lens Live — the zombie orders, and the whole live service tested in a made-up world
+Owner: "create complete test cases for the complete live trading … both NSE and the commodity … few days back I found the zombie trades: every second hit to the broker, because I closed the
+trade in the broker". `tests/live/world.py` runs the REAL live service (feeds → watcher → engine step → orders → desk → pacer → database) on virtual time against a stand-in broker and feed and a
+throwaway Postgres: NSE + MCX, several quants and accounts, two days, and anything that can go wrong at any second (broker away / slow / answers lost / book unreadable / refusals / margin, feed
+silent or wrong, database away, disk full, a failing build or step, restart, sign-in / sign-out, Stop all orders, closed / part closed / stop cancelled / bought by hand, pause, stop, edit, delete, square off,
+account removed). A watcher checks every half second: never the other way round, never more than asked, no stop orders beyond what is held, held without a stop, past its stop, exits that did not happen, a
+stream of orders (the zombie), Lens's count = the broker's, no error inside the service. The code before: 1,265 of 1,500 random cases passed (84 %).
+- **The zombie**: an exit reads the account's position first and again before every try; nothing there → the leg is over, nothing is sent. Tries are bounded (`execute.AGAIN`: which reasons pass
+  and how often each is tried again), then ONE alert.
+- **Nothing is given up in silence** (`Exec.tend`, every 2 s): an exit that a passing reason stopped (book unreadable, broker away, rate limit) is done later; what the engine closed and what the broker
+  holds are brought together; exits first, sold legs before bought ones; 45 s before the close what is left goes out (`ending`).
+- **Database behind the orders** (`later.py`): every write goes through ONE background writer in order and waits while the database is away; no order, stop or price waits for it. `forever`: a loop that fails
+  is said and started again (one error used to end the whole service). A write for a deployment deleted meanwhile is dropped quietly.
+- **Forgotten stops** (`Desk.sweep`, every reconcile + at once after a sign-in): closed by hand while signed out → the cancel was refused, the stop stayed at the broker without a leg and could open the
+  opposite position. Now cancelled again until the broker says it is gone (two checks; a leg nobody knows any more: only what covers more than is held).
+- **An exit and a closing by hand in the same moment** with another quant in the same contract → what Lens sold too much is bought back (`_later` → `_check_other_way` → `_undo`). For some 20 s the account
+  does hold it the other way: two orders sent at the same instant cannot be prevented.
+- **A stop placed while the leg goes out** (`_protect`): its order number was lost (`stop_race_unit`).
+- **An exit decided on the session's last candle** (`Desk.takes` = the clock alone, `CLOSED`): a positional quant's Exit when met at the 15:29 / 23:54 close was sent when no order is taken any more, refused
+  three times → the WHOLE account stopped, still so the next morning, and the position was given up. Now nothing is sent; the exit waits (`waits`, `held.legs[].due`, `paper.rolled`) and goes out at the next
+  open, the position read first. A refusal after the close never counts. No price yet (feeds away) does not hold an exit back.
+- **A refused exit after Resume orders** (case 53800): (1) every kind of reason has its own count of rounds (`real[..]["rounds"]`) — two rounds waiting for a cancel had used up the three of a refused
+  exit; (2) an exit given up (`gave_up`) gets a fresh, equally bounded set of rounds when the owner presses Resume orders (`Desk.resumes`, `Exec.tend`): before, the position stayed there and nobody closed
+  it, while a message said "Lens goes on closing". Written case "the exit refused until Lens gave up, then Resume orders" (without the fix 0 of 4, with it 4 of 4).
+- **Held overnight, the positions unreadable until after the exit was due** (case 54987): the leg was "still to be compared" (`check`) AND "stuck": `ensure` takes only open legs, `tend` skipped legs still to be
+  compared → nobody closed it, for ever. A stuck leg drops `check` (every exit reads the position itself). Written case "held overnight, the position book not readable until after the exit" (0 of 4 without).
+- **Your own opposite position in the same contract and account** (cases 51512, 57070): the broker nets the two, so Lens cannot tell it from "closed by hand": its leg counts as closed, its stop is cancelled,
+  no exit is sent, and the alert says so ("… the OTHER way … Check the broker"). Not solved by guessing whose lots they are; hand trades against a quant belong in another account.
+- **Deleted while holding**: said by the delete itself (`notify.left_behind`: Inbox + Telegram), so a restart cannot swallow it.
+- Also: `Desk.ready` (after a restart nobody judges "closed by hand" before every quant of the account is known) · part closed by hand counted once, the stop trimmed · a rebuild waits for a working order ·
+  a failed build tried again · Stop never says "stopped" while holding · the order book never goes backwards · the feeds reconnect after 45 s of silence · MCX closes 23:30 in US summer.
+- **Cannot be prevented** (say so, never "it cannot fail"): the broker or the exchange down (the resting stop is the protection), a price jumping over a stop, the laptop / server without internet.
+- **Open, not a trading risk**: an EMPTY database cannot be set up by the app itself (`access.refresh_flags` reads `lens_users.live_on`, `runner.SCHEMA` refers to `bt_runs`, before either exists).
+- **Tests**: `bash backend/tests/live/world.sh --n 2000` (random; `--from N`, `--seeds "1,2"`, `--seed N --show` = one case with its story, `--named` = the 402 written cases, one or more per bug;
+  env CPUS / PAR / MEM; low priority, its own database) · `sweep_unit`, `market_closed_unit`, `stop_race_unit`, `entryfail_unit` (stand-in renewed) + every older suite. After ANY change in `app/live`: `--named`, ≥ 2,000 new
+  seeds, `chaos --n 3000` and the older suites.
+- **Numbers**: old code 1,265 of 1,500 random cases (84 %) → now 402 / 402 written, chaos 3,000 / 3,000, every older suite (only `lfeat` adjust differs = the owner's quick-exit rule); random 50001–60000: 9,996 of 10,000, the 4 failures looked at (two fixed, two = the owner's own opposite position); random 60001–70000 on the final code: 5,500 done, 0 wrong when deployed (the rest was still running).
+
+## 2026-12-27: quants added to / removed from a running portfolio; stopped ones in their own tab
+Owner: "add new quants into the existing portfolio and live portfolio … remove the existing quant from the portfolio … if it is stopped don't show it in the main page, keep it in a separate tab".
+- **Add** (`POST /api/live/portfolios/{lid}/quants` {quants: [{id, lots}], saved}; `main.live_pf_add`): each new quant copies mode, account and order settings from the portfolio's running (else paused, else any)
+  quant; NRML when it is positional. It takes the portfolio's state (`_deploy_one(joins=)`): running → running, all paused → paused, all stopped → stopped. All or nothing. Refused: already in it, twice in the
+  list, quants of the portfolio with different modes / accounts. No sign-in is asked for (`joins`): a running one waits for it like its neighbours, a stopped one is asked at Start. `saved` = also into the saved portfolio.
+- **Remove** (`POST …/remove` {dep}): the normal stop (Lens closes what it holds) + `live_deployments.pf_removed`. Its trades and P&L stay in the portfolio's history. "Start all", "Edit settings for all", the mode change
+  and "Stop all" leave it out; its own Start ("Add back") clears the mark, refused when the same quant was added again meanwhile (it would trade twice). Delete the live portfolio deletes it too.
+- An action on all goes only to the quants it can change (`able`), so one stopped quant is no longer reported as "not done".
+- **Money**: auto-compound and the portfolio drawdown alert count what stopped / removed quants made and lost (`pfwatch.compound` `gone`, `check_portfolio`); before, a losing quant taken out made the account look richer and
+  the fall smaller. A new quant is not in `compound.lots1`: it keeps its lots until auto-compound is started again.
+- **Pages**: `addquants.jsx` (one window for the live and the saved portfolio, `#aq`) · `livepf.jsx` Active / Stopped tabs (`#lpf-tabs`, list `#lpf-ltabs`), "Each quant" moved above the curve · `deploy.jsx` Stopped tile
+  (`#dp-tile-stopped`); the main view shows running, paused, stopping and "needs a look", never stopped · `pm.jsx` `#pm-add` (saved + analysed again; live copies do not change).
+- **Tests** (scratchpad): `pfq_api.py` (API, 31), `pfq_ui.py` (browser + phone + dark, 26), `pfq_comp.py` (compounding, alert), `pfwatch_unit`, `lpc_test`.

@@ -11,6 +11,7 @@ import { Metrics, Trades } from "./results.jsx";
 import { summarize, withSlippage } from "./stats.js";
 import { CompChart } from "./charts.jsx";
 import { copyPortfolio, ImportModal } from "./transfer.jsx";
+import { AddQuants } from "./addquants.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const n0 = v => v == null ? "—" : Math.round(v).toLocaleString("en-IN");
@@ -67,7 +68,7 @@ function PmPage({ id }) {
   const isNew = id === "new";
   const [quants, setQuants] = useState(null), [p, setP] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [name, setName] = useState("My portfolio"), [picks, setPicks] = useState([]), [set_, setSet] = useState(DEF), [edit, setEdit] = useState(isNew);
-  const [copied, setCopied] = useState("");
+  const [copied, setCopied] = useState(""), [adding, setAdding] = useState(false);
   useEffect(() => { api("/api/quants").then(setQuants).catch(e => setErr(e.message)); }, []);
   const load = () => api(`/api/portfolios/${id}`).then(r => {
     setP(r); setName(r.name); setPicks(r.quants);
@@ -131,11 +132,15 @@ function PmPage({ id }) {
     <div className="pm-head">
       <a href="/pm" onClick={e => { e.preventDefault(); go("/pm"); }} className="muted">← Portfolios</a>
       <h3 id="pm-name">{name}</h3>
+      {!isNew && !edit && <button type="button" className="sm" id="pm-add" disabled={busy || running} onClick={() => setAdding(true)}>+ Add quants</button>}
       {!isNew && !edit && <button type="button" className="sm" id="pm-edit" onClick={() => setEdit(true)}>Edit quants or settings</button>}
       {!isNew && !edit && <button type="button" className="sm" id="pm-copy" title="The portfolio and its quants as text — in the other Lens: Portfolios → Import, paste"
         onClick={async () => { try { const ok = await copyPortfolio(id); setErr(""); setCopied(ok ? "Copied — in the other Lens: Portfolios → Import, paste. Its quants run their backtest there, on its data." : "Copy did not work in this browser"); } catch (e) { setErr(e.message); } }}>Copy portfolio</button>}
       {!isNew && !edit && <button type="button" className="primary sm" id="pm-again" disabled={busy || running} onClick={() => save(true)}>{running ? "Analysing…" : "Analyse again"}</button>}
     </div>
+    {adding && <AddQuants title={`Add quants to ${name}`} have={new Set(picks.map(x => x.id))} onClose={() => setAdding(false)} cta="Add"
+      note="The portfolio is analysed again with them. A live copy of this portfolio does not change — add quants there under Live → Portfolios."
+      onAdd={async list => { if (picks.length + list.length > 60) throw new Error("A portfolio holds 60 quants at most."); setAdding(false); await addQuants(list); }}/>}
     {err && <div className="err" id="pm-err">{err}</div>}
     {copied && <div className="note" id="pm-copied">{copied}</div>}
     {(edit || isNew) && <Setup quants={quants} name={name} setName={setName} picks={picks} setPicks={setPicks} set_={set_} setSet={setSet} limit={limit}

@@ -34,16 +34,19 @@ class Desk:
 
     async def enter(self, key, c, side, qty, s, product="M"):
         n, avg, why = self.res.get(key, (0, None, REFUSED))
-        self.legs[key] = NS(qty=n, doubt=self.doubt if not n else None)
+        self.legs[key] = NS(qty=n, doubt=self.doubt if not n else None, stuck="a test: it cannot be closed" if self.stuck else None, kind=None, dead=False)
         return n, avg, why
 
     async def protect(self, *a, **k):
         pass
 
-    async def exit(self, key, s, why):
+    async def exit(self, key, s, why, again=0, more=False, wide=None):
         self.exits.append(key)
-        if not self.stuck:
-            self.legs[key].qty = 0
+        q = self.legs[key].qty
+        if self.stuck:
+            return 0, None
+        self.legs[key].qty = 0
+        return q, 100.0
 
 
 def make(desk, legs=1, em=50, trades=(1,), squareoff=True):
@@ -185,6 +188,8 @@ def part_d():
                 rows = self.od
             elif "kind = 'paper_in'" in sql:
                 rows = [{"day": D, "detail": x["detail"]} for x in self.ev if x["kind"] == "paper_in"]
+            elif "FROM live_versions" in sql:
+                rows = []
             else:
                 rows = self.ev
             return NS(fetchall=lambda: rows)

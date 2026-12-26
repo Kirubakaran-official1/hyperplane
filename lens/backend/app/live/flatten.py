@@ -63,6 +63,8 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
 
     def pace():
         """≤ ops cancels / orders in any second — close-all goes at the order manager's pace, never faster"""
+        if stamps:
+            stamps[-1] = now()                                    # the last one was answered only now: its second at the broker counts from here
         while True:
             t = now()
             stamps[:] = [x for x in stamps if t - x < 1.0]

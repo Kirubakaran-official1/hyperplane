@@ -280,11 +280,17 @@ class Hub:
         return n
 
     def write(self, day):
-        """the kept bars → data/live/{day}/bars_{HHMMSS}.parquet (DuckDB, zstd)"""
+        """the kept bars → data/live/{day}/bars_{HHMMSS}.parquet (DuckDB, zstd); not written (a full disk) → kept for the next minute"""
         if not self.done:
             return 0
-        rows = np.vstack(self.done)
-        self.done = []
+        mine, self.done = self.done, []
+        try:
+            return self._write(day, np.vstack(mine))
+        except BaseException:
+            self.done = mine + self.done
+            raise
+
+    def _write(self, day, rows):
         os.makedirs(os.path.join(LIVE_DIR, day), exist_ok=True)
         self.nfile = getattr(self, "nfile", 0) + 1                # (unique: two writes in one second must not overwrite each other)
         out = os.path.join(LIVE_DIR, day, f"bars_{datetime.now(fy.IST):%H%M%S}_{os.getpid()}_{self.nfile}.parquet")

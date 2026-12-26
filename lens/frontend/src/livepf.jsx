@@ -6,12 +6,15 @@ import { api, inr } from "./ui.jsx";
 import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart } from "./charts.jsx";
 import { LiveHistory, DeployDialog } from "./deploy.jsx";
+import { AddQuants } from "./addquants.jsx";
 
 const kind = d => d.mode === "paper" ? "Paper" : d.shadow === "true" ? "Shadow" : "Live";
 const modeOf = ds => [...new Set(ds.map(kind))].join(" + ");
 const accOf = ds => [...new Set(ds.map(d => d.account).filter(Boolean))].join(", ") || "—";
 const stOf = ds => { const n = s => ds.filter(d => d.status === s).length; return [["running", "running"], ["paused", "paused"], ["stopping", "stopping"], ["stopped", "stopped"], ["error", "error"]]
   .filter(([s]) => n(s)).map(([s, w]) => `${n(s)} ${w}`).join(" · "); };
+// owner 2026-12-27: "if it is stopped don't show it in the main page — keep it in a separate tab": stopped = its own tab; one that needs a look stays in view
+const isOff = d => d.status === "stopped";
 const pnlOf = ds => ds.reduce((a, d) => a + d.days.reduce((b, x) => b + x[1], 0), 0);
 
 // the day-by-day series of the chosen deployments → equity, drawdown (≤ 0), daily
@@ -29,7 +32,8 @@ function series(ds) {
 function Actions({ lp, reload }) {
   const [pfSet, setPfSet] = useState(false);
   const [msg, setMsg] = useState(""), [busy, setBusy] = useState(false), [mode, setMode] = useState(""), [acc, setAcc] = useState(""), [accs, setAccs] = useState([]);
-  const ds = lp.deployments, allStopped = ds.every(d => d.status === "stopped" || d.status === "error");
+  const ds = lp.deployments.filter(d => !d.pf_removed || !isOff(d)), n = (...s) => ds.filter(d => s.includes(d.status)).length;      // (one taken out is not part of "all")
+  const allStopped = lp.deployments.every(d => d.status === "stopped" || d.status === "error");
   useEffect(() => { api("/api/brokers").then(r => setAccs((r && (r.accounts || r)) || [])).catch(() => {}); }, []);
   const act = async (action, extra = {}, ask = "") => {
     if (ask && !window.confirm(ask)) return;
@@ -40,17 +44,17 @@ function Actions({ lp, reload }) {
   };
   const live = ds.some(d => kind(d) === "Live");
   return (<div className="row lpf-act" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-    <button type="button" className="ghost sm" disabled={busy} onClick={() => act("pause", {}, live ? "Pause every deployment of this live portfolio? No new trades today; open trades stay managed." : "")}>Pause all</button>
-    <button type="button" className="ghost sm" disabled={busy} onClick={() => act("resume")}>Resume all</button>
-    <button type="button" className="ghost sm" disabled={busy} onClick={() => act("stop", {}, `Stop every deployment of “${lp.name}”?${live ? " Live orders: their open positions are closed by the stop." : ""}`)}>Stop all</button>
-    <button type="button" className="ghost sm" disabled={busy || !allStopped} onClick={() => act("start", {}, live ? "Start every deployment again? Live sends REAL orders (the account must be signed in today)." : "")}>Start all</button>
-    {allStopped && <span className="row" style={{ gap: 6 }}>
-      <select value={mode} onChange={e => setMode(e.target.value)} aria-label="New mode"><option value="">Change mode…</option><option value="paper">Paper</option><option value="shadow">Shadow (live prices, no orders)</option><option value="live">Live (real orders)</option></select>
+    {n("running") > 0 && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("pause", {}, live ? "Pause every deployment of this live portfolio? No new trades today; open trades stay managed." : "")}>Pause all</button>}
+    {n("paused") > 0 && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("resume")}>Resume all</button>}
+    {n("running", "paused") > 0 && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("stop", {}, `Stop every deployment of “${lp.name}”?${live ? " Live orders: their open positions are closed by the stop." : ""}`)}>Stop all</button>}
+    {allStopped && ds.length > 0 && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("start", {}, live ? "Start every deployment again? Live sends REAL orders (the account must be signed in today)." : "")}>Start all</button>}
+    {allStopped && <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+      {ds.length > 0 && <select value={mode} onChange={e => setMode(e.target.value)} aria-label="New mode"><option value="">Change mode…</option><option value="paper">Paper</option><option value="shadow">Shadow (live prices, no orders)</option><option value="live">Live (real orders)</option></select>}
       {mode && mode !== "paper" && <select value={acc} onChange={e => setAcc(e.target.value)} aria-label="Account"><option value="">Account…</option>
         {accs.map(a => <option key={a.id} value={a.id}>{a.label || `${a.broker || ""} ${a.client_id || a.id}`}</option>)}</select>}
       {mode && <button type="button" className="primary sm" disabled={busy || (mode === "live" && !acc)}
         onClick={() => act("mode", { mode, account_id: acc ? +acc : null }, mode === "live" ? "Switch this live portfolio to LIVE — real orders at the broker when you start it?" : "")}>Apply</button>}
-      <button type="button" className="ghost sm" id="lpf-setall" disabled={busy} onClick={() => setPfSet(true)}>Edit settings for all</button>
+      {ds.length > 0 && <button type="button" className="ghost sm" id="lpf-setall" disabled={busy} onClick={() => setPfSet(true)}>Edit settings for all</button>}
       <button type="button" className="sm lnk danger" disabled={busy} onClick={() => act("delete", {}, `Delete the live portfolio “${lp.name}” and its stopped deployments? The portfolio itself and its quants stay.`)}>Delete</button></span>}
     {msg && <small className="muted">{msg}</small>}
     {pfSet && <DeployDialog pfEdit={{ lid: lp.id, name: lp.name, n: ds.length }} onClose={() => setPfSet(false)}
@@ -58,8 +62,14 @@ function Actions({ lp, reload }) {
   </div>);
 }
 
+const ST = { running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Needs a look"] };
+function St({ d }) {
+  const [c, l] = ST[d.status] || ["", d.status], at = isOff(d) && (d.pf_removed || d.stopped_at);
+  return <><span className={`chip ${c}`} data-status={d.status}>{isOff(d) && d.pf_removed ? "Removed" : l}</span>{at && <small className="muted"> {new Date(at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}</small>}</>;
+}
+
 // one quant of the live portfolio on its own (owner 2026-12-20: "stop the whole portfolio, or a single quant")
-function QuantAct({ d, reload }) {
+function QuantAct({ d, lp, reload }) {
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
   const live = kind(d) === "Live";
   const act = async (action, ask) => {
@@ -67,14 +77,24 @@ function QuantAct({ d, reload }) {
     setBusy(true); setMsg("");
     try { await api(`/api/live/deployments/${d.id}`, { method: "POST", json: { action } }); reload(); } catch (e) { setMsg(e.message); } finally { setBusy(false); }
   };
+  // owner 2026-12-27: "bring the option to remove the existing quant from the portfolio" — stopped and taken out; its trades stay in the history
+  const remove = async () => {
+    if (!window.confirm(`Remove ${d.name} from “${lp.name}”?\n\n${isOff(d) ? "" : `It stops trading${live ? " and its open position is closed at the broker" : " and its open trade is closed"}. The other quants go on.\n\n`}Its past trades stay in this portfolio's history. You can add it back from the Stopped tab.`)) return;
+    setBusy(true); setMsg("");
+    try { await api(`/api/live/portfolios/${lp.id}/remove`, { method: "POST", json: { dep: d.id } }); reload(); } catch (e) { setMsg(e.message); } finally { setBusy(false); }
+  };
+  const off = isOff(d) || d.status === "error";
   return (<span className="row" style={{ gap: 6, flexWrap: "nowrap" }} onClick={e => e.stopPropagation()}>
     {d.status === "running" && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("pause")}>Pause</button>}
     {d.status === "paused" && <button type="button" className="ghost sm" disabled={busy} onClick={() => act("resume")}>Resume</button>}
     {(d.status === "running" || d.status === "paused") && <button type="button" className="ghost sm" disabled={busy}
       onClick={() => act("stop", `Stop ${d.name} only? The other quants of this live portfolio go on.${live ? " Its open position is closed." : ""}`)}>Stop</button>}
-    {(d.status === "stopped" || d.status === "error") && <button type="button" className="ghost sm" disabled={busy}
-      onClick={() => act("start", live ? `Start ${d.name} again with REAL orders?` : "")}>Start</button>}
-    <button type="button" className="ghost sm" title="Open this live quant: View details, settings, strategy, versions" onClick={() => go(`/live/${d.id}`)}>{d.status === "stopped" || d.status === "error" ? "Edit" : "Open"}</button>
+    {off && <button type="button" className="ghost sm" disabled={busy}
+      onClick={() => act("start", live ? `Start ${d.name} again with REAL orders?` : "")}>{d.pf_removed ? "Add back" : "Start"}</button>}
+    <button type="button" className="ghost sm" title="Open this live quant: View details, settings, strategy, versions" onClick={() => go(`/live/${d.id}`)}>{off ? "Edit" : "Open"}</button>
+    {!d.pf_removed && d.status !== "stopping" && <button type="button" className="sm lnk danger" data-rm={d.id} disabled={busy} onClick={remove}>Remove</button>}
+    {d.pf_removed && off && <button type="button" className="sm lnk danger" data-del={d.id} disabled={busy}
+      onClick={() => act("delete", `Delete ${d.name} for good?\n\nIts live trades leave this portfolio's history too. The quant itself and its backtests stay.`)}>Delete</button>}
     {msg && <small className="down">{msg}</small>}</span>);
 }
 
@@ -153,44 +173,69 @@ function Compound({ lp }) {
 }
 
 function Detail({ lp, reload }) {
-  const [off, setOff] = useState(() => new Set());
+  const [off, setOff] = useState(() => new Set()), [adding, setAdding] = useState(false), [msg, setMsg] = useState("");
+  const act_ = lp.deployments.filter(d => !isOff(d)), gone = lp.deployments.filter(isOff);
+  const [tab_, setTab] = useState(null), tab = tab_ || (act_.length ? "on" : "off"), shown = tab === "on" ? act_ : gone;
+  const inPf = lp.deployments.filter(d => !d.pf_removed), realNow = inPf.some(d => kind(d) === "Live"), runs = act_.some(d => d.status === "running"), waits = act_.some(d => d.status === "paused");
+  const add = async (list, saved) => {
+    const r = await api(`/api/live/portfolios/${lp.id}/quants`, { method: "POST", json: { quants: list, saved } });
+    setAdding(false); setTab(r.status === "stopped" ? "off" : "on");
+    setMsg(`${r.ids.length === 1 ? "1 quant" : `${r.ids.length} quants`} added — ${r.status === "running" ? "running with the others from now" : r.status === "paused" ? "paused, like the others: press Resume when you want it to trade" : "stopped, like the others: press Start when you want it to trade"}.${
+      r.signed || r.status === "stopped" ? "" : " It starts trading once the broker account is signed in today."}`);
+    reload();
+  };
   const on = lp.deployments.filter(d => !off.has(d.id));
   const S = useMemo(() => series(on), [lp, off]);
   return (<div id="lpf-detail">
-    <div className="c-h"><button type="button" className="lnk" onClick={() => go("/live/portfolios")}>← Live portfolios</button></div>
+    <div className="c-h"><button type="button" className="sm lnk" onClick={() => go("/live/portfolios")}>← Live portfolios</button></div>
     <div className="card c-pad"><div className="c-h"><h3>{lp.name}</h3><small className="muted">LP{lp.id} · {modeOf(lp.deployments)} · {accOf(lp.deployments)} · {stOf(lp.deployments)}</small></div>
       <Actions lp={lp} reload={reload}/></div>
+    {msg && <div className="note" id="lpf-msg" role="status">{msg}</div>}
+    {adding && <AddQuants title={`Add quants to ${lp.name}`} have={new Set(inPf.map(d => d.quant_id))} onAdd={add} onClose={() => setAdding(false)}
+      note={`${modeOf(inPf)} · ${accOf(inPf) === "—" ? "no broker account" : accOf(inPf)} — a new quant takes the mode, account and order settings of this portfolio and ${runs ? "starts running at once" : waits ? "is added paused, like the others" : "is added stopped, like the others"}.`}
+      askSaved="Also add to the saved portfolio, so its next analysis counts them"
+      confirm={realNow && runs ? n => `Add ${n === 1 ? "this quant" : `these ${n} quants`} with REAL orders on ${accOf(inPf)}?\n\nIt starts trading at once.` : null}/>}
     <div className="tiles">
-      <div className="tile"><span>Live profit</span><b className={S.profit >= 0 ? "up" : "down"}>{inr(S.profit)}</b><small>closed trades · the quants ticked</small></div>
+      <div className="tile"><span>Live profit</span><b className={S.profit >= 0 ? "up" : "down"}>{inr(S.profit)}</b><small>closed trades · the quants ticked{gone.length ? `, ${gone.length} stopped too` : ""}</small></div>
       <div className="tile"><span>Live drawdown</span><b className="down">{inr(S.worst)}</b><small>deepest fall from a high</small></div>
       <div className="tile"><span>Live days</span><b>{S.days}</b><small>days with a closed trade</small></div>
       <div className="tile"><span>Quants</span><b>{on.length}<small> of {lp.deployments.length}</small></b><small>tick off to see without one</small></div>
     </div>
-    {S.days ? <div className="card c-pad"><EquityChart series={S.equity}/><DrawdownChart drawdown={S.drawdown} daily={S.daily}/></div>
-      : <div className="card c-pad muted">No closed live trade yet — the curve, drawdown and its cycles appear after the first one.</div>}
-    <div className="card c-pad"><h3>Each quant</h3><div className="tw"><table className="t"><thead><tr><th>On</th><th>Deployment</th><th>Mode</th><th className="num">Lots</th><th className="num">Live profit</th><th className="num">Days</th><th>Status</th><th></th></tr></thead>
-      <tbody>{lp.deployments.map(d => { const p = d.days.reduce((a, x) => a + x[1], 0), live = !off.has(d.id);
-        return <tr key={d.id} className="click" style={live ? undefined : { opacity: 0.45 }} onClick={() => go(`/live/${d.id}`)}>
+    <div className="card c-pad" id="lpf-quants"><div className="c-h lpf-qh"><h3>Each quant</h3>
+      <span className="seg sm" id="lpf-tabs"><button type="button" data-tab="on" className={tab === "on" ? "on" : ""} onClick={() => setTab("on")}>Active · {act_.length}</button>
+        <button type="button" data-tab="off" className={tab === "off" ? "on" : ""} onClick={() => setTab("off")}>Stopped · {gone.length}</button></span>
+      <button type="button" className="primary sm" id="lpf-add" disabled={!inPf.length} title={inPf.length ? "" : "Add one back from Stopped first"} onClick={() => { setMsg(""); setAdding(true); }}>+ Add quants</button></div>
+      <div className="tw"><table className="t"><thead><tr><th>On</th><th>Quant</th><th>Mode</th><th className="num">Lots</th><th className="num">Live profit</th><th className="num">Days</th><th>Status</th><th></th></tr></thead>
+      <tbody>{!shown.length && <tr><td colSpan={8} className="muted" id="lpf-none">{tab === "on" ? "No quant is active — start one from the Stopped tab, or add a new one." : "No stopped quant."}</td></tr>}
+        {shown.map(d => { const p = d.days.reduce((a, x) => a + x[1], 0), live = !off.has(d.id);
+        return <tr key={d.id} data-dep={d.id} className="click" style={live ? undefined : { opacity: 0.45 }} onClick={() => go(`/live/${d.id}`)}>
           <td onClick={e => e.stopPropagation()}><input type="checkbox" checked={live} aria-label={`Include ${d.name}`} disabled={live && on.length <= 1}
             onChange={() => setOff(o => { const n = new Set(o); if (n.has(d.id)) n.delete(d.id); else n.add(d.id); return n; })}/></td>
           <td>{d.name}<small className="muted"> L{d.id} · v{d.version || 1} · from Q{d.quant_id}</small></td><td>{kind(d)}{d.account ? ` · ${d.account}` : ""}</td><td className="num">{d.lot_mult}</td>
-          <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td>{d.status}</td><td><QuantAct d={d} reload={reload}/></td></tr>; })}</tbody></table></div></div>
+          <td className={`num ${p >= 0 ? "up" : "down"}`}>{d.days.length ? inr(p) : "—"}</td><td className="num">{d.days.length}</td><td><St d={d}/></td><td><QuantAct d={d} lp={lp} reload={reload}/></td></tr>; })}</tbody></table></div></div>
+    {S.days ? <div className="card c-pad"><EquityChart series={S.equity}/><DrawdownChart drawdown={S.drawdown} daily={S.daily}/></div>
+      : <div className="card c-pad muted">No closed live trade yet — the curve, drawdown and its cycles appear after the first one.</div>}
     <Compound lp={lp}/>
     <LiveHistory id={lp.id} d={{ mode: "paper", settings: {} }} src={`/api/live/portfolios/${lp.id}/trades`} multi/>
   </div>);
 }
 
 export function LivePortfolios({ pf }) {
-  const [list, setList] = useState(null), [err, setErr] = useState("");
+  const [list, setList] = useState(null), [err, setErr] = useState(""), [tab_, setTab] = useState(null);
   const load = () => api("/api/live/portfolios").then(x => { setList(x); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, []);
   if (!list) return <p className="muted">{err || "Loading…"}</p>;
   if (pf) { const lp = list.find(x => x.id === pf); return lp ? <Detail lp={lp} reload={load}/> : <p className="muted">This live portfolio no longer exists. <a href="/live/portfolios" onClick={e => { e.preventDefault(); go("/live/portfolios"); }}>All live portfolios</a></p>; }
   if (!list.length) return <div className="card c-pad muted" id="lpf-empty">No live portfolio yet — open a portfolio (Portfolios) and press “Move to live”. Each Move to live makes its own live portfolio, so one portfolio can run on several accounts or modes.</div>;
-  return (<div className="card c-pad" id="lpf-list"><div className="tw"><table className="t"><thead><tr><th>Live portfolio</th><th>Mode</th><th>Account</th><th className="num">Quants</th><th className="num">Live profit</th><th>Status</th><th></th></tr></thead>
-    <tbody>{list.map(lp => { const p = pnlOf(lp.deployments);
+  const live = list.filter(lp => lp.deployments.some(d => !isOff(d))), gone = list.filter(lp => lp.deployments.every(isOff)), tab = tab_ || (live.length ? "on" : "off"), shown = tab === "on" ? live : gone;
+  return (<div className="card c-pad" id="lpf-list">
+    <div className="c-h"><span className="seg sm" id="lpf-ltabs"><button type="button" data-tab="on" className={tab === "on" ? "on" : ""} onClick={() => setTab("on")}>Active · {live.length}</button>
+      <button type="button" data-tab="off" className={tab === "off" ? "on" : ""} onClick={() => setTab("off")}>Stopped · {gone.length}</button></span></div>
+    <div className="tw"><table className="t"><thead><tr><th>Live portfolio</th><th>Mode</th><th>Account</th><th className="num">Quants</th><th className="num">Live profit</th><th>Status</th><th></th></tr></thead>
+    <tbody>{!shown.length && <tr><td colSpan={7} className="muted">{tab === "on" ? "No live portfolio is active." : "No stopped live portfolio."}</td></tr>}
+      {shown.map(lp => { const p = pnlOf(lp.deployments), nOn = lp.deployments.filter(d => !isOff(d)).length, nOff = lp.deployments.length - nOn;
       return <tr key={lp.id} data-lpf={lp.id}><td><a href={`/live/portfolios/${lp.id}`} onClick={e => { e.preventDefault(); go(`/live/portfolios/${lp.id}`); }}><b>{lp.name}</b></a>
           <small className="muted">LP{lp.id} · from portfolio {lp.portfolio_id} · since {String(lp.created_at).slice(0, 10)}</small></td>
-        <td>{modeOf(lp.deployments)}</td><td>{accOf(lp.deployments)}</td><td className="num">{lp.deployments.length}</td>
-        <td className={`num ${p >= 0 ? "up" : "down"}`}>{inr(p)}</td><td>{stOf(lp.deployments)}</td><td><Actions lp={lp} reload={load}/></td></tr>; })}</tbody></table></div></div>);
+        <td>{modeOf(lp.deployments)}</td><td>{accOf(lp.deployments)}</td><td className="num">{nOn || nOff}{nOn > 0 && nOff > 0 && <small className="muted"> · {nOff} stopped</small>}</td>
+        <td className={`num ${p >= 0 ? "up" : "down"}`}>{inr(p)}</td><td>{stOf(nOn ? lp.deployments.filter(d => !isOff(d)) : lp.deployments)}</td><td><Actions lp={lp} reload={load}/></td></tr>; })}</tbody></table></div></div>);
 }
