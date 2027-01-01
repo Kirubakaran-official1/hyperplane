@@ -299,7 +299,7 @@ def desk():
 def test():
     f = Fake()
     n, seen = client(f), []
-    t = DeltaTest(n, 0.5, 0.085, lambda s: seen.append(len(s)), lambda *a: None, lambda: False)
+    t = DeltaTest(n, 0.5, 0.085, lambda s: seen.append(len(s)), lambda *a: None, lambda: False, sym="BTCUSD")
     out, s = t.run(["read", "never", "real"])
     for x in t.steps:
         print("    ", x["ok"], x["text"])
@@ -308,7 +308,7 @@ def test():
     ok(max(o["size"] for o in f.orders.values()) == 1, "… never more than one contract")
     f = Fake()
     f.pos["BTCUSD"] = 4
-    t = DeltaTest(client(f), 0.5, 0.085, lambda s: None, lambda *a: None, lambda: False)
+    t = DeltaTest(client(f), 0.5, 0.085, lambda s: None, lambda *a: None, lambda: False, sym="BTCUSD")
     out, _ = t.run(["real"])
     ok(out == "stopped" and not f.orders and f.pos["BTCUSD"] == 4, "an own position is never touched: the real part is left out")
 

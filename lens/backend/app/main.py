@@ -3530,7 +3530,7 @@ def broker_test_order(aid: int, u=Depends(current)):
         _not_halted(row)
         n = _acc.broker_of(row)
         col = "shoonya" if row["broker"] == "shoonya" else "flattrade"
-        if row["broker"] == "delta":                              # one Bitcoin contract far below the price, placed and cancelled
+        if row["broker"] == "delta":                              # one XRP contract far below the price, placed and cancelled
             t = _delta_test(c, n, lambda *a: None, lambda d, tag=None, oid=None: _order_log(c, aid, "test", d, tag, oid), lambda: False)
             out, _ = t.run(["never"])
             return {"ok": out == "done" and all(s_["ok"] is not False for s_ in t.steps), "steps": [{"ok": s_["ok"] is not False, "text": s_["text"]} for s_ in t.steps]}
@@ -3594,7 +3594,7 @@ def broker_test_order(aid: int, u=Depends(current)):
 def _delta_test(c, n, save, log, stopped):
     from .live import deltatest as dt
     r = c.execute("SELECT tick_fut, unit FROM lens_scripts WHERE symbol = %s", (dt.SYM,)).fetchone() or {}
-    return dt.DeltaTest(n, float(r.get("tick_fut") or 0.5), float(r.get("unit") or 0.085), save, log, stopped)
+    return dt.DeltaTest(n, float(r.get("tick_fut") or 0.0001), float(r.get("unit") or 85), save, log, stopped)
 
 
 class LiveTestIn(Model):

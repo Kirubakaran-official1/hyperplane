@@ -162,7 +162,7 @@ function Orders({ a, reload }) {
     {ca && <CloseAll a={a} onClose={() => { setCa(false); reload(); }}/>}
     {ask && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAsk(false)}><div className="modal" id="bk-test-ask" role="dialog" aria-modal="true">
       <div className="modal-h"><h3>Place a real test order?</h3></div>
-      <div className="modal-b"><p>{dx ? <>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 Bitcoin contract <b>3 % below the price</b>, so it cannot fill. It reads the
+      <div className="modal-b"><p>{dx ? <>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 XRP contract <b>3 % below the price</b>, so it cannot fill. It reads the
         order back, changes it once and cancels it.</> : <>Lens places a <b>real order</b> on {a.name} {a.client_id}: buy 1 lot of a cheap NIFTY option (after 15:30: a Crude Oil option on MCX) of the nearest expiry at <b>half its last price</b>,
         so it cannot fill, reads it back from the order book, and cancels it at once. It shows whether sign-in, your IP, the Algo ID and the order path work.</>}</p>
         <p className="muted">{dx ? "Delta Exchange takes orders only from the addresses allowed for its key" : "The broker accepts API orders only from the IP registered with it"} — from any other place it is refused, and Lens shows the broker's words.</p></div>
@@ -331,8 +331,8 @@ function FullTest({ a, onClose }) {
 
 const PARTS_DX = [
   ["read", "Read the account", "The key, the money, today's orders and the positions. Nothing is sent."],
-  ["never", "An order that cannot fill", "Buys 1 Bitcoin contract 3 % below the price: placed, read back, changed, cancelled."],
-  ["real", "One real buy and sell", "Buys 1 Bitcoin contract (about ₹8,000 of Bitcoin, held with a small part of it), rests its stop loss at Delta Exchange, moves it, cancels it, then sells."],
+  ["never", "An order that cannot fill", "Buys 1 XRP contract 3 % below the price: placed, read back, changed, cancelled."],
+  ["real", "One real buy and sell", "Buys 1 XRP contract (about ₹65), rests its stop loss at Delta Exchange, moves it, cancels it, then sells."],
 ];
 function LiveTest({ a, onClose }) {
   const sh = a.broker === "shoonya", dx = a.broker === "delta";
@@ -363,7 +363,7 @@ function LiveTest({ a, onClose }) {
         <div className="lt-parts">{(dx ? PARTS_DX : PARTS).map(([k, name, about]) => <label key={k} className={`lt-part ${pick.includes(k) ? "on" : ""}`} data-part={k}>
           <input type="checkbox" checked={pick.includes(k)} disabled={k === "read"} onChange={() => toggle(k)}/>
           <span><b>{name}</b>{k === "read" && <small className="muted"> · always</small>}<small>{about}</small></span></label>)}</div>
-        <p className="lt-cost" id="lt-cost">{dx ? "A buy and a sell of 1 Bitcoin contract cost about ₹10 in fees, plus the price moving while the test holds." : sh ? "Shoonya charges about ₹5 an executed order, so each real trip costs about ₹10 plus taxes. Ask Shoonya whether orders that do not fill are charged."
+        <p className="lt-cost" id="lt-cost">{dx ? "A buy and a sell of 1 XRP contract cost a few paise in fees, plus the price moving while the test holds." : sh ? "Shoonya charges about ₹5 an executed order, so each real trip costs about ₹10 plus taxes. Ask Shoonya whether orders that do not fill are charged."
           : "Flattrade charges no brokerage. Real trips still pay STT, exchange fees, stamp duty and GST — a few rupees a trip — plus the price moving while the test holds."}</p>
         {real && <div className="lt-real">
           <span hidden={dx}>Trips <span className="seg">{[1, 2, 3].map(n => <button key={n} type="button" className={trips === n ? "on" : ""} onClick={() => setTrips(n)}>{n}</button>)}</span></span>
