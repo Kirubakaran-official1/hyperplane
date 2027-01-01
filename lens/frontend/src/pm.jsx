@@ -5,6 +5,7 @@
 // /pm = saved portfolios · /pm/new · /pm/:id = the setup + the last analysis (engine/pf.py + core/src/pf.rs, bt_runs kind 'portfolio').
 import React, { useEffect, useMemo, useState } from "react";
 import { api, inrShort as rs, Info } from "./ui.jsx";
+import { mktName } from "./builder.jsx";
 import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart, MonthlyPnl } from "./charts.jsx";
 import { Metrics, Trades } from "./results.jsx";
@@ -12,6 +13,7 @@ import { summarize, withSlippage } from "./stats.js";
 import { CompChart } from "./charts.jsx";
 import { copyPortfolio, ImportModal } from "./transfer.jsx";
 import { AddQuants } from "./addquants.jsx";
+import { startJob } from "./queue.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const n0 = v => v == null ? "—" : Math.round(v).toLocaleString("en-IN");
@@ -160,7 +162,7 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
   const [q, setQ] = useState(""), [mkt, setMkt] = useState("all");
   const ok = (quants || []).filter(x => x.status === "done");
   const Q = q.trim().toLowerCase();
-  const list = ok.filter(x => (mkt === "all" || (mkt === "mcx") === !!x.commodity) && (!Q || `q${x.id} ${x.name} ${x.idx} ${x.folder || ""}`.toLowerCase().includes(Q)));
+  const list = ok.filter(x => (mkt === "all" || mktName(x) === mkt) && (!Q || `q${x.id} ${x.name} ${x.idx} ${x.folder || ""}`.toLowerCase().includes(Q)));
   const has = new Set(picks.map(x => x.id));
   const byId = Object.fromEntries((quants || []).map(x => [x.id, x]));
   const toggle = x => setPicks(has.has(x.id) ? picks.filter(y => y.id !== x.id) : [...picks, { id: x.id, size: 1 }]);
@@ -172,7 +174,7 @@ function Setup({ quants, name, setName, picks, setPicks, set_, setSet, limit, bu
         <label className="fld"><span>Name</span><input id="pm-f-name" value={name} maxLength={80} onChange={e => setName(e.target.value)}/></label>
         <div className="pm-sub">Quants <small className="muted">· {picks.length} chosen · only quants with a finished backtest</small></div>
         <div className="pm-pickbar"><input id="pm-q" placeholder="Search quants — name, Q12, NIFTY, folder…" value={q} onChange={e => setQ(e.target.value)}/>
-          <div className="pm-seg">{[["all", "All"], ["nse", "NSE"], ["mcx", "Commodity"]].map(([k, l]) => <button key={k} type="button" className={mkt === k ? "on" : ""} onClick={() => setMkt(k)}>{l}</button>)}</div>
+          <div className="pm-seg">{[["all", "All"], ["nse", "NSE"], ["mcx", "Commodity"], ["delta", "Delta"]].map(([k, l]) => <button key={k} type="button" className={mkt === k ? "on" : ""} onClick={() => setMkt(k)}>{l}</button>)}</div>
           <button type="button" className="sm" id="pm-all" onClick={() => setPicks([...picks, ...list.filter(x => !has.has(x.id)).map(x => ({ id: x.id, size: 1 }))].slice(0, 60))}>Add all shown</button></div>
         <div className="pm-picklist" id="pm-picklist">{quants == null ? <p className="muted">Loading…</p> : !list.length ? <p className="muted">No finished quants match.</p> :
           list.map(x => <label key={x.id} className={`pm-pi ${has.has(x.id) ? "on" : ""}`} data-q={x.id}><input type="checkbox" checked={has.has(x.id)} onChange={() => toggle(x)}/>
@@ -659,9 +661,9 @@ function Research({ res, pid, lots, label, quants }) {
   const go_ = async () => {
     setErr(""); setBusy(true);
     try {
-      const r = await api(`/api/portfolios/${pid}/build`, { method: "POST", json: { quant_id: +start, budget: b, target: 0.3,
-        lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])) } });
-      go(`/quants/${start}/optimise?job=${r.id}`);
+      const r = await startJob(`/api/portfolios/${pid}/build`, { quant_id: +start, budget: b, target: 0.3,
+        lots: Object.fromEntries(res.quants.map((q, i) => [q.id, lots[i]])) });
+      if (r && !r.queued) go(`/quants/${start}/optimise?job=${r.id}`);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (<div className="card c-pad" id="pm-research">

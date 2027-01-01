@@ -31,7 +31,7 @@ export async function api(path, { method = "GET", json } = {}) {
     const listed = Array.isArray(d) && d.length ? d.map(x => `${(x.loc || []).filter(v => v !== "body").join(" › ")}: ${x.msg}`).join("; ") : "";
     const e = new Error(typeof d === "string" ? d : listed || (d && d.message) || (r.status === 429 ? "Too many attempts — please wait a few minutes"
       : r.status === 413 ? "That is too large to send — use fewer values" : `Something went wrong (${r.status}) — please try again`));
-    e.status = r.status; e.field = d && d.field;
+    e.status = r.status; e.field = d && d.field; e.data = d;
     throw e;
   }
   return data;

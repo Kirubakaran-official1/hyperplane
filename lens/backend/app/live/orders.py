@@ -33,12 +33,14 @@ of the entry"). One Desk per broker account, shared by every deployment on it.
   · Every action and every status the broker reports goes to `on_event` (the deployment stores it in live_orders)."""
 import asyncio
 import itertools
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .brokers.base import BrokerError, Network, RateLimited, Rejected, SessionExpired, round_tick
+from .brokers.base import BrokerError, Network, RateLimited, Rejected, SessionExpired, covers, round_tick
 
 PRI_CANCEL, PRI_EXIT, PRI_STOP, PRI_ENTRY = 0, 1, 2, 3
+SHORT = re.compile("margin|shortfall|insufficient|fund", re.I)      # the broker's words for "not enough money"
 MAX_REFUSED_IN_ROW = 3          # refusals in a row at one account → no more orders for it
 MAX_NEW_PER_MIN = 30            # new orders a minute at one account (a normal trade needs a handful)
 MAX_NEW_PER_DAY = 300           # … a day
@@ -263,7 +265,9 @@ class Desk:
         nets it out at the broker (one bought 65, the other sold 65: net 0) — that is not "closed by hand" (2026-12-26)"""
         net = int(got.get(L.c.tsym, 0))
         have = net if L.side == "B" else -net
-        return have + sum(self._now(o) for o in self.legs.values() if o is not L and o.c.tsym == L.c.tsym and o.side != L.side)
+        rel = self.__dict__.get("released", {}).get(L.c.tsym, 0)  # (left here by a quant that moved to another account, not closed by hand yet)
+        other = abs(rel) if rel and (rel > 0) != (L.side == "B") else 0
+        return have + other + sum(self._now(o) for o in self.legs.values() if o is not L and o.c.tsym == L.c.tsym and o.side != L.side)
 
     async def price(self, c):
         """the price an exit goes by: the live one; missing or old (the feeds away, a contract without trades) → the broker's own last price"""
@@ -419,6 +423,10 @@ class Desk:
         if L is not None:
             L.sent += 1
 
+    def covered(self, L):
+        """is something sold on this account that this bought leg covers?"""
+        return any(x.side == "S" and x.qty > 0 and covers(L.c.tsym, x.c.tsym) for x in self.legs.values())
+
     def _refused(self, tag, reason):
         """the broker refused an order (at once, or in the order book after taking it). 2026-12-15 (owner's live CRUDEOILM at Shoonya: three
         entries refused for margin stopped the whole account until Resume): a refused ENTRY is not counted — it is never sent again
@@ -430,6 +438,8 @@ class Desk:
         L = self._leg_of(tag)
         if L is not None and not self.trading(L.c.exch):         # (it reached the broker a moment after the close: no reason to stop the account)
             return
+        if L is not None and L.side == "B" and parts[3:] and parts[3].startswith("out") and SHORT.search(reason or "") and self.covered(L):
+            return                                               # 2026-12-31: the margin of the sold leg it covers — not a fault of the account (execute.exit_leg)
         self.refused_row += 1
         if self.refused_row >= self.max_row:
             self.halt(f"the broker refused {self.refused_row} orders in a row (last: {reason or 'no reason given'})")
@@ -670,6 +680,8 @@ class Desk:
                 await self._cancel(x)
             mine = L.sl if which == "sl" else L.tp
             got = [self.book[x] for x in mine if x in self.book]
+            if not got:                                          # (2026-12-30: an exit counted them while the other side was being cancelled)
+                continue
             # finished = none of this side's orders still open (2026-12-14, chaos seed 24456: an older target of the same side, cancelled,
             # kept "all complete" false — the fill was never settled and the opposite position it made never checked)
             if not any(g.status == "open" for g in got):
@@ -770,20 +782,52 @@ class Desk:
         """2026-12-14: Lens's own closing order(s) for L filled `n` — if the owner had closed the position by hand meanwhile, the account now
         holds the contract the OTHER way (no quant asked for it): only what Lens itself closed is bought / sold back (_undo, bounded). A
         contract another of Lens's legs also holds is left alone (the account's net is theirs too). Positions unreadable → said in an alert."""
-        if any(o is not L and o.c.tsym == L.c.tsym and o.qty > 0 for o in self.legs.values()):
-            if n > 0:                                            # (asked again when that other leg turns out closed by hand too: sync_positions)
-                self.__dict__.setdefault("_later", {})[(L.c.tsym, L.side)] = (time.monotonic(), L, n, what)
+        # 2026-12-30 (world case 10010069): three quants in one contract, all out in the same second, one of them straight in again: its first fills
+        # stood in the broker's positions a moment before the order book told Lens — read as "the other way", 195 of the new trade were sold. A leg on
+        # its way in or out in this contract: its orders finish first, then the account is read — and read again when one began meanwhile
+        asks = self.__dict__.setdefault("_asks", [])              # (legs that are only waiting here: never two waiting for each other)
+        asks.append(L)
+        try:
+            have = await self._other_way(L, n, what)
+        finally:
+            asks.remove(L)
+        if have == "later":
             return
-        have = await self.held(L)
-        if have is None and not self.blocked:
-            await asyncio.sleep(1.0)
-            have = await self.held(L)
         if have is None:
             self.ev("alert", key=L.key, text=f"{L.c.tsym}: {what} filled and the broker's positions could not be read — check that the account "
                                              "does not now hold it the other way (if it was closed by hand meanwhile)")
             return
         if have < 0:
             await self._undo(L, min(-have, n), why=f"{what} filled after the position was closed at the broker (by hand?) — together they closed")
+
+    def _moving(self, L):
+        """another leg of the same contract has orders working (in or out)"""
+        return any(o is not L and o.c.tsym == L.c.tsym and (o.entering or o.busy) and o not in self.__dict__.get("_asks", ()) for o in self.legs.values())
+
+    async def _other_way(self, L, n, what):
+        """the account's net in L's contract as L sees it, read while no other leg of this contract is at work ("later": another leg holds it too)"""
+        have = None
+        for _ in range(4):
+            for _ in range(120):
+                if not self._moving(L) or self.blocked:
+                    break
+                await asyncio.sleep(0.5)
+            same = [o for o in self.legs.values() if o is not L and o.c.tsym == L.c.tsym]
+            if any(o.qty > 0 for o in same):
+                if n > 0:                                        # (asked again when that other leg turns out closed by hand too: sync_positions)
+                    self.__dict__.setdefault("_later", {})[(L.c.tsym, L.side)] = (time.monotonic(), L, n, what)
+                return "later"
+            have = await self.held(L)
+            if have is None and not self.blocked:
+                await asyncio.sleep(1.0)
+                have = await self.held(L)
+            if have is None or have >= 0 or self.blocked:
+                break
+            if not self._moving(L) and not any(o is not L and o.c.tsym == L.c.tsym and o.qty > 0 for o in self.legs.values()):
+                break
+        else:                                                    # (the others never came to rest: nothing is sent on a moving count)
+            return "later"
+        return have
 
     async def _trim(self, L):
         """a stop or target filled in part: the open protective orders on each side are cut down (the last slices first) so that neither side
@@ -856,7 +900,8 @@ class Desk:
                       "reached the broker")
             raise Halted(self.halted or "an order's answer was lost")
         from .brokers.base import OrderState
-        self.book[oid] = OrderState(oid=oid, tag=tag, status="open", qty=qty, price=price, trigger=trigger, kind=kind, side=side, tsym=c.tsym)
+        self.book[oid] = OrderState(oid=oid, tag=tag, status="open", qty=qty, price=price, trigger=trigger, kind=kind, side=side, tsym=c.tsym,
+                                    raw={"exch": c.exch})     # (its exchange: a stop whose leg is gone is found again by it - _resting)
         self.ev("placed", oid=oid, tag=tag, side=side, qty=qty, kind=kind, price=price, trigger=trigger, tsym=c.tsym)
         return oid
 
@@ -1203,7 +1248,7 @@ class Desk:
         L.busy = True
         try:
             cs, c = L.close_side, L.c
-            gave_up, put_back, oids, n_prot, avg_prot, wait_, L.kind, sure = None, False, [], 0, None, False, None, False
+            gave_up, put_back, oids, n_prot, avg_prot, wait_, L.kind, sure, twice = None, False, [], 0, None, False, None, False, 0
             base = float(s["exit_buffer_pct"])
             buf = max(base, min(10.0, base * (1 + (again if wide is None else wide))))
             if L.qty > 0:                                        # 1. what the account holds, before anything is touched
@@ -1256,7 +1301,10 @@ class Desk:
                             self.errors = (self.errors + [f"cancel {oid}: {e}"])[-20:]
                     await self._wait(ids, 10)
                 n_prot, avg_prot = self._filled(ids)             # a protective order that filled meanwhile counts
-                L.qty = max(0, L.qty - n_prot)
+                # 2026-12-30 (world case 10000714, 200 lots in 8 slices: two slices of the target filled in the second of the exit): those _protect_fill
+                # has counted already are not taken off again — Lens counted 8,060 while the broker held 10,530, and the rest was left there
+                twice = min(n_prot, sum(L.settled.get(x, 0) for x in ids))
+                L.qty = max(0, L.qty - (n_prot - twice))
                 still = [x for x in ids if self.book.get(x) is not None and self.book[x].status == "open"]
                 L.sl = [x for x in L.sl if x in still or x not in ids]
                 L.tp = [x for x in L.tp if x in still or x not in ids]
@@ -1383,7 +1431,11 @@ class Desk:
                 # the owner closed by hand at the very moment Lens's exit (or its stop / target, while the exit worked — chaos seed 24456)
                 # filled (a race no software prevents): the account now holds the other way — only what Lens itself sold / bought is closed
                 # again (bounded, _undo); when Lens cannot, an alert says so
-                await self._check_other_way(L, n_lens + n_prot, "the exit" if n_lens else "its stop / target (during the exit)")
+                ask = self._check_other_way(L, n_lens + n_prot, "the exit" if n_lens else "its stop / target (during the exit)")
+                if self._moving(L):                              # (it waits for the other leg's orders: this exit is not held up by them)
+                    self._spawn(ask)
+                else:
+                    await ask
             if gave_up and L.qty > 0:
                 L.stuck = gave_up
                 unsure = [o for o in oids if o in self.book and self.book[o].status == "open"]
@@ -1420,7 +1472,7 @@ class Desk:
             n, avg = self._filled(oids)
             tot = n + n_prot
             avg_all = ((n * (avg or 0)) + n_prot * (avg_prot or 0)) / tot if tot else None
-            L.closed += tot
+            L.closed += tot - twice
             L.exit_avg, L.why = avg_all, why
             self.ev("exit", key=key, closed=tot, avg=avg_all, why=why, left=L.qty, stopped=gave_up or (f"waits for Resume ({self.blocked})" if L.waits else None))
             return tot, avg_all
@@ -1486,10 +1538,30 @@ class Desk:
         way. On two checks in a row: a stop / target whose leg is over is cancelled, again and again until the broker says it is gone; one whose
         leg nobody knows any more (its quant deleted, then a restart) only as far as it covers more than the account holds."""
         was, self._idle = getattr(self, "_idle", set()), set()
+        rel = self.__dict__.get("released") or {}                # (what a quant that moved to another account left here: closed by hand → over)
+        own = lambda t: sum(self._now(L) * (1 if L.side == "B" else -1) for L in self.legs.values() if L.c.tsym == t)      # noqa: E731
+        # 2026-12-27 (cases 5001622 / 5001692): closed by hand while the stop was still resting, and the price touched it before Lens could cancel it → the
+        # account now holds the OTHER way and no quant is left here to notice. Said once; what it is, is the owner's to close
+        after = self.__dict__.setdefault("after", {})
+        for t, q in rel.items():
+            after[t] = 1 if q > 0 else -1
+        for t in list(after):
+            rest = int(got.get(t, 0)) - own(t)
+            if any(L.c.tsym == t and (L.busy or L.entering) for L in self.legs.values()):
+                continue
+            if rest * after[t] < 0 and int(got.get(t, 0)) * after[t] < 0:      # (flat, while a quant back here counts its own: closed by hand, said there)
+                rel.pop(t, None)
+                del after[t]
+                self.ev("alert", text=f"{t}: the account now holds {abs(rest)} the OTHER way. Its quant had moved to another account, you closed the position, "
+                                      f"and its stop loss order filled as well. {'Buy' if rest < 0 else 'Sell'} {abs(rest)} at the broker to be flat again")
+            elif not rest and not any(o.tsym == t for L, o in self._resting() if L is None):
+                del after[t]
+        for t in [t for t in rel if int(got.get(t, 0)) == own(t)]:
+            del rel[t]
         if not self.ready or self.blocked:
             return []
-        rest = self._resting()
-        idle, lost = [o for L, o in rest if L is not None and self._over(L)], {}
+        rest = [(None if L is not None and self._over(L) and rel.get(o.tsym) else L, o) for L, o in self._resting()]    # (back on an account where the
+        idle, lost = [o for L, o in rest if L is not None and self._over(L)], {}          # position it left is still open: its stop protects it until then)
         for L, o in rest:
             if L is None:
                 lost.setdefault((o.tsym, o.side), {}).setdefault(tuple(o.tag.split(":")[:3]), []).append(o)

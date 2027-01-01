@@ -442,7 +442,15 @@ impl Src {
                         .collect();
                     window(&y, n(0), 2)
                 };
-                vec![a(zip2(&side(true), &side(false), |u, d| if d > 0.0 { 100.0 - 100.0 / (1.0 + u / d) } else { 100.0 }))]
+                // (no volume in the window = no value, 2026-12-31)
+                let vol = window(v, n(0), 2);
+                vec![a(zip3(&side(true), &side(false), &vol, |u, d, t| {
+                    if t > 0.0 {
+                        if d > 0.0 { 100.0 - 100.0 / (1.0 + u / d) } else { 100.0 }
+                    } else {
+                        NAN
+                    }
+                }))]
             }
             25 => {
                 let m = self.part((22, HL, 0, 0, 0), || zip2(h, l, |x, y| (x + y) / 2.0));
@@ -454,8 +462,10 @@ impl Src {
             }
             _ => {
                 let (hh, ll) = (self.ext(OHLC, f, 1, n(0), true), self.ext(OHLC, f, 2, n(0), false));
-                let cl = zip2(&hh, c, |x, y| if x.is_nan() { NAN } else { y });
-                vec![a(shift(&f.f[0], n(0) - 1)), hh, ll, a(cl)]
+                // the n candles before this one (2027-01-01: Quantman leaves the candle that just closed out)
+                let (hh, ll) = (shift(&hh, 1), shift(&ll, 1));
+                let cl = zip2(&hh, &shift(c, 1), |x, y| if x.is_nan() { NAN } else { y });
+                vec![a(shift(&f.f[0], n(0))), a(hh), a(ll), a(cl)]
             }
         };
         Ok((s, out))

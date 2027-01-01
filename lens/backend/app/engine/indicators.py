@@ -462,9 +462,11 @@ def _stoch_rsi(c, rp, sp, ks, dp):
 
 
 def _lastn(o, h, l, c, n):
-    """the last n candles as one: the first one's open, the highest high, the lowest low, the last close"""
-    hi = _roll(h, n, np.max)
-    return _shift(o, n - 1), hi, _roll(l, n, np.min), np.where(np.isnan(hi), np.nan, c)
+    """the n candles BEFORE this one as a whole: the first one's open, the highest high, the lowest low, the last close. Quantman's "Last N
+    Candles" leaves the candle that just closed out (2027-01-01: every quant that reads it — 1- and 3-minute — matches more trades so:
+    Q1893 315 → 332 of 468, its family 81 → 92 of 110, Q1940 58 → 79 of 119), so "close above the last N candles' high" can happen"""
+    hi = _shift(_roll(h, n, np.max), 1)
+    return _shift(o, n), hi, _shift(_roll(l, n, np.min), 1), np.where(np.isnan(hi), np.nan, _shift(c, 1))
 
 
 def _mfi(h, l, c, v, n):
@@ -472,8 +474,14 @@ def _mfi(h, l, c, v, n):
     ch = np.diff(tp, prepend=np.nan)
     up = _roll(np.where(ch > 0, tp * v, 0.0), n, np.sum)
     dn = _roll(np.where(ch < 0, tp * v, 0.0), n, np.sum)
+    vol = _roll(v, n, np.sum)                                     # no volume in the window = no value (2026-12-31: it said 100, as if all money flowed in)
     with np.errstate(all="ignore"):
-        return np.where(dn > 0, 100 - 100 / (1 + up / dn), 100.0)
+        return np.where(vol > 0, np.where(dn > 0, 100 - 100 / (1 + up / dn), 100.0), np.nan)
+
+
+def _obv(c, v):
+    """on balance volume; no value before the first traded volume"""
+    return np.where(np.cumsum(v) > 0, np.cumsum(np.sign(np.diff(c, prepend=c[:1])) * v), np.nan)
 
 
 # ── day-based: the day's open, high, low and close from its minutes ──
@@ -569,8 +577,8 @@ def _yesterday(b, p, *_):
 
 def _hhmm(t):
     hh, mm = str(t).split(":")
-    from ..session import of_n
-    return int(hh) * 60 + int(mm) - of_n(_n())["open_min"]        # (the market's opening minute: 09:15 NSE · 09:00 MCX)
+    from ..session import at, of_n
+    return at(int(hh) * 60 + int(mm), of_n(_n()))                 # (the market's opening minute: 09:15 NSE · 09:00 MCX)
 
 
 def _candle_at(b, p, *_):
@@ -737,7 +745,7 @@ CATALOGUE = {
     "macd": ({"fast": 12, "slow": 26, "signal": 9}, ("macd", "signal", "histogram"), _macd),
     # momentum
     "rsi": ({"period": 14}, ("value",), lambda b, p, *_: {"value": _valid(lambda c: _rsi(c, int(p["period"])), b["close"])}),
-    "stochastic": ({"k_period": 14, "k_smooth": 1, "d_period": 3}, ("k", "d"),
+    "stochastic": ({"k_period": 14, "k_smooth": 3, "d_period": 3}, ("k", "d"),       # (%K over 3 candles, as Quantman's: lines.K_SMOOTH)
                    lambda b, p, *_: dict(zip(("k", "d"), _valid(lambda h, l, c: _stochastic(h, l, c, int(p["k_period"]), int(p["k_smooth"]), int(p["d_period"])),
                                                                 b["high"], b["low"], b["close"])))),
     "stoch_rsi": ({"rsi_period": 14, "stoch_period": 14, "k_smooth": 3, "d_period": 3}, ("k", "d"),
@@ -766,7 +774,7 @@ CATALOGUE = {
     "mfi": ({"period": 14}, ("value",),
             lambda b, p, *_: {"value": _valid(lambda h, l, c, v: _mfi(h, l, c, v, int(p["period"])), b["high"], b["low"], b["close"], _vol(b))}),
     "obv": ({}, ("value",),
-            lambda b, p, *_: {"value": _valid(lambda c, v: np.cumsum(np.sign(np.diff(c, prepend=c[:1])) * v), b["close"], _vol(b))}),
+            lambda b, p, *_: {"value": _valid(_obv, b["close"], _vol(b))}),
 }
 # the choices a setting can take (the rest are numbers; candle_at's start / end are times like 09:15)
 CHOICES = {
@@ -791,7 +799,7 @@ def warmup_bars(spec, N=None):
     g = lambda k, d=0: int(float(p.get(k, d)))                            # noqa: E731
     need = {"rsi": 5 * n, "atr": 5 * n, "supertrend": 5 * n, "ema": 3 * n, "macd": 3 * g("slow", 26) + 3 * g("signal", 9),
             "sma": n, "wma": n, "hma": n + int(math.sqrt(max(n, 1))), "bollinger": n, "cci": n, "donchian": n + 1, "candle": g("shift") + 1,
-            "lastn": n, "adx": 5 * (g("di_length") + g("adx_smoothing")), "aroon": n + 1, "williams_r": n, "fisher": n + 20,
+            "lastn": n + 1, "adx": 5 * (g("di_length") + g("adx_smoothing")), "aroon": n + 1, "williams_r": n, "fisher": n + 20,
             "keltner": max(3 * g("length"), 5 * g("atr_length")), "ichimoku": g("span") + g("displacement"), "halftrend": 500,
             "chandelier": 5 * n, "psar": 50, "stochastic": g("k_period") + g("k_smooth") + g("d_period"),
             "stoch_rsi": 5 * g("rsi_period") + g("stoch_period") + g("k_smooth") + g("d_period"), "roc": n + 1, "momentum": n + 1, "mfi": n + 1,
@@ -881,15 +889,24 @@ def _values(spec, base, days, params, fn, tf, D, share=False):
 def _compute(spec, base, days, typ, params, fn, tf, D, N):
     res, nb = _values(spec, base, days, params, fn, tf, D)
     out = {k: to_minutes(v, D, tf) for k, v in res.items()}
+    # "close~" (strategy.HELD): the candle's value inside a formula — its last completed candle's, all the time (2026-12-31, below)
     for o, k in spec.get("agos") or []:
-        out[f"{o}@{int(k)}"] = to_minutes(_shift(res[o], int(k)), D, tf)
+        v = res[o.rstrip("~^")]
+        v = to_minutes(_shift(v, int(k)) if k else v, D, tf)
+        if o.endswith("^"):                                       # (strategy._open_candles: not known at the new day's first price)
+            v = np.array(v, dtype=np.float64)
+            v[N - 1::N] = np.nan
+        out[f"{o}@{int(k)}" if k else o] = v
     if typ == "candle" and tf > 1:
         # a k-minute candle is known when it closes (owner 2026-11-25, "BN 3N - 1 live": all 174 of Quantman's entries sit on a 3-minute
         # close although the entry also reads 1-minute RSIs) — between its closes it has no value, so a condition on it is true only then
         fresh = np.zeros(N, bool)
         fresh[np.minimum((np.arange(nb) + 1) * tf, N) - 1] = True
         stale = ~np.tile(fresh, D)
-        for v in out.values():
-            v[stale] = np.nan
+        # … but a formula (Math) reads the last completed candle's value until the next one closes, as Quantman does (owner 2026-12-31, Q1893:
+        # 468 Quantman legs against 211 — its exit is a formula of a 3-minute candle; 22 exports compared, only formulas hold the value)
+        for k, v in out.items():
+            if "~" not in k:
+                v[stale] = np.nan
     return out
 

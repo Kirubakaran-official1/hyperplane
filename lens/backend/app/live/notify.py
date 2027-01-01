@@ -80,6 +80,15 @@ def left_behind(dep, name, uid, left):
     send(text, key=f"left:{dep}", every=3600, uid=uid)
 
 
+def entered_open(c, dep, day):
+    """does this quant's log of the day show a leg entered and not closed? Its record of what is held may be a moment behind (2026-12-31, world case 30010427:
+    bought, 0.2 s later the service went down, the account was removed meanwhile — nothing was said)"""
+    at = {}
+    for x in c.execute("SELECT kind, detail->'e' AS e FROM live_events WHERE dep_id = %s AND day = %s AND kind IN ('paper_in', 'paper_out') ORDER BY id", (dep, day)).fetchall():
+        at[(x["e"][1], x["e"][2])] = x["kind"]
+    return "paper_in" in at.values()
+
+
 def send(text, key=None, every=600, uid=None):
     """queue one alert (deduplicated by key or text: the same one at most once in `every` seconds); uid = whose alert it is (see for_admin)"""
     if not on():

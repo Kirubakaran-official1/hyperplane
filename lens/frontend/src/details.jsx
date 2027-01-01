@@ -3,7 +3,7 @@
 // settings · Fields [Future / Equity] Item n · Candle Interval · Chart Type), Conditions per case (Entry / Exit When as flowing text with
 // the joins in bold, the legs as pills, each adjustment's Adjust When and Adjustment Legs), Advanced Options and Expiry.
 import React from "react";
-import { caseLegs, CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, RE_OPTS, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
+import { caseLegs, CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, RE_OPTS, sesOf, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
 
 const fmtD = d => d ? new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
@@ -53,7 +53,7 @@ const LIVE_ROWS = [["product", "Product", v => v === "MIS" ? "MIS (intraday)" : 
   ["margin_seq", "Buy legs first (margin)", v => v === false ? "No" : "Yes"], ["squareoff_on_fail", "Square off if a leg's entry fails", v => v === false ? "No" : "Yes"],
   ["day_max_loss", "Stop for the day after a loss of", v => v ? `₹${Number(v).toLocaleString("en-IN")}` : "Not set"]];
 export function QuantDetails({ strategy: s, name, folder, onClose, live }) {
-  const inds = s.indicators || [], o = s.options || {};
+  const inds = s.indicators || [], o = s.options || {}, ses = sesOf(null, s.index);
   const items = [s.index, ...new Set(inds.map(x => x.script).concat((s.cases || []).flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
   const item = k => Math.max(1, items.indexOf(k || s.index) + 1);
   const f = (k, v) => <div className="qd-f"><span>{k}</span><b>{v}</b></div>;
@@ -83,9 +83,10 @@ export function QuantDetails({ strategy: s, name, folder, onClose, live }) {
                     : legText(x.leg, ++nx)}</React.Fragment>)}</div></div></div>)}
               </div>; })}</section>
           <section className="qd-card"><h4>Advanced Options</h4><div className="qd-row">{f("Fills", o.fill === "next_open" ? "Next minute's open" : "At the signal price (as Quantman)")}
-            {f("Acts on the 09:15 candle", o.signal_0915 ? "Yes" : "No — from 09:16")}{o.daily && (o.daily.sl || o.daily.tp) ? f("Daily targets", `StopLoss ${o.daily.sl ? `₹${o.daily.sl}` : "—"} · StopGain ${o.daily.tp ? `₹${o.daily.tp}` : "—"}`) : null}</div></section>
+            {f(`Acts on the ${ses.open} candle`, o.signal_0915 ? "Yes" : `No — from ${ses.next}`)}{o.daily && (o.daily.sl || o.daily.tp) ? f("Daily targets", `StopLoss ${o.daily.sl ? `₹${o.daily.sl}` : "—"} · StopGain ${o.daily.tp ? `₹${o.daily.tp}` : "—"}`) : null}</div></section>
           <section className="qd-card"><h4>Expiry</h4><div className="qd-row">{f("Strategy Type", o.positional ? `Positional · closes ${o.positional.days_before} day${o.positional.days_before === 1 ? "" : "s"} before expiry` : "Intraday")}
-            {f("Trade During", `${o.start || "09:15"} - ${o.end || "15:15"}`)}{f("Max Transactions Per Day", o.max_trades_per_day ?? "—")}
+            {f("Trade During", `${o.start || ses.open} - ${o.end || ses.end}`)}{f("Max Transactions Per Day", o.max_trades_per_day ?? "—")}
+            {o.adjust_at === "immediate" && f("Adjustment / OpenNewlegs", "Immediate")}
             {(s.cases || []).length > 1 && f("Cases", o.cases === "parallel" ? "In parallel — each case on its own" : "In sequence — one trade at a time")}</div></section>
           {live && <section className="qd-card" id="qd-live"><h4>Live Settings</h4><div className="qd-row">
             {f("Where it trades", live.mode === "paper" ? "Paper — nothing sent to a broker" : `${live.account ? `${live.account.broker} ${live.account.client_id}` : `Account ${live.account_id || "—"}`}${(live.settings || {}).shadow ? " · Shadow (orders worked out, never sent)" : " · real orders"}`)}

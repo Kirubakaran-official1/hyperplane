@@ -37,6 +37,7 @@ import time
 import numpy as np
 
 from . import core
+from .cores import shut as shut_cores
 from .indicators import TIMEFRAMES, warmup_days
 from .metrics import kelly_score
 from .sim import Cancelled, Paused, Run
@@ -102,6 +103,61 @@ def beat(focus, P, K, D, T, c):
     if focus == "drawdown":
         return (D < cD) & kP & kK
     return (T < cT) & kP & kK & kD
+
+
+# owner 2026-12-27 ("if I choose more profit at the top and good Kelly, fewer trades, less drawdown at the bottom, I need more profit WITH the
+# higher Kelly, fewer trades and less drawdown — interconnect both"): with a focus, the ticked goals (job["must"]) are conditions — each one
+# better than the quant now too; everything not ticked is still kept within FOCUS_TOL
+GOAL_SAY = {"smooth": "steadier growth", "drawdown": "a smaller worst fall", "profit": "more profit", "kelly": "a higher Kelly", "sharpe": "a higher Sharpe ratio",
+            "trades": "fewer trades", "win": "more winning trades", "ratio": "more profit for its worst fall"}
+
+
+def musts(job):
+    """the conditions of a focus run, in the order ticked (none without a focus)"""
+    if job.get("focus") not in FOCUS:
+        return []
+    return [g for g in dict.fromkeys(job.get("must") or []) if g in GOALS and g != job["focus"]]
+
+
+def met(g, get, now, tg=None):
+    """one condition met: goal g better than now — with a number typed for it, that number reached ("trades around N": within 10 % of N, or
+    nearer to it than now; "Kelly at least K")"""
+    f, sign = GOALS[g]
+    a, b, tg = get(f), now(f), tg or {}
+    if g == "trades" and "trades" in tg:
+        n = tg["trades"]
+        return (abs(a - n) <= 0.1 * n) | (abs(a - n) < abs(b - n))
+    if g == "kelly" and "kelly" in tg:
+        return a >= tg["kelly"]
+    return sign * a > sign * b
+
+
+def wins(focus, must, get, now, tg=None):
+    """better than now (beat) and every condition met: get / now give a number by its field name — numbers and numpy arrays alike"""
+    ok = beat(focus, *(get(k) for k in ("profit", "kelly", "max_dd", "trades")), tuple(now(k) for k in ("profit", "kelly", "max_dd", "trades")))
+    for g in (must or []) if focus else []:
+        ok = ok & met(g, get, now, tg)
+    return ok
+
+
+def behind(focus, must, get, now, tg=None):
+    """how far from passing (0 = passes): each thing asked for that is missed costs a step of 0.15 and more the further it is, as a share of
+    the quant now — the "closest" setting shown when none passes"""
+    asked = {focus or "profit": 0.0, **{g: 0.0 for g in (must or [])}}
+    for g in ("profit", "kelly", "drawdown"):
+        asked.setdefault(g, FOCUS_TOL if focus else 0.0)
+    out = 0.0
+    for g, tol in asked.items():
+        f, sign = GOALS[g]
+        a, b = np.asarray(get(f), float), float(now(f))
+        if tol or (not focus and g != "profit"):                   # only to be kept
+            ok, gap = sign * a >= sign * b - tol * abs(b), sign * (b - a)
+        elif g == "trades" and "trades" in (tg or {}):
+            ok, gap = met(g, get, now, tg), np.abs(a - tg["trades"]) - abs(b - tg["trades"])
+        else:
+            ok, gap = met(g, get, now, tg), sign * (((tg or {}).get("kelly", b) if g == "kelly" else b) - a)
+        out = out + np.where(ok, 0.0, 0.15 + np.clip(gap / max(abs(b), 1e-6), 0.0, 1.0))
+    return out
 
 
 def weights(goals):
@@ -267,6 +323,12 @@ TOP_CURVES = 25                           # the top settings whose whole curves 
 # LINE_POINTS points (the line is 132 px wide: every k-th traded day + the highest and the lowest)
 LINE_POINTS = 240
 LINE_SECONDS = 25.0
+
+
+def M_col(M, k):
+    """column k of a matrix of rows — or of the sweep's store (sweep.Cols: read once, kept)"""
+    return M.col(k) if hasattr(M, "col") else np.asarray(M[:, k], np.float64)
+
 INT_PARAMS = ("period", "fast", "slow", "signal", "shift", "days", "di_length", "adx_smoothing", "length", "atr_length", "amplitude", "conversion",
               "base", "span", "displacement", "k_period", "k_smooth", "d_period", "rsi_period", "stoch_period")
 
@@ -383,6 +445,8 @@ def hhmm(m, ses=None):
     """minute of the session → "HH:MM" (ses: the quant's market — NSE opens 09:15, MCX 09:00)"""
     from ..session import NSE
     m = int(m) + (ses or NSE)["open_min"]
+    if (ses or NSE)["n"] == 1440:                                 # (Delta's day runs over midnight)
+        m %= 1440
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
@@ -638,7 +702,8 @@ class Search:
     def __init__(self, job, market, lot, progress=None, seconds=1800, seed=7, resume=None, save=None, spent=0.0):
         self.job, self.base, self.knobs = job, job["base"], job["knobs"]
         self.goals = [g for g in (job.get("goals") or []) if g in GOALS]
-        self.tg = targets(job)
+        self.tg_all = targets(job)                                # "trades around N" as typed: the whole period's
+        self.tg = dict(self.tg_all)                                # … and its share of the ranked days (the split is known below)
         self.T, self.min_trades = ("score" if self.goals else job["target"]), job["min_trades"]
         self.mk, self.lot, self.progress = market, lot, progress
         self.days = [d.isoformat() for d in market.days[market.first:]]
@@ -661,6 +726,8 @@ class Search:
         self.stopped = ""
         self.pool, self.cores = None, 1
         self._scores = {}
+        if "trades" in self.tg:                                    # (2026-12-27: N was read as the ranked days' count — 200 asked gave ~285 in all)
+            self.tg["trades"] = max(1.0, self.tg["trades"] * self.split / D)
         self.S = BLOCKS if self.split >= 2 * BLOCKS else 0               # the ranked part in 8 blocks (consistency, PBO)
         # the recent part (owner 2026-11-26: "a recent fade-off tag — the last 20 %"): the last recent_pct % of the days, and the days before it
         self.rpct = int(job.get("recent_pct") or 20)
@@ -669,11 +736,42 @@ class Search:
         # "improve one thing" (owner 2026-12-13: "reduce the trade count without affecting the profit … the same for drawdown … everything is
         # good, increase the profit … only increase the Kelly"): that number better than now, the others kept within FOCUS_TOL
         self.focus = job.get("focus") if job.get("focus") in FOCUS else None
+        self.must = musts(job)                                     # … and the ticked conditions, each better than now too
         self.refd = job.get("_refd")                              # the finder: the reference quants' daily P&L (each ranking line's correlation)
         self.cur = None                                                   # the current quant's own row (run() works it out)
+        # "remove the fade on the unseen days" (owner 2026-12-27: "I only need to remove the unseen fade … with the more profit, with good
+        # drawdown"): off unless ticked. With it a fade = the unseen days earn under FADE_OK of the ranked days' pace (or lose money), and the
+        # goals, the conditions and "better than now" are read over the WHOLE period — the unseen days then take part in the choice, so they
+        # are no clean test any more (the page says so). jp = where the numbers a setting is judged by start in its row, jtg = their targets
+        self.nuf = bool(job.get("no_unseen_fade")) and job.get("aim") != "fade"
+        self.jp = 2 * NF if self.nuf else 0
+        self.jtg = self.tg_all if self.nuf else self.tg
         self.bedges = np.linspace(0, self.split, self.S + 1).astype(int) if self.S else None
 
-    def lean_cols(self):
+    def judged(self, r):
+        """the part of a row (or of a matrix of rows) a setting is judged by: the ranked days — the whole period with nuf"""
+        return r[..., self.jp:self.jp + NF]
+
+    def unseen_paces(self, r):
+        """profit a day on the ranked days and on the unseen days (a row, or a matrix / the store: a column at a time)"""
+        pf, D = FIELDS.index("profit"), len(self.days)
+        a, b = (r[pf], r[NF + pf]) if getattr(r, "ndim", 2) == 1 else (M_col(r, pf), M_col(r, NF + pf))
+        return a / self.split, b / max(1, D - self.split)
+
+    def unseen_fades(self, r):
+        """a fade on the unseen days: they lost money, or earned under FADE_OK of the ranked days' pace"""
+        p0, p1 = self.unseen_paces(r)
+        return (p1 <= 0) | ((p0 > 0) & (p1 < self.FADE_OK * p0))
+
+    def unseen_depth(self, r):
+        """how deep that fade is, 0 (none) … 1 (the unseen days made nothing or lost) — of one row"""
+        p0, p1 = (float(x) for x in self.unseen_paces(r))
+        if p0 <= 0:
+            return 0.0 if p1 > 0 else 1.0
+        want = self.FADE_OK * p0
+        return max(0.0, min(1.0, (want - p1) / want))
+
+    def lean_cols(self, extra=True):
         """round 57: the numbers of each row a large search's report reads (the store keeps only these; every row shown is worked out
         whole) → (columns of the full row, per part of the row which slow numbers to work out: 1 the curve's straightness, 2 skew / kurt)"""
         f = FIELDS.index
@@ -683,8 +781,11 @@ class Search:
         def add(part, names):
             want.setdefault(part, set()).update(f(x) for x in names)
         add(0, goal | {"profit", "trades", "sharpe", "skew", "kurt", "kelly", "max_dd"})   # (round 68: the honest tags read Kelly / drawdown here)
-        add(1, goal | {"profit", "sharpe"})                       # (round 68: the ranking's quarter for the Sharpe, wherever it is scored)
-        add(2, {"profit", "trades", "kelly", "max_dd", "smooth"})   # (2026-12-25: trades — "around N trades" of Deep research reads the whole
+        add(1, goal | {"profit", "sharpe"} | ({"trades", "kelly", "max_dd"} if extra else set()))   # (round 68: the ranking's quarter for the Sharpe,
+        # wherever it is scored · extra: the "Unseen days" list of the output, 2026-12-27; a search paused before that keeps its own columns)
+        if self.nuf:
+            add(2, goal | {"sharpe"})
+        add(2, {"profit", "trades", "kelly", "max_dd", "smooth"} | {GOALS[g][0] for g in self.must})   # (2026-12-25: trades — "around N trades" of Deep research reads the whole
         # period's; without it a grid above DICT_MAX settings stopped at its report: run 3116, 1 crore)
         parts = 3
         if self.edges is not None:
@@ -755,6 +856,9 @@ class Search:
         beats: over the whole period more profit, Kelly as good or better, drawdown as small or smaller than the current quant, and no fade.
         HONEST (round 68): on the ranked days only — fades: the ranked days' last quarter (2 of their 8 stretches) lost money or earned under
         half the pace of the rest; beats: on the ranked days more profit, Kelly as good, drawdown as small, and no fade"""
+        if self.nuf:
+            fade, c = bool(self.unseen_fades(r)), self.cur
+            return fade, bool(c is not None and not fade and self.whole(r))
         if HONEST and self.S:
             a, z = self._blocks_at()
             b = np.asarray(r[a:z], float)
@@ -763,8 +867,7 @@ class Search:
             fade = bool(late <= 0 or (early > 0 and late < 0.5 * early))
             c, f = self.cur, FIELDS.index
             g = lambda x, k: x[f(k)]                                                     # noqa: E731
-            beats = bool(c is not None and not fade and beat(self.focus, *(g(r, k) for k in ("profit", "kelly", "max_dd", "trades")),
-                                                             tuple(g(c, k) for k in ("profit", "kelly", "max_dd", "trades"))))
+            beats = bool(c is not None and not fade and wins(self.focus, self.must, lambda k: g(r, k), lambda k: g(c, k), self.tg))
             return fade, beats
         D, ro = len(self.days), self.ro
         pf, ix = FIELDS.index("profit"), lambda k: 2 * NF + FIELDS.index(k)
@@ -772,9 +875,13 @@ class Search:
         pace0, pace1 = prev / self.rs, rec / (D - self.rs)
         fade = bool(rec <= 0 or (pace0 > 0 and pace1 < 0.5 * pace0))
         c = self.cur
-        beats = bool(c is not None and not fade and beat(self.focus, *(r[ix(k)] for k in ("profit", "kelly", "max_dd", "trades")),
-                                                         tuple(c[ix(k)] for k in ("profit", "kelly", "max_dd", "trades"))))
+        beats = bool(c is not None and not fade and wins(self.focus, self.must, lambda k: r[ix(k)], lambda k: c[ix(k)], self.tg_all))
         return fade, beats
+
+    def whole(self, r):
+        """better than now over the WHOLE period too (the unseen days in it) — said on the page, never used to choose"""
+        ix = lambda k: 2 * NF + FIELDS.index(k)                                          # noqa: E731
+        return bool(self.cur is not None and wins(self.focus, self.must, lambda k: r[ix(k)], lambda k: self.cur[ix(k)], self.tg_all))
 
     # ── "remove the fade" (owner 2026-11-27: "a specific option in the smart optimizer only to remove the fade — its ultimate goal to remove the
     # current fade, a quant common for all the period"): how steady a row is over the WHOLE period, 0 … 1 ──
@@ -820,6 +927,11 @@ class Search:
 
     def tags_all(self, M):
         """tags() of every row at once (the same comparisons, element by element): (fades, beats) as two bool arrays"""
+        if self.nuf:
+            fade, c, w = np.asarray(self.unseen_fades(M), bool), self.cur, lambda k: 2 * NF + FIELDS.index(k)                    # noqa: E731
+            if c is None:
+                return fade, np.zeros(len(fade), bool)
+            return fade, np.asarray(~fade & wins(self.focus, self.must, lambda k: M[:, w(k)], lambda k: c[w(k)], self.tg_all), bool)
         if HONEST and self.S:
             a, z = self._blocks_at()
             q = max(1, self.S // 4)
@@ -830,7 +942,7 @@ class Search:
             if c is None:
                 beats = np.zeros(len(fade), bool)
             else:
-                beats = ~fade & beat(self.focus, *(M[:, f(k)] for k in ("profit", "kelly", "max_dd", "trades")), tuple(c[f(k)] for k in ("profit", "kelly", "max_dd", "trades")))
+                beats = ~fade & wins(self.focus, self.must, lambda k: M[:, f(k)], lambda k: c[f(k)], self.tg)
             return np.asarray(fade, bool), np.asarray(beats, bool)
         D, ro = len(self.days), self.ro
         pf, ix = FIELDS.index("profit"), lambda k: 2 * NF + FIELDS.index(k)
@@ -841,7 +953,7 @@ class Search:
         if c is None:
             beats = np.zeros(len(fade), bool)
         else:
-            beats = ~fade & beat(self.focus, *(M[:, ix(k)] for k in ("profit", "kelly", "max_dd", "trades")), tuple(c[ix(k)] for k in ("profit", "kelly", "max_dd", "trades")))
+            beats = ~fade & wins(self.focus, self.must, lambda k: M[:, ix(k)], lambda k: c[ix(k)], self.tg_all)
         return np.asarray(fade, bool), np.asarray(beats, bool)
 
     def items(self):
@@ -1170,7 +1282,11 @@ class Search:
                 paused[0] = True
         from . import sweep as SW
         big = self.total > DICT_MAX                                # a large search: the report reads the store (sweep.Cols), no dict
-        rows, state, block, _ = plan.run(cores, stop, told, keep=self.lean_cols() if big and SW.LEAN else None)
+        keep = self.lean_cols() if big and SW.LEAN else None
+        if keep and self.sweep_resume is not None:                 # (paused by an earlier version: its store has fewer columns — carried on as it is)
+            old = self.lean_cols(extra=False)
+            keep = old if self.sweep_resume[1].get("cols") == [int(x) for x in old[0]] else keep
+        rows, state, block, _ = plan.run(cores, stop, told, keep=keep)
         self.skipped = getattr(plan, "skipped", 0)
         if (paused[0] or cancelled[0]) and self.save and self.run_id:
             # paused or stopped: which settings are tested + the store's layout; the rows stay in the run's file (work folder) — Resume carries
@@ -1264,18 +1380,32 @@ class Search:
             ok = few if few.any() else ok
         tg = np.stack(self.tags_all(M), axis=1) if len(items) else np.zeros((0, 2), bool)
         n_better = int((ok & tg[:, 1]).sum()) if len(items) else 0
+        free, way = ok, False                                      # (the same without "only better": the closest setting when none passes)
         if self.only_better:                                      # Rank and test: only settings better than the current quant in every way
             ok = ok & tg[:, 1]
-        if self.job.get("no_fade") and len(items):                # "Still strong lately" (owner 2026-11-27): no recent fade
+            if self.job.get("on_the_way") and (self.must or self.nuf) and len(items) and not ok.any():     # a grid between the steps (auto.Smart): none meets
+                f_ = lambda k: self.jp + FIELDS.index(k)           # noqa: E731   every condition yet → the ones that give nothing up, a step on the way
+                g_, n_ = (lambda k: M[:, f_(k)]), (lambda k: self.cur[f_(k)])
+                way = True
+                if self.nuf:                                       # (the unseen fade goes step by step: never a deeper one than now)
+                    (p0, p1), (c0, c1) = self.unseen_paces(M), self.unseen_paces(self.cur)
+                    calm = ~tg[:, 0] | ((p0 > 0) & (p1 * c0 >= c1 * p0) if c0 > 0 else p1 >= c1)
+                else:
+                    calm = ~tg[:, 0]
+                ok = free & calm & (g_("profit") >= (1 - FOCUS_TOL) * n_("profit")) & (g_("kelly") >= (1 - FOCUS_TOL) * n_("kelly")) \
+                    & (g_("max_dd") <= (1 + FOCUS_TOL) * n_("max_dd"))
+        if (self.job.get("no_fade") or self.nuf) and len(items) and not way:   # "Still strong lately" (owner 2026-11-27): no recent fade · nuf: none
             ok = ok & ~tg[:, 0]
         for rr in (self.job.get("realism") or []) if len(items) else []:   # the smart optimizer: realistic trailing only (engine/auto.py)
             v = lambda q: (np.asarray(self.knobs[q[0]]["values"], float)[combos[:, q[0]]] if q[0] is not None    # noqa: E731
                            else np.full(len(combos), float(q[1])))
             xs, ys = v(rr["x"]), v(rr["y"])
-            ok = ok & ((ys <= rr.get("ratio", 0.75) * xs + 1e-9) | ((xs == rr["orig"][0]) & (ys == rr["orig"][1])))
+            real = (ys <= rr.get("ratio", 0.75) * xs + 1e-9) | ((xs == rr["orig"][0]) & (ys == rr["orig"][1]))
+            ok, free = ok & real, free & real
         if self.job.get("tf_rule") and len(items):              # the timeframe rule (owner 2026-12-15, engine/tfrule.py): never ranked
             from .tfrule import mask as _tf_mask
-            ok = ok & _tf_mask(self.job["base"], self.knobs, combos, self.job["tf_rule"])
+            same_tf = _tf_mask(self.job["base"], self.knobs, combos, self.job["tf_rule"])
+            ok, free = ok & same_tf, free & same_tf
         band = self.job.get("trades_band")                      # the LENS Agent's "around N trades" (owner 2026-12-13: ±10 %, never past ±20 %)
         if band and len(items):                                   # whole-period trades inside the band; none → those nearer to it than the
             tt = M[:, 2 * NF + ni]                                # quant the search began from (a step on the way); none of those → as before
@@ -1317,14 +1447,15 @@ class Search:
         elif self.goals:
             is_t, oos_t = np.full(len(items), -1.0), np.full(len(items), -1.0)
             if ok.any():
+                jp = self.jp
                 if isinstance(M, np.ndarray):
-                    is_t[ok], oos_t[ok] = score(M[ok, :NF], self.goals, self.tg), score(M[ok, NF:2 * NF], self.goals, self.tg)
+                    is_t[ok], oos_t[ok] = score(M[ok, jp:jp + NF], self.goals, self.jtg), score(M[ok, NF:2 * NF], self.goals, self.tg)
                 else:                                                # the store: only the goals' columns are read
                     from .sweep import Part
-                    is_t[ok], oos_t[ok] = score(Part(M, ok, 0), self.goals, self.tg), score(Part(M, ok, NF), self.goals, self.tg)
+                    is_t[ok], oos_t[ok] = score(Part(M, ok, jp), self.goals, self.jtg), score(Part(M, ok, NF), self.goals, self.tg)
         else:
             ti = FIELDS.index(T)
-            is_t, oos_t = M[:, ti] if len(items) else np.zeros(0), M[:, NF + ti] if len(items) else np.zeros(0)
+            is_t, oos_t = M[:, self.jp + ti] if len(items) else np.zeros(0), M[:, NF + ti] if len(items) else np.zeros(0)
         _trace("ok, tags, scores")
         trd = M.col(ni) if hasattr(M, "col") else (M[:, ni] if len(items) else np.zeros(0))
         if _rep() and len(items):                                  # enough trades first, then by the target (np.lexsort's order)
@@ -1358,6 +1489,15 @@ class Search:
         lines = [] if lean_rep or not len(items) else self.lines([combos[i] for i in order[:100] if ok[i]])
         if lean:
             wholes(order[:100])
+        views = None
+        if self.job.get("_views") and not lean_rep and len(items):    # the output's other lists (engine/views.py)
+            from . import views as VW
+            try:
+                views = VW.build(self, combos, M, ok, free, tg, order, is_t, oos_t, int(self.job["_views"]))
+            except Exception:                                      # noqa: BLE001 — the report itself is never lost for them
+                import traceback
+                traceback.print_exc()
+            _trace("views")
         # the plan stays through the robustness steps when the memory allows (the shown rows after it on the sweep too), else it goes now
         if len(items) and _mem_free() < 40 * 8 * len(items) + 1.5e9:
             self.release()
@@ -1367,6 +1507,8 @@ class Search:
             M._c.clear()
         R, rp, rinfo = self.robustness(combos, M, ok, is_t) if len(items) else (np.zeros(0), {}, None)
         _trace("robustness")
+        if views:
+            views = VW.finish(views, R, [str(d) for d in self.days])
 
         def full(i):
             Mi = rowof(i)
@@ -1375,7 +1517,7 @@ class Search:
                 i_s["score"], o_s["score"] = float(is_t[i]), float(oos_t[i])
             ro = self.ro // NF
             out_ = {"combo": combos[i].tolist(), "is": i_s, "oos": o_s, "all": part(Mi, 2), "ok": bool(ok[i]), "holds": holds(i_s, o_s),
-                    "prev": part(Mi, ro), "recent": part(Mi, ro + 1), "fade": bool(tg[i, 0]), "beats": bool(tg[i, 1])}
+                    "prev": part(Mi, ro), "recent": part(Mi, ro + 1), "fade": bool(tg[i, 0]), "beats": bool(tg[i, 1]), "whole": self.whole(Mi)}
             if len(R) and not np.isnan(R[i]):
                 out_["robust"] = {"score": float(R[i]), **{k: (None if np.isnan(rp[k][i]) else round(float(rp[k][i]), 3)) for k in rp}}
             return out_
@@ -1383,6 +1525,14 @@ class Search:
             wholes(self._top_robust(R, ok))
         top = [full(i) for i in order[:100]]
         _trace("top 100")
+        closest = None
+        if (self.only_better or self.nuf) and not lean_rep and not fade_aim and self.cur is not None and not ok.any() and free.any():     # none passes: the closest one
+            f_, c_ = (lambda k: self.jp + FIELDS.index(k)), self.cur
+            col = lambda k: np.asarray(M[:, f_(k)], float)                                                                  # noqa: E731
+            free = free & (col("profit") > 0) & ~((col("profit") == c_[f_("profit")]) & (col("trades") == c_[f_("trades")]) & (col("max_dd") == c_[f_("max_dd")]))
+            if free.any():
+                far = behind(self.focus, self.must, col, lambda k: c_[f_(k)], self.jtg) + 0.3 * tg[:, 0]
+                closest = full(int(np.flatnonzero(free)[np.argmin(far[free])]))
         pick, robust, yres = None, None, None
         if rinfo:                                                  # the recommended: the most robust among the top quarter by the goals
             V = np.flatnonzero(ok)
@@ -1419,7 +1569,9 @@ class Search:
         out = {
             "summary": {"tested": self.tested(), "valid": int(ok.sum()), "planned": self.planned, "total": self.total, "seconds": round(seconds, 1),
                         "stopped": self.stopped, "best": best and {"combo": best["combo"], "is": best["is"], "oos": best["oos"], "holds": best["holds"]},
-                        "held": sum(1 for x in top[:10] if x["ok"] and x["holds"]), "better": n_better, "focus": self.focus, "only_better": self.only_better, "no_fade": bool(self.job.get("no_fade")),
+                        "held": sum(1 for x in top[:10] if x["ok"] and x["holds"]), "better": n_better, "focus": self.focus, "must": self.must, **({"tg": self.tg_all} if self.tg_all else {}),
+                        **({"closest": closest} if closest else {}), "only_better": self.only_better, "no_fade": bool(self.job.get("no_fade")),
+                        **({"no_unseen_fade": True, "unseen_ok": int((free & ~tg[:, 0]).sum()) if len(items) else 0} if self.nuf else {}),
                         **({"aim": "fade", "fade_gone": n_gone} if fade_aim else {}),
                         "engine": getattr(self, "engine", None), **({"engine_note": self.sweep_off} if getattr(self, "sweep_off", None) else {})},
             "recent_pct": self.rpct, "recent_day": self.days[self.rs],
@@ -1441,6 +1593,8 @@ class Search:
         }
         if lines:
             out["top_lines"] = lines
+        if views:
+            out["_views"] = views                                  # (taken out by the runner: its own table, never in the result)
         if self.refd:                                              # the finder: the references' cumulative profit per day (the together chart)
             out["corr_refs"] = np.cumsum(np.sum(self.refd, axis=0)).round(2).tolist()
         out["summary"]["robust"] = robust
@@ -1500,10 +1654,10 @@ class Search:
                 ix = ix[keep]
             ln = {"combo": list(c), "curve": [[int(i), round(float(cm[i]), 2)] for i in ix]}
             if self.refd:                                          # the finder: its correlation with the references (ranked days, as the
-                from .auto import corr_exact                       # search measures it) and over the whole period
+                from .auto import corr_two                         # search measures it) and over the whole period
                 dl, sp = np.bincount(d_, weights=p_, minlength=D).astype(np.float64), self.split
-                ln["corr"] = round(max(corr_exact(dl[:sp], rd[:sp]) for rd in self.refd), 3)
-                ln["corr_all"] = round(max(corr_exact(dl, rd) for rd in self.refd), 3)
+                ln["corr"] = round(max(corr_two(dl[:sp], rd[:sp]) for rd in self.refd), 3)
+                ln["corr_all"] = round(max(corr_two(dl, rd) for rd in self.refd), 3)
             out.append(ln)
         return out
 
@@ -1764,8 +1918,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, resume=N
         raise
     finally:
         if s.pool:
-            s.pool.terminate()
-            s.pool.join()
+            shut_cores(s.pool)
             s.pool = None
         _W.pop("s", None)                                         # the search (and its market's option chains) let go when it ends
         gc.unfreeze()

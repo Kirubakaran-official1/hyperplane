@@ -35,6 +35,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
     legs0 = _legs_sig(base0)
     prio = "steady" if job.get("aim") == "fade" else job.get("focus") or "better"
     share0 = max(MIN_STEP, B // STEPS)
+    must, tg, row0 = O.musts(job), O.targets(job), None               # the ticked conditions: always against the quant the run began from
     best_q, best_rep, best_row, best_y = base0, None, None, None
     first = None                                                   # the first step's report: your quant now, its line, its Monte Carlo
     used, stages, misses, last, stop, tuned = 0, [], 0, "genmut", [False], False
@@ -63,6 +64,8 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
 
         j = {key: v for key, v in job.items() if key not in ("_gm_resume", "_sm_resume", "_run_id", "budget", "base", "steps", "trades_cap")}
         j.update(base=copy.deepcopy(best_q), budget=int(share), knobs=[], method="genmut" if eng == "genmut" else "smartauto", seed=int(job.get("seed") or 29) + k)
+        if best_rep is not None:                                   # they are met already: this step only has to keep what is good (its own check:
+            j["must"] = []                                         # the engine's 2 %, and every condition again below)
         say_("starting")
         rep, err = None, ""
         try:
@@ -81,7 +84,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         if rep is not None and first is None:
             first = rep
             cur = rep.get("current") or {}
-            best_row = {"all": cur.get("all") or {}, "is": cur.get("is") or {}, "oos": cur.get("oos") or {}, "fade": cur.get("fade")}
+            row0 = best_row = {"all": cur.get("all") or {}, "is": cur.get("is") or {}, "oos": cur.get("oos") or {}, "fade": cur.get("fade")}
         if best_y is None and yr:
             best_y = yr["now"]
         st = {"step": k + 1, "what": ENGINE[eng], "engine": eng, "budget": int(share), "tested": tested}
@@ -92,7 +95,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         elif _legs_sig(q) != legs0:
             ok, why = False, "the legs changed"
         else:
-            ok, why = better(prio, row, best_row)
+            ok, why = better(prio, row, best_row, must=must, tg=tg, start=row0)
             if ok and job.get("aim") != "fade" and Y.grade(yr, best_y, True) < 1:
                 ok, why = False, "its worst year is worse than before"
         if row is not None:
@@ -111,27 +114,33 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         raise Invalid("No step could be made — give it more settings")
     rep = best_rep or first
     if best_rep is not None:
-        _against(rep, first, base0)
+        _against(rep, first, base0, job)
+    rep["summary"]["must"] = must
+    if tg:
+        rep["summary"]["tg"] = tg
+    if rep.get("auto"):
+        rep["auto"]["must"] = must
     rep["steps"] = {"stages": stages, "kept": sum(1 for x in stages if x["kept"]), "budget": B, "used": used, "nothing": best_rep is None,
                     "early": misses >= MISS_MAX and used <= B - MIN_STEP, "seconds": round(time.monotonic() - t0, 1)}
     rep["summary"]["tested_all"] = used
     return rep
 
 
-def _against(rep, first, base0):
+def _against(rep, first, base0, job):
     """the last kept step's report, compared with the person's quant as it was at the start (its own "now" was the step before)"""
     for k in ("current", "cur_equity", "mc_now"):
         if k in first:
             rep[k] = first[k]
     c = (first.get("current") or {}).get("all") or {}
-    c = (_num(c, "profit"), _num(c, "kelly"), _num(c, "max_dd"), _num(c, "trades"))
-    f = rep["summary"].get("focus")
+    f, must, tg = rep["summary"].get("focus"), O.musts(job), O.targets(job)
     seen = set()
-    for r in [*(rep.get("top") or []), rep["summary"].get("robust"), *((rep.get("robustness") or {}).get("top") or [])]:
+    for r in [*(rep.get("top") or []), rep["summary"].get("robust"), *((rep.get("robustness") or {}).get("top") or []),
+              *(x for v in (rep.get("_views") or {}).values() for x in v["rows"])]:
         if r and "all" in r and id(r) not in seen:
             seen.add(id(r))
             a = r["all"]
-            r["beats"] = bool(O.beat(f, _num(a, "profit"), _num(a, "kelly"), _num(a, "max_dd"), _num(a, "trades"), c)) and not r.get("fade")
+            r["whole"] = bool(O.wins(f, must, lambda k, a=a: _num(a, k), lambda k: _num(c, k), tg))
+            r["beats"] = r["whole"] and not r.get("fade")
     if rep.get("years") and first.get("years"):
         rep["years"]["now"] = first["years"]["now"]
         rep["years"]["grade"] = Y.grade(rep["years"], rep["years"]["now"])

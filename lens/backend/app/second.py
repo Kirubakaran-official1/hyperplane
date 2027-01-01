@@ -35,6 +35,7 @@ SOURCE_WORDS = {
     "spot": "Spot — the index itself (its own price, minute by minute). It has no volume, so volume indicators are left out.",
     "fut": "Futures — the near-month future of the index (its price follows the index closely and it has volume). Its stored data can start later than the spot's.",
     "stock": "Spot — the stock's own price (the only choice for a stock).",
+    "delta": "Futures — the perpetual you trade (it has volume); Spot — Delta's own index price of the coin, stock or metal (no volume).",
     "commodity": "Its price — the near-month future (commodities have no spot price; the builder reads the same line).",
 }
 
@@ -54,13 +55,13 @@ class Bad(ValueError):
 
 def kind_of(script):
     g = (fy.INDICES.get(script) or {}).get("grp")
-    return "commodity" if g == "commodity" else "index" if g == "index" else "stock" if g in ("fno", "spot") else None
+    return "delta" if g == "delta" else "commodity" if g == "commodity" else "index" if g == "index" else "stock" if g in ("fno", "spot") else None
 
 
 def sources_of(script):
     """the price lines a script offers as the second one (owner: a stock only its spot; an index its spot or futures)"""
     k = kind_of(script)
-    return ("spot", "fut") if k == "index" else ("spot",) if k in ("stock", "commodity") else ()
+    return ("fut", "spot") if k == "delta" else ("spot", "fut") if k == "index" else ("spot",) if k in ("stock", "commodity") else ()
 
 
 _FUT = {}

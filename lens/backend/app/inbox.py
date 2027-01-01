@@ -9,7 +9,7 @@ colleagues have roles (not built). Categories:
   paper    Paper trades     the same for Paper deployments (Shadow counts as Live — it is a live quant without orders)
   safety   Orders & safety  not placed / refused, a position closed by hand, alerts, an account halted, a step that failed
   broker   Broker login     a broker account not signed in — 08:00 to 09:30 every 15 minutes until it is; signed in → closed
-  data     Data login       (admins) Fyers / Dhan data: signed in each morning, or reminders until connected; the 15-day end; Dhan's token
+  data     Data login       (admins) Fyers / Dhan / Upstox data: signed in each morning, or reminders until connected; the 15-day end; Dhan's token
   research Research         optimizations, templates, the LENS Agent, portfolio analyses finished / failed; a backtest that failed
   system   System           (admins) live prices down / back, disk low, a data job failed
 
@@ -22,6 +22,7 @@ import re
 from datetime import datetime, timedelta
 
 from . import fyers as fy
+from . import session
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lens_inbox (
@@ -69,6 +70,7 @@ FAILS = {
     "safety:step": ("live", "A trade could not take its step", "A live deployment failed while taking an entry, exit or adjustment.", True, False),
     "safety:exit_stopped": ("live", "An exit is waiting — a leg is out of control", "An exit order is on hold, so a leg is still open at the broker.", True, False),
     "safety:alert": ("live", "A position needs a look", "Your broker's positions do not match Lens, or a stop loss was cancelled at the broker.", True, False),
+    "safety:swap": ("live", "A trade to close by hand after a broker change", "A live quant moved to another broker account while it held a trade: close it at the old broker.", True, False),
     "safety:halted": ("live", "Orders stopped for an account", "Lens stopped sending orders for a broker account for safety.", True, False),
     "safety:pf_floor": ("live", "A compounding portfolio reached its protected floor", "Auto-compounding paused the portfolio: the account reached the floor that protects your money.", True, False),
     "safety:pf_dd": ("live", "A live portfolio is near its drawdown limit", "All the live quants of a portfolio together fell half of the drawdown you accept — again at all of it.", True, False),
@@ -83,7 +85,7 @@ FAILS = {
     "research:tpl:failed": ("research", "A template search failed", "Making quants from the templates stopped with an error.", False, False),
     "research:backtest:failed": ("research", "A backtest failed", "A backtest could not run (for example missing data or a wrong setting).", False, False),
     "research:portfolio:failed": ("research", "A portfolio analysis failed", "A portfolio analysis stopped with an error.", False, False),
-    "data:login": ("data", "Market data not signed in", "Fyers or Dhan is not signed in for today — live prices wait for it (08:00 – 09:30).", False, True),
+    "data:login": ("data", "Market data not signed in", "A data vendor (Fyers, Dhan or Upstox) is not signed in for today — its live prices wait for it (08:00 – 09:30).", False, True),
     "data:fyers_15d": ("data", "Fyers' sign-in is ending", "Fyers' 15-day sign-in ends soon — reconnect it.", False, True),
     "system:feeds": ("data", "Live prices are down", "No prices from a feed since the open, or from either feed.", False, True),
     "system:disk": ("data", "Disk space is low", "The server's disk is filling up; day-file builds stop below 6 GB.", False, True),
@@ -177,6 +179,23 @@ def rs(v):
     return f"{sign}₹{t}" + (f".{frac:02d}" if frac else "")
 
 
+def price(v, idx):
+    """a contract's price in words: dollars on Delta Exchange (a coin of a few cents with its decimals), rupees everywhere else"""
+    if (fy.INDICES.get(idx) or {}).get("grp") != "delta":
+        return f"₹{float(v or 0):,.2f}"
+    v = float(v or 0)
+    return f"${v:,.2f}" if abs(v) >= 100 else f"${v:,.6f}".rstrip("0").rstrip(".")
+
+
+def qty_txt(q, idx):
+    """the engine's quantity in words: Delta Exchange counts contracts (the engine's number is their rupees a dollar)"""
+    m = fy.INDICES.get(idx) or {}
+    if m.get("grp") != "delta":
+        return f"{q}"
+    n = round(float(q) / float(m.get("unit") or 1.0), 4)
+    return f"{n:g} contract{'' if n == 1 else 's'}"
+
+
 def contract_txt(ref, idx):
     """the engine's contract repr "['opt', '2026-12-29', 64300.0, 'CE']" → "NIFTY 29 Dec 64300 CE" """
     try:
@@ -190,6 +209,8 @@ def contract_txt(ref, idx):
             return f"{idx} {d:%d %b} {int(k) if k.is_integer() else k:g} {x[3]}"
         if x[0] == "fut":
             exp = x[2] if len(x) > 2 else ""
+            if str(exp).startswith("2099"):
+                return f"{idx} perpetual"
             return f"{idx} futures{(' ' + datetime.strptime(str(exp)[:10], '%Y-%m-%d').strftime('%d %b')) if exp else ''}"
     except (ValueError, IndexError, TypeError):
         pass
@@ -260,9 +281,14 @@ def scan(c, limit=500):
     return n
 
 
-def _paper_entry(c, dep, tno, k):
-    r = c.execute("SELECT detail FROM live_events WHERE dep_id = %s AND kind = 'paper_in' AND (detail->'e'->>1)::int = %s "
-                  "AND (detail->'e'->>2)::int = %s ORDER BY id DESC LIMIT 1", (dep, tno, k)).fetchone()
+BIG = 9223372036854775807
+
+
+def _paper_entry(c, dep, tno, k, before=None):
+    """the entry of a leg that went out in row `before`. 2026-12-27: a trade held over the night goes out as number 0 — its entry has the number
+    of its own day: the last entry of that leg before (before this, its profit was missing in the day's total and in the compounding)"""
+    r = c.execute("SELECT detail FROM live_events WHERE dep_id = %s AND kind = 'paper_in' AND ((detail->'e'->>1)::int = %s OR %s = 0) "
+                  "AND (detail->'e'->>2)::int = %s AND id < %s ORDER BY id DESC LIMIT 1", (dep, int(tno), int(tno), k, before or BIG)).fetchone()
     return r["detail"]["e"] if r else None
 
 
@@ -276,10 +302,10 @@ def _event(c, r):
             side = "Bought" if str(e[5]).lower() in ("buy", "b") else "Sold"
             post(c, d["user_id"], cat, "entry", f"{name}: {side.lower()} {contract_txt(e[4], d['idx'])}",
                  {"side": side, "contract": contract_txt(e[4], d["idx"]), "qty": e[6], "price": e[7], "trade": e[1], "leg": e[2] + 1,
-                  "text": f"{side} {e[6]} × {contract_txt(e[4], d['idx'])} at ₹{float(e[7]):,.2f}"}, ref)
+                  "text": f"{side} {qty_txt(e[6], d['idx'])} × {contract_txt(e[4], d['idx'])} at {price(e[7], d['idx'])}"}, ref)
             return 1
         if kind == "paper_out" and len(e) >= 6:
-            ent = _paper_entry(c, d["dep"], e[1], e[2])
+            ent = _paper_entry(c, d["dep"], e[1], e[2], r["id"])
             pnl = None
             if ent and len(ent) >= 8:
                 sgn = 1 if str(ent[5]).lower() in ("buy", "b") else -1
@@ -288,7 +314,7 @@ def _event(c, r):
             post(c, d["user_id"], cat, "exit", f"{name}: exit — {what}" + (f" · {rs(pnl)}" if pnl is not None else ""),
                  {"reason": what, "price": e[4], "pnl": pnl, "trade": e[1], "leg": e[2] + 1,
                   "contract": contract_txt(ent[4], d["idx"]) if ent else None, "entry": ent[7] if ent else None, "qty": ent[6] if ent else None,
-                  "text": f"Closed at ₹{float(e[4]):,.2f} ({what})" + (f" · P&L {rs(pnl)}" if pnl is not None else "")}, ref,
+                  "text": f"Closed at {price(e[4], d['idx'])} ({what})" + (f" · P&L {rs(pnl)}" if pnl is not None else "")}, ref,
                  sev="info")
             return 1
         return 0
@@ -310,18 +336,39 @@ def _event(c, r):
     return 0
 
 
-def _placed(c, dep, key):
-    r = c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'placed' AND detail->>'tag' LIKE %s ORDER BY id LIMIT 1",
-                  (dep, f"{key}:in%")).fetchone() or \
-        c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'placed' AND detail->>'tag' LIKE %s ORDER BY id LIMIT 1",
-                  (dep, f"{key}:%")).fetchone()
+def _any(key):
+    """a leg's key as a pattern: a trade held over the night (number 0) → its leg of any trade number (its entry was made on an earlier day)"""
+    d, tno, k = (str(key).split(":") + ["", ""])[:3]
+    return f"^{d}:{'[0-9]+' if tno == '0' else tno}:{k}"
+
+
+def _placed(c, dep, key, before=None):
+    """the entry order of a leg: the last one before row `before` (trade numbers start again every day: the first one ever was another day's)"""
+    r = c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'placed' AND detail->>'tag' ~ %s AND id < %s ORDER BY id DESC LIMIT 1",
+                  (dep, _any(key) + ":in", before or BIG)).fetchone() or \
+        c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'placed' AND detail->>'tag' LIKE %s AND id < %s ORDER BY id LIMIT 1",
+                  (dep, f"{key}:%", before or BIG)).fetchone()
     return (r or {}).get("detail") or {}
 
 
-def _entry_avg(c, dep, key):
-    r = c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'entry' AND detail->>'key' = %s ORDER BY id DESC LIMIT 1",
-                  (dep, key)).fetchone()
+def _entry_avg(c, dep, key, before=None):
+    r = c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND kind = 'entry' AND detail->>'key' ~ %s AND id < %s "
+                  "AND (coalesce((detail->>'filled')::numeric, 0) > 0 OR detail->>'key' = %s) ORDER BY id DESC LIMIT 1",
+                  (dep, _any(key) + "$", before or BIG, key)).fetchone()
     return (r or {}).get("detail") or {}
+
+
+def unit(c, idx, tsym):
+    """rupees a point of ONE unit of the broker's quantity: 1 on NSE / BSE; on MCX the brokers count some contracts in their own units (gold: 1 for a
+    lot of ₹100 a point, gold mini: 100 for ₹10) — the lot's rupees a point ÷ the broker's units a lot (2026-12-27)"""
+    if (fy.INDICES.get(idx) or {}).get("grp") == "delta":         # a contract's rupees a point
+        return float((fy.INDICES[idx]).get("unit") or 1.0)
+    if (fy.INDICES.get(idx) or {}).get("grp") != "commodity":
+        return 1.0
+    r = c.execute("SELECT i.noren_lot, l.lot FROM live_instruments i JOIN lot_sizes l ON l.idx = i.underlying WHERE i.exch = 'MCX' AND "
+                  "(i.shoonya = %s OR i.flattrade = %s OR i.underlying = %s) ORDER BY (i.shoonya = %s OR i.flattrade = %s) DESC, i.day DESC LIMIT 1",
+                  (tsym, tsym, idx, tsym, tsym)).fetchone()
+    return float(r["lot"]) / float(r["noren_lot"]) if r and r["lot"] and r["noren_lot"] else 1.0
 
 
 def _order(c, r):
@@ -346,26 +393,26 @@ def _order(c, r):
         return 0                                                    # (a Shadow deployment's trades come from its decisions above)
     key = det.get("key") or (f"{d['dep']}:{det.get('tno')}:{det.get('k')}" if det.get("tno") is not None else None)
     if kind == "entry" and on and key and det.get("filled"):
-        p = _placed(c, d["dep"], key)
+        p = _placed(c, d["dep"], key, r["id"])
         side = "Bought" if p.get("side") == "B" else "Sold" if p.get("side") == "S" else "Entered"
         sym = p.get("tsym") or ""
         post(c, uid, "live", "entry", f"{name}: {side.lower()} {sym}".strip(),
              {"side": side, "contract": sym, "qty": det.get("filled"), "price": det.get("avg"),
-              "text": f"{side} {det.get('filled')} × {sym} at ₹{float(det.get('avg') or 0):,.2f} (filled at the broker)"}, ref)
+              "text": f"{side} {det.get('filled')} × {sym} at {price(det.get('avg'), d['idx'])} (filled at the broker)"}, ref)
         return 1
     if kind in ("exit", "fill", "squared") and on and key:
-        ent, p = _entry_avg(c, d["dep"], key), _placed(c, d["dep"], key)
+        ent, p = _entry_avg(c, d["dep"], key, r["id"]), _placed(c, d["dep"], key, r["id"])
         qty = det.get("closed") or det.get("qty") or ent.get("filled")
         avg = det.get("avg")
         pnl = None
         if ent.get("avg") is not None and avg is not None and qty:
             sgn = 1 if p.get("side") == "B" else -1 if p.get("side") == "S" else 1
-            pnl = round((float(avg) - float(ent["avg"])) * float(qty) * sgn, 2)
+            pnl = round((float(avg) - float(ent["avg"])) * float(qty) * sgn * unit(c, d["idx"], p.get("tsym")), 2)
         what = ("squared off by you" if kind == "squared" else
                 ("stop loss filled at the broker" if det.get("which") == "sl" else "target filled at the broker") if kind == "fill" else reason_txt(det.get("why")))
         post(c, uid, "live", "exit", f"{name}: exit — {what}" + (f" · {rs(pnl)}" if pnl is not None else ""),
              {"reason": what, "price": avg, "qty": qty, "pnl": pnl, "contract": p.get("tsym"), "entry": ent.get("avg"),
-              "text": f"Closed {qty} × {p.get('tsym') or ''} at ₹{float(avg or 0):,.2f} ({what})" + (f" · P&L {rs(pnl)}" if pnl is not None else "")}, ref)
+              "text": f"Closed {qty} × {p.get('tsym') or ''} at {price(avg, d['idx'])} ({what})" + (f" · P&L {rs(pnl)}" if pnl is not None else "")}, ref)
         return 1
     if kind == "manual_close":
         post(c, uid, "safety", "by_hand", f"{name}: closed at the broker by hand", {"text": det.get("text") or ""}, ref)
@@ -382,19 +429,19 @@ def day_pnl(c, d, day):
     pnl, trades = 0.0, 0
     live_orders = d["mode"] == "live" and not (d.get("settings") or {}).get("shadow")
     if live_orders:
-        for o in c.execute("SELECT detail FROM live_orders WHERE dep_id = %s AND day = %s AND kind IN ('exit', 'fill', 'squared')",
+        for o in c.execute("SELECT id, detail FROM live_orders WHERE dep_id = %s AND day = %s AND kind IN ('exit', 'fill', 'squared') ORDER BY id",
                            (d["dep"], day)).fetchall():
             det = o["detail"] or {}
             key = det.get("key") or f"{d['dep']}:{det.get('tno')}:{det.get('k')}"
-            ent, p = _entry_avg(c, d["dep"], key), _placed(c, d["dep"], key)
+            ent, p = _entry_avg(c, d["dep"], key, o["id"]), _placed(c, d["dep"], key, o["id"])
             q = det.get("closed") or det.get("qty")
             if ent.get("avg") is not None and det.get("avg") is not None and q:
-                pnl += (float(det["avg"]) - float(ent["avg"])) * float(q) * (1 if p.get("side") != "S" else -1)
+                pnl += (float(det["avg"]) - float(ent["avg"])) * float(q) * (1 if p.get("side") != "S" else -1) * unit(c, d.get("idx"), p.get("tsym"))
                 trades += 1
     else:
-        for o in c.execute("SELECT detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'paper_out'", (d["dep"], day)).fetchall():
+        for o in c.execute("SELECT id, detail FROM live_events WHERE dep_id = %s AND day = %s AND kind = 'paper_out' ORDER BY id", (d["dep"], day)).fetchall():
             e = o["detail"].get("e") or []
-            ent = _paper_entry(c, d["dep"], e[1], e[2]) if len(e) >= 6 else None
+            ent = _paper_entry(c, d["dep"], e[1], e[2], o["id"]) if len(e) >= 6 else None
             if ent and len(ent) >= 8:
                 pnl += (float(e[4]) - float(ent[7])) * float(ent[6]) * (1 if str(ent[5]).lower() in ("buy", "b") else -1)
                 trades += 1
@@ -409,7 +456,7 @@ def day_summary(c, market, day):
                      "OR EXISTS (SELECT 1 FROM live_orders o WHERE o.dep_id = d.id AND o.day = %s AND o.kind IN ('exit', 'fill', 'squared')))",
                      (day, day)).fetchall()
     for d in deps:
-        mk = "MCX" if (fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE"
+        mk = session.market(d["idx"])
         if mk != market or not notify_on(d):
             continue
         pnl, trades = day_pnl(c, d, day)
@@ -474,8 +521,8 @@ def broker_reminders(c, now=None):
 
 
 def data_reminders(c, now=None):
-    """(admins) Fyers and Dhan data sign-in: a reminder at every slot 08:00 … 09:30 until connected; connected → closed with the time"""
-    from . import dhan as dh
+    """(admins) the data vendors' sign-in (each one that is switched on): a reminder at every slot 08:00 … 09:30 until connected; connected → closed with the time"""
+    from . import dhan as dh, upstox as up, vendors
     now = now or datetime.now(IST)
     day = now.date().isoformat()
     slot = slot_now(now)
@@ -488,15 +535,26 @@ def data_reminders(c, now=None):
         d = dh.row(c)
     except Exception:                                               # noqa: BLE001
         d = None
+    try:
+        u = up.row(c)
+    except Exception:                                               # noqa: BLE001
+        u = None
     checks = []
-    if s and (s.get("app_id") or s.get("token_enc")):
+    if s and vendors.is_on(s) and (s.get("app_id") or s.get("token_enc")):
         ok = fy.token_valid(s, now)
         at = s["token_at"].astimezone(IST).strftime("%H:%M") if ok and s.get("token_at") else None
         checks.append(("fyers", "Fyers", ok, at, "Hyperplane ⚙ Admin → Lens admin → Fyers login → Connect (Fyers' own page, about a minute)"))
-    if d and d.get("client_id") and "access_token" in (d.get("sealed") or {}):
+    if d and vendors.is_on(d) and d.get("client_id") and "access_token" in (d.get("sealed") or {}):
         exp = d.get("token_exp")
         ok = bool(exp and exp > now)
         checks.append(("dhan", "Dhan", ok, None, "Hyperplane ⚙ Admin → Lens admin → Dhan login → paste a new token from web.dhan.co"))
+    if u and vendors.is_on(u) and up.set_up(u):
+        cur = up.current(u, now)
+        checks.append(("upstox", "Upstox", bool(cur), None, "Lens → Data login → Upstox → paste the 1-year token (no daily sign-in then), or Connect"))
+        if cur and cur[0] == "year" and (cur[1] - now).days < 14 and slot is not None and _meta(c, "upstox_year") != day:
+            _set_meta(c, "upstox_year", day)
+            post_admins(c, "data", "login", f"Upstox's 1-year token ends on {cur[1].astimezone(IST):%d %b}", {"text": "Make a new one on Upstox's developer page and "
+                        "paste it in Lens → Data login → Upstox."}, key=f"data-upstox-year-{day}", sev="warn")
     for k, nm, ok, at, how in checks:
         key = f"data-{k}-{day}"
         if ok:
@@ -562,6 +620,12 @@ def tick(c, now=None):
             n += day_summary(c, mk, day)
             from .live import pfwatch                    # the live portfolios' watch: fading, past the backtest's fall, near the limit (2026-12-17)
             n += pfwatch.check(c, mk, day)
+    dd = session.day_of(session.DELTA, now) - timedelta(days=1)   # Delta Exchange: every day of the year, its day ends at 17:30
+    at = now.hour * 60 + now.minute
+    if 17 * 60 + 40 <= at and _meta(c, "day_summary:DELTA") != str(dd):
+        _set_meta(c, "day_summary:DELTA", str(dd))
+        from .live import pfwatch
+        n += day_summary(c, "DELTA", dd) + pfwatch.check(c, "DELTA", dd)
     if _meta(c, "inbox_cleanup") != str(day):
         _set_meta(c, "inbox_cleanup", str(day))
         cleanup(c)

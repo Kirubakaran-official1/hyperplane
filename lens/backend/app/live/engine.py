@@ -13,6 +13,7 @@ import numpy as np
 from ..engine.market import Market
 from ..engine.sim import Run
 from ..engine.strategy import normalize
+from . import hours
 
 HISTORY = 40
 
@@ -42,15 +43,22 @@ def events(trades, upto=None):
         for k, L in enumerate(tr["legs"]):
             em = L.get("em", tr.get("em"))
             if upto is None or em <= upto:
-                out.append(("in", tr["no"], k, int(em), str(L.get("ref")), L.get("action"), L.get("qty"), round(float(L["entry"]), 4)))
+                out.append(("in", tr["no"], k, int(em), str(L.get("ref")), L.get("action"), L.get("qty"), round(float(L["entry"]), hours.DEC)))
             xm = L.get("xm")
             if xm is not None and (upto is None or xm <= upto) and L.get("exit") is not None and L["exit"] == L["exit"]:
-                out.append(("out", tr["no"], k, int(xm), round(float(L["exit"]), 4), L.get("reason")))
+                out.append(("out", tr["no"], k, int(xm), round(float(L["exit"]), hours.DEC), L.get("reason")))
     return out
 
 
 def day_market(s, day):
     return Market(s["index"], day, day, warm=s["warmup"]["days"], history=HISTORY)
+
+
+def minute_run(s, mk, lot):
+    """the engine as live decides: at each minute's close, without the backtest's steps inside a minute (sim.Run.ticks, 2026-12-31)"""
+    r = Run(s, mk, lot)
+    r.ticks = False
+    return r
 
 
 def replay(strategy, day, lot=1, step=1, log=None):
@@ -62,11 +70,11 @@ def replay(strategy, day, lot=1, step=1, log=None):
         return {"skipped": "a positional quant — replayed in a later step"}
     mk = day_market(s, day)
     di = len(mk.days) - 1
-    full = events(Run(s, mk, lot).run())
+    full = events(minute_run(s, mk, lot).run())
     seen = {}
     N = mk.N
     for t in range(0, N, step):
-        got = events(Run(s, masked(mk, di, t), lot).run(), upto=t + 1)
+        got = events(minute_run(s, masked(mk, di, t), lot).run(), upto=t + 1)
         for e in got:
             if e not in seen:
                 seen[e] = t

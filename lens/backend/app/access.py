@@ -35,29 +35,33 @@ MODULES = (
     ("dashboard", "Dashboard", "The home page: your best quants, runs and live summary"),
     ("quants", "Quants", "Backtest quants: the builder, results, the Optimizer and the research tools"),
     ("commodity", "Commodity", "Commodity quants (Gold, Silver, Crude Oil … on MCX)"),
+    ("delta", "Delta Exchange", "Quants on Delta Exchange: crypto, US stocks, metals and oil — perpetual futures and daily options, open day and night"),
     ("premium", "Premium Finder", "The best option premium of every script with options — weekly / monthly, CE / PE — from the market itself"),
+    ("queue", "Queue", "The optimizations and mutations: what runs, what waits and what each one found"),
     ("pm", "Portfolio manager", "Portfolios of quants: sizes, diversification, compounding"),
     ("live", "Live", "Live trading: paper, shadow and real orders"),
     ("brokers", "Brokers", "Broker accounts for live orders (Flattrade, Shoonya …)"),
     ("inbox", "Inbox", "Every trade, sign-in reminders and research notices"),
-    ("datalogin", "Data login", "The Fyers and Dhan market-data sign-in for the whole of Lens"),
+    ("datalogin", "Data login", "The market-data vendors for the whole of Lens (Fyers, Dhan, Upstox): sign-in, on / off, the main one"),
 )
 # key, label, description, requires, owner-level (restricted)
 PERMISSIONS = (
     ("dashboard:view", "Open Dashboard", "The home page with your best quants and runs", None, False),
     ("quants:view", "Open Quants", "Build and backtest quants, results, the Optimizer, templates and import / export", None, False),
     ("commodity:view", "Open Commodity", "Commodity quants on MCX (Gold, Silver, Crude Oil …)", "quants:view", False),
+    ("delta:view", "Open Delta Exchange", "Quants on Delta Exchange: crypto, US stocks, metals and oil (apart from the MCX commodities)", "quants:view", False),
     ("premium:view", "Open Premium Finder",
      "The best premium of every script with options (indices, stocks, commodities): fills, tracking, stop-loss hunting, where the liquidity lies",
      None, False),
+    ("queue:view", "Open Queue", "Every optimization and mutation: running, waiting (change the order) and finished, with its result", "quants:view", False),
     ("pm:view", "Open Portfolio manager", "Portfolios of your quants: lots, diversification, compounding, deep research", "quants:view", False),
     ("live:view", "Open Live", "Deploy quants live — paper, shadow or real orders through a broker", "quants:view", False),
     ("brokers:view", "Open Brokers", "Add and sign in broker accounts for live orders", None, False),
     ("inbox:view", "Open Inbox", "Every trade, broker sign-in reminders and research notices", None, False),
     ("inbox:system", "System and data sign-in notices",
-     "The Inbox's admin notices: data sign-in (Fyers / Dhan) reminders, feeds and disk alerts", "inbox:view", True),
+     "The Inbox's admin notices: data sign-in (Fyers / Dhan / Upstox) reminders, feeds and disk alerts", "inbox:view", True),
     ("datalogin:view", "Open Data login",
-     "Sign in Fyers and Dhan for the whole of Lens (the same connection as Hyperplane's Lens admin) — every backtest and live price uses it",
+     "Sign in Fyers, Dhan and Upstox for the whole of Lens, switch each one on or off, choose the main one (the same connection as Hyperplane's Lens admin) — every backtest and live price uses it",
      None, True),
 )
 KEYS = tuple(p[0] for p in PERMISSIONS)
@@ -67,7 +71,7 @@ assert all(r is None or dict((k, q) for k, _, _, q, _ in PERMISSIONS)[r] is None
 SEED_ROLES = (
     ("Admin", "Everything, including the data login and the system notices", set(KEYS), False, True),
     ("Trader", "Research and Live trading", set(KEYS) - {"datalogin:view", "inbox:system"}, False, False),
-    ("Member", "Research only — no Live, no brokers", {"dashboard:view", "quants:view", "commodity:view", "premium:view", "pm:view", "inbox:view"}, True, False),
+    ("Member", "Research only — no Live, no brokers", {"dashboard:view", "quants:view", "commodity:view", "delta:view", "premium:view", "queue:view", "pm:view", "inbox:view"}, True, False),
 )
 # an API path → the permission it needs (main.current checks it on every signed-in request; the longest prefix wins)
 PATH_PERMS = (
@@ -75,6 +79,7 @@ PATH_PERMS = (
     ("/api/quants", "quants:view"), ("/api/bt", "quants:view"), ("/api/opt", "quants:view"), ("/api/folders", "quants:view"),
     ("/api/tpl", "quants:view"), ("/api/agent", "quants:view"), ("/api/second", "quants:view"),
     ("/api/export", "quants:view"), ("/api/import", "quants:view"),
+    ("/api/queue", "queue:view"),
     ("/api/portfolios", "pm:view"),
     ("/api/pf", "premium:view"),
     ("/api/live", "live:view"),
@@ -84,6 +89,8 @@ PATH_PERMS = (
 )
 
 SCHEMA = f"""
+-- (an empty database: seed() reads this column before live/hub.py adds it — a new Lens could not start, 2027-01-01)
+ALTER TABLE lens_users ADD COLUMN IF NOT EXISTS live_on boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS lens_modules (
     key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', sort INT NOT NULL DEFAULT 0,
     enabled BOOLEAN NOT NULL DEFAULT true);
@@ -152,6 +159,14 @@ def seed(c):
         c.execute("INSERT INTO lens_role_permissions (role_id, permission) SELECT role_id, 'premium:view' FROM lens_role_permissions "
                   "WHERE permission = 'quants:view' ON CONFLICT DO NOTHING")             # role that can open Quants
         c.execute("INSERT INTO lens_meta (key, val) VALUES ('premium_v1', 'true') ON CONFLICT DO NOTHING")
+    if not c.execute("SELECT 1 FROM lens_meta WHERE key = 'queue_v1'").fetchone():       # once (2027-01-01): the Queue for every role with Quants
+        c.execute("INSERT INTO lens_role_permissions (role_id, permission) SELECT role_id, 'queue:view' FROM lens_role_permissions "
+                  "WHERE permission = 'quants:view' ON CONFLICT DO NOTHING")
+        c.execute("INSERT INTO lens_meta (key, val) VALUES ('queue_v1', 'true') ON CONFLICT DO NOTHING")
+    if not c.execute("SELECT 1 FROM lens_meta WHERE key = 'delta_v1'").fetchone():       # once (2027-01-01): Delta Exchange for every role with Commodity
+        c.execute("INSERT INTO lens_role_permissions (role_id, permission) SELECT role_id, 'delta:view' FROM lens_role_permissions "
+                  "WHERE permission = 'commodity:view' ON CONFLICT DO NOTHING")
+        c.execute("INSERT INTO lens_meta (key, val) VALUES ('delta_v1', 'true') ON CONFLICT DO NOTHING")
     starting_roles(c)
 
 

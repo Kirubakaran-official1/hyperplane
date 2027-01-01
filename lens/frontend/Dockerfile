@@ -3,7 +3,7 @@ FROM node:20-alpine AS build
 WORKDIR /web
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY index.html vite.config.js ./
+COPY index.html vite.config.js check-names.cjs ./
 COPY src ./src
 COPY public ./public
 RUN npm run build

@@ -45,6 +45,13 @@ export function summarize(trades, runDays) {
   for (const d of days) { cum += byDay.get(d) || 0; const v = r2(cum); curve.push(v); at.set(d, v); }
   let peak = -Infinity, maxDD = 0, j = 0;
   const peaks = curve.map((v, i) => { peak = Math.max(peak, v); if (peak - v > maxDD) { maxDD = peak - v; j = i; } return peak; });
+  // the same fall with the open trades in it (owner 2027-01-01, "no fake lesser drawdowns"): from the highest closed profit down to the worst
+  // moment while a trade was still open
+  let openDD = maxDD, c0 = 0, p0 = 0;
+  for (const t of [...trades].sort((a, b) => (dayOf(a) + (a.exit_time || "")).localeCompare(dayOf(b) + (b.exit_time || "")))) {
+    openDD = Math.max(openDD, p0 - (c0 + Math.min(t.low ?? 0, t.pnl)));
+    c0 += t.pnl; p0 = Math.max(p0, c0);
+  }
   let ddDays = 0;
   if (maxDD > 0) {
     let p = j, r = j;
@@ -59,7 +66,7 @@ export function summarize(trades, runDays) {
   const peakAt = new Map(); days.forEach((d, i) => peakAt.set(d, peaks[i + 1]));
   const metrics = {
     trades: n, profit: r2(sum(pnl)), win_pct: r2(W * 100), wins: nw, losses: n - nw, avg_profit: r2(avgWin), avg_loss: r2(avgLoss),
-    risk_per_trade: kellyScore(W, avgWin, avgLoss), max_drawdown: r2(maxDD), drawdown_days: ddDays, drawdown_cycles: ddCycles,
+    risk_per_trade: kellyScore(W, avgWin, avgLoss), max_drawdown: r2(maxDD), open_drawdown: r2(openDD), drawdown_days: ddDays, drawdown_cycles: ddCycles,
     win_streak: streak(wins, true), loss_streak: streak(wins, false),
     max_profit: n ? r2(Math.max(...pnl)) : 0, max_loss: n && Math.min(...pnl) < 0 ? r2(-Math.min(...pnl)) : 0,
     days: days.length, days_traded: byDay.size, sharpe: sharpe(days.map(d => byDay.get(d) || 0)),

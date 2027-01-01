@@ -1,4 +1,4 @@
-"""Lens Live service (container lens-live, 2026-12-10, Phase 1 of the Lens Live plan): both vendors' live feeds → the hub's minute bars
+"""Lens Live service (container lens-live, 2026-12-10, Phase 1 of the Lens Live plan): the vendors' live feeds → the hub's minute bars
 (Rust) → the snapshot and health served on :8010 inside the docker network (lens-api passes them on). Restarts itself each morning at 08:55 IST
 (docker brings it back with today's instruments)."""
 import asyncio
@@ -11,9 +11,9 @@ from fastapi import FastAPI
 
 from .. import fyers as fy
 from ..db import init_db, pool
-from . import paper, universe
-from .feeds import dhan_feed, fyers_feed
-from .hub import SCHEMA, Hub
+from . import hours, paper, universe
+from .feeds import dhan_feed, fyers_feed, upstox_feed
+from .hub import SCHEMA, VENDORS, Hub
 from .later import forever, writer
 
 PORT = int(os.environ.get("LIVE_PORT", "8010"))
@@ -44,11 +44,9 @@ def leg_minutes(dep: int, ref: str, script: str | None = None):
     i = d.leg_inst(parse_ref(ref), script)
     if i is None:
         return {"close": None, "why": "its contract is not streamed"}
-    from .hub import OPEN
-    n = datetime.now(fy.IST)
-    t = n.hour * 60 + n.minute - OPEN[hub.mkt[i]]
-    a = hub.today([i], max(0, min(t, (375 if hub.mkt[i] == "NSE" else 895) - 1)))[0]
-    return {"close": [None if v != v else round(float(v), 4) for v in a[:, 3]]}
+    m = hub.mkt[i]
+    a = hub.today([i], max(0, min(hours.place(m), hours.MINUTES[m] - 1)))[0]
+    return {"close": [None if v != v else round(float(v), hours.DEC) for v in a[:, 3]]}
 
 
 @api.get("/snapshot")
@@ -118,11 +116,12 @@ def loops(hub, stop):
                     print(f"disk check: {e}", flush=True)
             def store():
                 with pool.connection() as c:
-                    hub.store_stats(c, HUB["day"])
+                    if not hours.DELTA:                          # (the admin's feed report is about NSE / MCX's three vendors)
+                        hub.store_stats(c, HUB["day"])
                     return c.execute("SELECT live_primary FROM lens_limits WHERE id = 1").fetchone()
             try:
                 r = await asyncio.to_thread(store)
-                if r and r["live_primary"] in ("fyers", "dhan") and r["live_primary"] != hub.primary:
+                if r and r["live_primary"] in VENDORS and r["live_primary"] != hub.primary:
                     hub.set_primary(r["live_primary"])
                     print(f"primary feed: {hub.primary}", flush=True)
             except Exception as e:                               # noqa: BLE001
@@ -143,7 +142,25 @@ def loops(hub, stop):
                 os._exit(0)
             await asyncio.sleep(20)
 
-    return [("prices", flush), ("minute bars", minutes), ("feed numbers", stats), ("morning restart", morning)]
+    async def next_day():
+        """Delta Exchange: a new day begins at 17:30, in the second the old one ends → started again with its daily options, once the last minute's
+        orders are out (the day's own step is at 17:30:00) — before the next minute is got ready (:45)"""
+        while not stop.is_set():
+            if hours.day().isoformat() != HUB["day"] and time.time() % 60 >= 8:
+                end = time.time() + 20
+                while time.time() < end and any(getattr(d, "exec", None) is not None and d.exec.working() for d in paper.DEPS.values()):
+                    await asyncio.sleep(0.5)
+                hub.flush()
+                try:
+                    await asyncio.to_thread(hub.write, HUB["day"])
+                    await writer(pool).flush(10)
+                except Exception as e:                           # noqa: BLE001
+                    print(f"before the restart: {type(e).__name__}: {e}", flush=True)
+                print("17:30 — a new Delta Exchange day: starting again with its options", flush=True)
+                os._exit(0)
+            await asyncio.sleep(1)
+
+    return [("prices", flush), ("minute bars", minutes), ("feed numbers", stats), ("new day", next_day) if hours.DELTA else ("morning restart", morning)]
 
 
 def parts(hub, stop, pool, feeds=()):
@@ -153,23 +170,28 @@ def parts(hub, stop, pool, feeds=()):
 
 async def main():
     init_db()
+    today = hours.day()                                           # (one day for the list, the bars and the folder)
     with pool.connection() as c:
         c.execute(SCHEMA)
         c.commit()
         fy.load_scripts(c)
-        inst = await asyncio.to_thread(universe.build, c)
+        inst = await asyncio.to_thread(universe.build, c, today)
         prim = c.execute("SELECT live_primary FROM lens_limits WHERE id = 1").fetchone()
-    hub = Hub(inst)
-    if prim and prim["live_primary"] in ("fyers", "dhan"):
+    hub = Hub(inst, today)
+    if prim and prim["live_primary"] in VENDORS:
         hub.set_primary(prim["live_primary"])
-    day = datetime.now(fy.IST).date().isoformat()
+    day = today.isoformat()
     got = await asyncio.to_thread(hub.reload, day)               # a restart in the day: today's bars so far come back
     await asyncio.to_thread(prune_live_days)
     HUB.update(hub=hub, day=day, started=datetime.now(fy.IST))
     print(f"Lens Live ready — {len(inst)} instruments, primary feed {hub.primary}, {got} bars of today reloaded", flush=True)
     stop = asyncio.Event()
     server = uvicorn.Server(uvicorn.Config(api, host="0.0.0.0", port=PORT, log_level="warning"))
-    feeds = (("Dhan feed", lambda: dhan_feed.run(hub, stop)), ("Fyers feed", lambda: fyers_feed.run(hub, stop)))
+    feeds = (("Dhan feed", lambda: dhan_feed.run(hub, stop)), ("Fyers feed", lambda: fyers_feed.run(hub, stop)),
+             ("Upstox feed", lambda: upstox_feed.run(hub, stop)))
+    if hours.DELTA:
+        from .feeds import delta_feed
+        feeds = (("Delta Exchange feed", lambda: delta_feed.run(hub, stop)),)
     await asyncio.gather(server.serve(), *parts(hub, stop, pool, feeds))
 
 

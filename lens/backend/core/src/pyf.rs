@@ -126,7 +126,9 @@ pub fn on_tick(level: f64, d: i32) -> f64 {
 /// on_tick on the contract's own price step (round 58: an MCX contract's tickSize — GOLD options 0.5, CRUDEOIL options 0.1 …); 0 = 0.05
 pub fn on_tick_t(level: f64, d: i32, tick: f64) -> f64 {
     let t = if tick > 0.0 { tick } else { 0.05 };
-    let q = py_round(level, 4) / t;
+    // (sim.decimals: at least 2; Delta's XRP moves by 0.0001, DOGE by 0.000001)
+    let nd = ((-t.log10() - 1e-9).ceil() as i32).max(2);
+    let q = py_round(level, nd + 2) / t;
     let k = if d == 1 { (q - 1e-6).ceil() } else { (q + 1e-6).floor() };
-    py_round(k * t, 2)
+    py_round(k * t, nd)
 }

@@ -22,7 +22,12 @@ def slip_for(s):
     """the slippage a quant is judged at: 1 % when every leg buys and all are the same side (a CE or a PE buy), else 0.5 %; never under its own"""
     legs = [g for c in s.get("cases") or [] for g in c.get("legs") or []]
     one = bool(legs) and all(g.get("action") == "buy" for g in legs) and len({g.get("cp") for g in legs}) == 1
-    return max(1.0 if one else 0.5, float((s.get("options") or {}).get("slippage_pct") or 0))
+    own = float((s.get("options") or {}).get("slippage_pct") or 0)
+    from ..session import is_delta
+    if is_delta(s.get("index")) and legs and all(g.get("segment") != "option" for g in legs):
+        from ..delta import cost_pct                               # a perpetual's own cost (fee + gap), not an option's 0.5 – 1 %
+        return max(cost_pct(s["index"]), own)
+    return max(1.0 if one else 0.5, own)
 
 
 def spans(days, split=None):

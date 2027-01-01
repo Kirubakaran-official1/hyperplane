@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "node check-names.cjs && vite build"
   },
   "dependencies": {
     "qrcode-generator": "1.4.4",

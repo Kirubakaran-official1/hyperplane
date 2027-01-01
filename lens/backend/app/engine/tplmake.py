@@ -19,7 +19,7 @@ from datetime import date, timedelta
 import numpy as np
 
 from .. import session as SES
-from . import core
+from . import core, lines as LN
 from . import tpl as TP
 from .indicators import DAILY
 from .market import HISTORY, Market
@@ -59,12 +59,20 @@ def _hm(t):
 class Profile:
     """the library on one instrument's minutes: bits per block, the window, the closes"""
 
-    def __init__(self, idx, kind, style, d_to=None, grp="index", log=lambda m: None, days_avail=None, months=None, unseen=None, extra=None):
+    def __init__(self, idx, kind, style, d_to=None, grp="index", log=lambda m: None, days_avail=None, months=None, unseen=None, extra=None, lines=None):
         t0 = time.monotonic()
         self.idx, self.kind, self.style, self.S = idx, kind, style, TP.STYLES[style]
         self.ses = SES.of(idx)
         vol_src = "fut" if grp == "index" else "spot"
-        self.lib = TP.Lib(kind, style, self.ses, vol_src).build()
+        end = date.fromisoformat(d_to) if d_to else date.fromisoformat(days_avail[-1])
+        start = end - timedelta(days=int((months or self.S["months"]) * 30.44))
+        if lines is None:                                          # the index and its future where both are stored for the whole period (2026-12-31)
+            try:
+                lines = LN.available(idx, start.isoformat(), end.isoformat())
+            except (OSError, ValueError, KeyError, TypeError):
+                lines = ("spot",)
+        self.lines = tuple(lines)
+        self.lib = TP.Lib(kind, style, self.ses, vol_src, self.lines).build()
         self.blocks = list(self.lib.blocks)
         user_items = []
         if extra:                                                 # the quant's own conditions (the suggestions measure next to them)
@@ -86,8 +94,6 @@ class Profile:
                     self.blocks.append({"idea": "user", "group": f"user|{len(self.blocks)}", "family": "user", "role": "trigger", "tf": 1,
                                         "side": "user_" + side, "xrole": "quick", "name": "", "why": "", "items": [], "terms": [t], "level": None,
                                         "prior": 0.0, "key": TP.canon_term(t, {**self.lib.items_by_id(), **{x["id"]: x for x in user_items}})})
-        end = date.fromisoformat(d_to) if d_to else date.fromisoformat(days_avail[-1])
-        start = end - timedelta(days=int((months or self.S["months"]) * 30.44))
         self.split = end - timedelta(days=int((self.S["unseen"] if unseen is None else unseen) * 30.44))     # ranked < split ≤ unseen
         q = {"index": idx, "from": start.isoformat(), "to": end.isoformat(), "indicators": list(self.lib.items.values()) + [copy.deepcopy(x) for x in user_items],
              "cases": [{"name": "Profile", "entry": {"terms": [], "joins": []}, "exit": None,
@@ -723,11 +729,11 @@ def block_out(b, st, P):
 
 
 def make(idx, kind, style, *, days_avail, lot, grp="index", source="default", kb=None, avoid_days=None, d_to=None, threads=4, topn=6,
-         log=lambda m: None, backtest=True, months=None, unseen=None, tf_same=None):
+         log=lambda m: None, backtest=True, months=None, unseen=None, tf_same=None, lines=None):
     """→ {"templates": [...best first], "profile": {...}} — see the file's notes. tf_same (owner 2026-12-15): at least this share (%) of the
     indicators on one candle interval (engine/tfrule.py) — the entry sets checked by their blocks' intervals, every template by its own"""
     t0 = time.monotonic()
-    P = Profile(idx, kind, style, d_to=d_to, grp=grp, log=log, days_avail=days_avail, months=months, unseen=unseen)   # (months / unseen: the LENS Agent's period)
+    P = Profile(idx, kind, style, d_to=d_to, grp=grp, log=log, days_avail=days_avail, months=months, unseen=unseen, lines=lines)   # (months / unseen: the LENS Agent's period)
     S, mk = P.S, P.mk
     P.use("train")
     b = base(P)

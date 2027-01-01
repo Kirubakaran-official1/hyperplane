@@ -1,14 +1,16 @@
 """The feeds' reliability by day (owner 2026-12-15: "in the Lens admin, every day a Fyers and Dhan chart to track the reliability of the
 streaming — whatever is connected"). Reads live_feed_minutes (one row a vendor a minute, written by the hub) and gives each market minute of
 each vendor one state:
-  ok    — connected the whole minute and its prices came in, no instrument left quiet while the other vendor's prices came;
-  gaps  — connected, but some instruments were quiet ≥ 3 s while the other vendor ticked them (more than GAP_MIN and more than GAP_SHARE of subscribed);
+  ok    — connected the whole minute and its prices came in, no instrument left quiet while another vendor's prices came;
+  gaps  — connected, but some instruments it follows were quiet ≥ 3 s while another vendor ticked them (more than GAP_MIN and more than GAP_SHARE of subscribed);
   down  — not connected for part of the minute (< UP_SHARE of it), or connected with no price at all;
   none  — no record: the live service itself was not running.
 A market minute = any vendor had prices in it, or a weekday minute of the NSE session (09:15 – 15:29) on a day some vendor had prices (so a
 holiday or a weekend is never counted, and a feed that stays down through the NSE session is). A vendor is shown for a day only when it was
 connected at some point that day ("whatever is connected")."""
 from datetime import date
+
+from ..vendors import ORDER as VENDORS
 
 UP_SHARE = 0.8
 GAP_MIN, GAP_SHARE = 3, 0.15      # (measured on the server 2026-12-15: a healthy minute leaves 1 – 5 % of 4,488 instruments quiet on
@@ -37,7 +39,7 @@ def day_view(day, rows, minutes=True):
     by = {}
     for r in rows:
         by.setdefault(r["vendor"], {})[r["m"]] = r
-    vendors = [v for v in ("fyers", "dhan") if v in by and any(r["up_s"] > 0 for r in by[v].values())]
+    vendors = [v for v in VENDORS if v in by and any(r["up_s"] > 0 for r in by[v].values())]
     live = {m for v in by.values() for m, r in v.items() if r["ticks"] > 0}
     if not live:                                                   # nobody had a price all day: a holiday / weekend / the service was off
         return {"day": str(day), "vendors": [], "summary": {}, "minutes": {}, "market": []}

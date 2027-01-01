@@ -41,16 +41,15 @@ def quant(cp, action, field, x, sl=None):
 
 
 def first(series, L, field, x, how):
-    """(minute the exit is known in, its price) by hand: how = "touch" (the minute's worst / best price) or "close" """
+    """(minute the exit is known in, its price) by hand: how = "touch" (the minute's first price where it is there already, else its worst / best price) or "close" """
     d, e, em = 1 if L["action"] == "buy" else -1, float(L["entry"]), int(L["em"])
     for u in range(em, 355):
         o, hi, lo, c = [float(v) for v in series[u, :4]]
         if np.isnan(c):
             continue
-        p = c if how == "close" else (lo if (field == "loss_pct") == (d > 0) else hi)
-        got = d * (p - e) / e * 100 * (-1 if field == "loss_pct" else 1)
-        if got >= x - 1e-9:
-            return u, p
+        for p in ([c] if how == "close" else [o, lo if (field == "loss_pct") == (d > 0) else hi]):
+            if d * (p - e) / e * 100 * (-1 if field == "loss_pct" else 1) >= x - 1e-9:
+                return u, p
     return None
 
 

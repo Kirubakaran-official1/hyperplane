@@ -17,7 +17,7 @@ pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=1, max_size=8, open=F
 # one"): lens-api answers a person's own requests through a second database login, lens_web, which row-level security holds to that
 # person's rows — set per connection from the signed-in session (`udb(uid)`); with no person set it sees no rows at all. The engine, the
 # worker, the live service and the admin routes keep the owner login (they work for everyone). So a query that forgot its
-# "WHERE user_id = …" still cannot return another person's row. lens_web cannot read the admin's secrets (Fyers / Dhan tokens, the logs). ──
+# "WHERE user_id = …" still cannot return another person's row. lens_web cannot read the admin's secrets (Fyers / Dhan / Upstox tokens, the logs). ──
 UID_SQL = "nullif(current_setting('lens.uid', true), '')::bigint"
 OWN = {                                  # table → the condition that makes a row this person's
     "lens_users": f"id = {UID_SQL}",
@@ -37,6 +37,7 @@ OWN = {                                  # table → the condition that makes a 
     "tpl_kb": f"user_id = {UID_SQL}",
     "tpl_kb_log": f"user_id = {UID_SQL}",
     "opt_checkpoints": f"run_id IN (SELECT id FROM bt_runs WHERE user_id = {UID_SQL})",
+    "opt_views": f"run_id IN (SELECT id FROM bt_runs WHERE user_id = {UID_SQL})",      # the output's lists of 1,000 settings (2026-12-27)
     "live_events": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",
     "live_commands": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",
     "live_dep_days": f"dep_id IN (SELECT id FROM live_deployments WHERE user_id = {UID_SQL})",   # the portfolio watch's daily P&L (2026-12-17)
@@ -45,7 +46,7 @@ OWN = {                                  # table → the condition that makes a 
 }
 EXTRA_OWN = {}                           # tables added later (the Inbox, phones) register here before init_db runs
 CLOSED = ("pf_caps", "lens_push_keys", "lens_totp", "lens_logins", "lens_admin_log", "fyers_settings", "fyers_oauth", "fyers_calls", "dhan_settings", "dhan_calls",
-          "upstox_settings", "upstox_oauth",
+          "upstox_settings", "upstox_oauth", "upstox_calls",
           # the access manager (2026-12-24): read by the owner login only (main.current, the admin routes)
           "lens_modules", "lens_permissions", "lens_roles", "lens_role_permissions", "lens_user_roles", "lens_user_permissions")   # never readable by lens_web
 
@@ -259,6 +260,9 @@ def init_db():
         _run(c, live_accounts.SCHEMA)
         from . import dhan                                # Dhan: the admin's second data source (sealed token)
         _run(c, dhan.SCHEMA)
+        from . import upstox, vendors                     # Upstox, the third data vendor; the on / off switch of all three (2027-01-01)
+        _run(c, upstox.SCHEMA)
+        _run(c, vendors.SCHEMA)
         from . import futfill                             # missing futures days from Fyers' continuous series (2026-12-10)
         _run(c, futfill.SCHEMA)
         from .live import hub as live_hub                 # Lens Live: feed stats, the per-person Live switch (2026-12-10)

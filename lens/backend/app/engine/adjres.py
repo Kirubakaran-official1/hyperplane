@@ -36,7 +36,7 @@ import time
 
 import numpy as np
 
-from . import auto as A, core, optimise as O, tfrule as TF
+from . import auto as A, core, lines as LN, optimise as O, tfrule as TF, volsrc
 from .sim import Run
 from .strategy import Invalid, normalize
 
@@ -54,8 +54,8 @@ QUBIT_TYPES = {"candle", "bollinger", "rsi", "cci", "supertrend", "adx", "atr", 
                "halftrend", "donchian", "roc", "mfi", "lastn", "math", "prev", "signal"}
 QUBIT_PV = 5
 # 2026-12-22 (owner: "it should work on Qubit as well"): the types Qubit's fill (quantman.jsx Q_IND) sets up by itself — VWAP, Half Trend, ROC,
-# MFI and Last N Candles are in Qubit's list but become a MANUAL step; Lens's Stochastic with %K smoothing > 1 has no field in Qubit (its
-# numbers differ). The adjustment mutation adds only genes Qubit takes whole (strict)
+# MFI and Last N Candles are in Qubit's list but become a MANUAL step; Qubit's Stochastic always smooths %K over 3 candles
+# (lines.K_SMOOTH, measured 2026-12-31): any other smoothing gives other numbers. The adjustment mutation adds only genes Qubit takes whole (strict)
 QUBIT_AUTO = QUBIT_TYPES - {"vwap", "halftrend", "roc", "mfi", "lastn"}
 
 
@@ -68,7 +68,7 @@ def qubit_ok(items, strict=False):
                 or (x.get("type") == "yesterday" and int((x.get("params") or {}).get("days") or 1) > 1):     # Qubit: yesterday only
             return False
         if strict and (x.get("type") not in QUBIT_AUTO
-                       or (x.get("type") == "stochastic" and int((x.get("params") or {}).get("k_smooth") or 1) > 1)):
+                       or (x.get("type") == "stochastic" and int((x.get("params") or {}).get("k_smooth") or 1) != LN.K_SMOOTH)):
             return False
         if any(back(o) for o in x.get("expr") or []) or any(back(o) for o in (x.get("left"), x.get("right"))):
             return False
@@ -913,14 +913,15 @@ def adj_knobs(s, work=None):
     return out
 
 
-def _floor_ok(r, ref, cur):
-    """a change never lowers Kelly nor deepens the worst fall below the weaker of the step before and the quant as it is (ranked days)"""
-    k, d = O.FIELDS.index("kelly"), O.FIELDS.index("max_dd")
+def _floor_ok(r, ref, cur, jp=0):
+    """a change never lowers Kelly nor deepens the worst fall below the weaker of the step before and the quant as it is (ranked days; jp:
+    the part of the row it is judged by, optimise.Search.jp)"""
+    k, d = jp + O.FIELDS.index("kelly"), jp + O.FIELDS.index("max_dd")
     return r[k] >= min(ref[k], cur[k]) - 1e-9 and r[d] <= max(ref[d], cur[d]) + 1e-9
 
 
 def _ok(sm, r, ref):
-    return r is not None and sm.oos_ok(r, ref, A.TOL_OOS) and not sm.new_fade(r, ref) and _floor_ok(r, ref, sm.cur)
+    return r is not None and sm.oos_ok(r, ref, A.TOL_OOS) and not sm.new_fade(r, ref) and _floor_ok(r, ref, sm.cur, sm.jp)
 
 
 def _leg_read_ids(s):
@@ -988,9 +989,9 @@ def _src(s):
     return next((x.get("source") for x in s.get("indicators") or [] if x.get("source") in ("spot", "fut")), "spot")
 
 
-def _adj_exits(s, d):
+def _adj_exits(s, d, src=None):
     """exits for an adjustment leg that gains when the index moves in direction d — momentum or the trend turning against it"""
-    src, ids = _src(s), {x["id"] for x in s.get("indicators") or []}
+    src, ids = src or _src(s), {x["id"] for x in s.get("indicators") or []}
     px, rsi, st2, st3, mac = (_new_id(ids, b) for b in ("ax_px", "ax_rsi", "ax_st2", "ax_st3", "ax_macd"))
     P = {"id": px, "name": "Price (1 min)", "type": "candle", "tf": 1, "source": src, "params": {"shift": 0}}
     RSI = {"id": rsi, "name": "RSI 14 (adjustment exit)", "type": "rsi", "tf": 1, "source": src, "params": {"period": 14}}
@@ -1007,9 +1008,9 @@ def _adj_exits(s, d):
     return out
 
 
-def _adj_filters(s, d):
+def _adj_filters(s, d, src=None):
     """filters for when an adjustment opens a leg that gains when the index moves in direction d — the trend that way"""
-    src, ids = _src(s), {x["id"] for x in s.get("indicators") or []}
+    src, ids = src or _src(s), {x["id"] for x in s.get("indicators") or []}
     px, st, rsi, adx = (_new_id(ids, b) for b in ("af_px3", "af_st3", "af_rsi3", "af_adx"))
     P = {"id": px, "name": "Price (3 min)", "type": "candle", "tf": 3, "source": src, "params": {"shift": 0}}
     ST = {"id": st, "name": "Super Trend 10 3 (3 min, adjustment)", "type": "supertrend", "tf": 3, "source": src, "params": {"period": 10, "multiplier": 3}}
@@ -1062,7 +1063,7 @@ class AdjSmart(A.Smart):
         return work_of(s, self.fams)
 
     def knobs(self, s, with_tp=False):
-        ks = adj_knobs(s, self.work(s))
+        ks = LN.tunable(adj_knobs(s, self.work(s)), s, self.lines)
         if self._no_lr:                                            # (the grids: not the indicators a leg-reading condition reads)
             lr = _leg_read_ids(s)
             ks = [k for k in ks if not (k["path"][0] == "indicators" and s["indicators"][k["path"][1]]["id"] in lr)]
@@ -1187,7 +1188,7 @@ class AdjSmart(A.Smart):
         if len(s["cases"][0].get("adjustments") or []) >= 20:
             return s, ref, None
         for u, g in self._open_units(s):
-            for name, inds, term in _adj_exits(s, _leg_dir(g)):
+            for name, inds, term in LN.each(_adj_exits, s, self.lines, _leg_dir(g)):
                 key = (u["name"], name)
                 if key in self.exits_done:
                     continue
@@ -1218,7 +1219,7 @@ class AdjSmart(A.Smart):
         self._tried_add = True
         cands = []
         for u, g in self._open_units(s):
-            for name, inds, term in _adj_filters(s, _leg_dir(g)):
+            for name, inds, term in LN.each(_adj_filters, s, self.lines, _leg_dir(g)):
                 s2 = copy.deepcopy(s)
                 _add_items(s2, inds)
                 w = s2["cases"][0]["adjustments"][u["open"]]["when"]
@@ -1287,7 +1288,7 @@ class AdjSmart(A.Smart):
         removed_all, back_all, rnd = [], [], 0
         if ends:
             if O.STRICT and not self.fade_aim and len(ends) > 1:
-                for e_, sv in zip(ends, O.score(np.array([e_["ref"][:O.NF] for e_ in ends]), self.goals, self.tg)):
+                for e_, sv in zip(ends, O.score(np.array([self.S.judged(e_["ref"]) for e_ in ends]), self.goals, self.tg)):
                     e_["_strict"] = float(sv)
             win = max(ends, key=self._better_end)
             s, ref, imp = win["s"], win["ref"], win["imp"]
@@ -1327,14 +1328,14 @@ class AdjSmart(A.Smart):
         ver = self._verify(rep, last)
         for k in last["knobs"]:
             k["orig"] = _orig_adj(base0, last["base"], k["path"])
-        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "steps": self.steps,
+        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "nuf": bool(self.nuf), "steps": self.steps,
                        "removed": [x["text"] for x in removed_all if x not in back_all], "dropped": dropped, "added": None, "exits": [],
                        "target": tp, "budget": self.budget, "tested": self.used, "tested_alone": self.tested, "rounds": rnd, "journey": self.journey,
                        "verified": ver, "changes": _adj_changes(base0, last["base"], last["knobs"], self.fams),
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
                                            for k in self.knobs(last["base"]) if tuple(k["path"]) in imp], key=lambda x: -x[1])[:20],
                        "direction": A.direction(base0), "kind": A.kind_of(base0), "kind_text": A.KIND_TXT.get(A.kind_of(base0), ""), "built": [],
-                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "adj_rows": self.adj_rows, "tf_rule": self.tf_rule}
+                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "must": self.must, "adj_rows": self.adj_rows, "tf_rule": self.tf_rule}
         return rep
 
 
@@ -1363,7 +1364,7 @@ class AdjMut(AdjSmart):
         if self.second and int(self.second.get("pct", 20)) <= 0:
             self.second = None                                     # (0 %: nothing on it)
         # 2026-12-22: the wider pool (more periods and intervals, more CPR levels) and only genes Qubit fills by itself (strict)
-        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math, second=self.second, wide=True)
+        self.genes = [g for g in GM.gene_pool(b, session_of(b["index"]), self._vol(), math=self.math, second=self.second, wide=True, lines=job.get("lines"))
                       if qubit_ok(g.items, strict=True)]
         self.screen_info = None
         if self.tf_rule and self.tf_rule.get("main"):                # the timeframe rule: genes on the quant's main interval (or day-based)
@@ -1378,11 +1379,7 @@ class AdjMut(AdjSmart):
         self.pr = _random.Random(int(self.rng.integers(1 << 62)))
 
     def _vol(self):
-        try:
-            v = self.mk.series("spot", None)[..., 4]
-            return bool(np.isfinite(v).any() and np.nanmax(v) > 0)
-        except (IndexError, KeyError, TypeError, AttributeError):
-            return False
+        return volsrc.source(self.mk, self.job["base"]["index"])   # ("fut" on an index — 2026-12-31)
 
     def _bank(self, q0):
         """the genes worked out once here (as many as the memory allows), pinned and shared by the cores; each one's levels from the ranked days"""
@@ -1495,6 +1492,36 @@ class AdjMut(AdjSmart):
                          "joins": ["OR"] * (len(ts) - 1) + ["AND"]}, "actions": [_close(n) for n in legs]})
         return s
 
+    def tf_ok_g(self, gn):
+        """does the version keep the timeframe rule (tfrule.ok on what build() makes)? Counted from its own conditions left + its genes'
+        indicators, without building it (a mutation asks this for every version)"""
+        tr = self.tf_rule
+        if not tr:
+            return True
+        memo = self.__dict__.setdefault("_tf_memo", {})
+        rm = tuple(sorted(x for x in gn if x[0] == "r"))
+        own = memo.get(rm)
+        if own is None:
+            q = self.build(rm)
+            own = memo[rm] = {q["indicators"][i]["id"]: tf for i, tf in TF._counted(q)}
+        used = dict(own)
+        for x in gn:
+            if x[0] == "a":
+                m = memo.get(x[2])
+                if m is None:                                      # what this gene adds: read by one condition of a quant of its own
+                    g = self.genes[x[2]]
+                    q = {"indicators": g.items, "cases": [{"entry": {"terms": [{"left": g.operand, "op": "above", "right": {"num": 0}}], "joins": []},
+                                                           "legs": []}]}
+                    m = memo[x[2]] = {g.items[i]["id"]: tf for i, tf in TF._counted(q)}
+                used.update(m)
+        if not used:
+            return True
+        n = {}
+        for tf in used.values():
+            n[tf] = n.get(tf, 0) + 1
+        sh = max(n.values()) / len(used)
+        return sh >= tr["pct"] / 100.0 - 1e-9 or sh >= tr["floor"] - 1e-9
+
     def _gene_ok(self, gi, kind):
         g = self.genes[gi]
         return not (self.mside != "both" and g.items[-1].get("type") == "math" and (self.mside == "entry") != (kind == "o"))
@@ -1594,7 +1621,7 @@ class AdjMut(AdjSmart):
             return None
         f, c = self.J(r, self.cur), self.cur
         if not self.fade_aim:
-            pf, d, k = O.FIELDS.index("profit"), O.FIELDS.index("max_dd"), O.FIELDS.index("kelly")
+            pf, d, k = (self.jp + O.FIELDS.index(x) for x in ("profit", "max_dd", "kelly"))
             short = 0.0
             if r[pf] < c[pf]:
                 short += min(1.0, (c[pf] - r[pf]) / max(abs(c[pf]), 1.0))
@@ -1602,8 +1629,12 @@ class AdjMut(AdjSmart):
                 short += min(1.0, (r[d] - c[d]) / max(abs(c[d]), 1.0))
             if r[k] < c[k]:
                 short += min(1.0, (c[k] - r[k]) / max(abs(c[k]), 1e-6))
+            more, miss = self.missed(r) if self.must else (0.0, 0)    # (the ticked conditions, 2026-12-27)
+            short += more
             if short > 0:
                 f -= 0.15 + 1.5 * short
+            if miss:
+                f -= 0.15 * miss
         S = self.S.S
         if S:
             W = self.W
@@ -1781,6 +1812,12 @@ class AdjMut(AdjSmart):
             h = self._submit(kids, ex)                            # (this generation on the cores …)
             self._collect(pending)                                 # (… while the last one's rows are read)
             pending = h
+            if self.tested == t0 and len(self.seen) >= max(3000, 3 * self.batch):
+                self._collect(pending)                             # 2026-12-27 (O3237: 36 lakh versions made in 20 minutes, every one refused,
+                pending = None                                     # the count frozen): thousands and not one may run → no use going on
+                if self.tested == t0:
+                    self.refused = True
+                    return
             nb = self._best_f()
             stale = 0 if nb > best + 1e-6 else stale + 1
             best = max(best, nb)
@@ -2047,6 +2084,7 @@ class AdjMut(AdjSmart):
                 self.rust_why = str(e)
             if self.rust_why:
                 print(f"adjres: the mutation stays on Python — {self.rust_why}", flush=True)
+                self.slow_txt = A.SLOW_TXT
         T = self.left()
         self.explore(int(budget * 0.75), time.monotonic() + max(60.0, 0.55 * T))
         n1 = self.tested
@@ -2062,7 +2100,12 @@ class AdjMut(AdjSmart):
             self.rplan.free()
             self.rplan = None
         if not fins:
-            return self.run_adj(base0, q0, start_label, walk=False), {**info, "why": "no version with enough trades"}
+            why_ = "no version with enough trades"
+            if getattr(self, "refused", False):
+                why_ = ("every version was refused by your limits" + (f" (at least {self.tf_rule['pct']:.0f} % of the indicators on one timeframe)" if self.tf_rule else "")
+                        + " — only the adjustments' own numbers were searched")
+                self.note("explore", f"Mutation stopped early: {why_}", items=[])
+            return self.run_adj(base0, q0, start_label, walk=False), {**info, "why": why_}
         _, gb, rb = fins[0]
         if qual is not None:
             gb = qual["pick"]
@@ -2076,7 +2119,7 @@ class AdjMut(AdjSmart):
             shapes.add(key)
             gg = lambda part, k_: round(float(r[part * O.NF + O.FIELDS.index(k_)]), 2)          # noqa: E731
             info["hall"].append({"quant": self.build(g), "adj": self._words(g) or ["the adjustments as they were"], "entry": [], "exit": [],
-                                 "beats": bool(self.goal_met(r)), "oos_ok": bool(self.unseen_ok(r, self.cur, A.TOL_OOS)),
+                                 "beats": bool(self.goal_met(r)), "whole": self.S.whole(r), "oos_ok": bool(self.unseen_ok(r, self.cur, A.TOL_OOS)),
                                  "profit": gg(2, "profit"), "is_profit": gg(0, "profit"), "oos_profit": gg(1, "profit"), "max_dd": gg(2, "max_dd"),
                                  "kelly": gg(2, "kelly"), "trades": int(r[2 * O.NF + 1])})
         q1 = self.build(gb)
@@ -2146,6 +2189,9 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
     H = O.Search({**job, "knobs": [], "method": "grid", "budget": 1, "goals": goals, "target": "score"}, market, lot)
     tfr = TF.rule(base, job.get("tf_same"))                       # the timeframe rule (owner 2026-12-15), None = off
 
+    def tf_ok(q):                                                  # (2026-12-27, O3237: a pick breaking the rule was handed on to the mutation —
+        return q is not None and (not tfr or TF.ok(q, tfr["pct"], tfr["floor"]))          # every version bred from it was then refused)
+
     def lean(q):
         return Run(normalize(q), market, lot, cache=H.cache, lean=True).run()
 
@@ -2191,7 +2237,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
                 normalize(q)
                 if tfr and not TF.ok(q, tfr["pct"], tfr["floor"]):
                     raise O.Invalid(f"it reads indicators on other timeframes — your limit is {tfr['pct']:.0f} % on one timeframe")
-                sub = {**job, "base": q, "knobs": O.check_knobs(q, knobs) if knobs else [], "method": method, "goals": goals, "target": "score",
+                sub = {**job, "_views": 0, "base": q, "knobs": O.check_knobs(q, knobs) if knobs else [], "method": method, "goals": goals, "target": "score",
                        "budget": size, **({"tf_rule": tfr} if tfr else {})}
             except O.Invalid as e:                                 # (a quant at its limits: 20 adjustments / 30 legs) — said, not fatal
                 fams.append({"fam": f, "key": tpl.key, "label": tpl.label, "tested": 0, "found": False, "why": str(e)})
@@ -2222,6 +2268,10 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
             top_ = rep.get("top") or []
             mt = int(job.get("min_trades") or 20)
             near = [y for y in top_ if y.get("ok")] or [y for y in top_ if (y.get("all") or {}).get("trades", 0) >= mt]
+            if tfr:
+                near = [y for y in near if tf_ok(O.apply(q, sub["knobs"], y["combo"]))]
+                if pick and not tf_ok(O.apply(q, sub["knobs"], pick["combo"])):
+                    pick = None
             show = pick or (near[0] if near else None)
             info.update(tested=tested, engine=sm.get("engine"), better=sm.get("better"), found=bool(pick))
             if show:
@@ -2235,12 +2285,12 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
                 alts.append((f, tpl, vals_of(sub["knobs"], x["combo"], tpl), x))
             fams.append({"fam": f, **info})
         if rows:
-            sc = O.score(np.array([x[2][:O.NF] for x in rows] + [cur[:O.NF]]), goals, H.tg)
+            sc = O.score(np.array([H.judged(x[2]) for x in rows] + [H.judged(cur)]), goals, H.jtg)
             i = int(np.argmax(sc[:-1]))
             fam_best[f] = (f, rows[i][0], rows[i][1], rows[i][2], float(sc[i]))
         ok = [x for x in rows if (H.tags(x[2])[1] or not only)]
         if ok:
-            sc = O.score(np.array([x[2][:O.NF] for x in ok] + [cur[:O.NF]]), goals, H.tg)
+            sc = O.score(np.array([H.judged(x[2]) for x in ok] + [H.judged(cur)]), goals, H.jtg)
             tpl, v, r = ok[int(np.argmax(sc[:-1]))]
             winners.append((f, tpl, v, r))
             for x in fams:
@@ -2282,7 +2332,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         return acted_of[key] >= need
 
     def best_of(cs):
-        good = [c for c in cs if c[2] is not None and (H.tags(c[2])[1] or not only)]
+        good = [c for c in cs if c[2] is not None and tf_ok(c[3]) and (H.tags(c[2])[1] or not only)]
         market.keep(keep)
         try:
             good = [c for c in good if acts(c)]
@@ -2290,7 +2340,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
             market.keep(0)
         if not good:
             return None
-        sc = O.score(np.array([c[2][:O.NF] for c in good] + [cur[:O.NF]]), goals, H.tg)
+        sc = O.score(np.array([H.judged(c[2]) for c in good] + [H.judged(cur)]), goals, H.jtg)
         return good[int(np.argmax(sc[:-1]))]
     final = best_of(cands)
     if final is not None:
@@ -2300,10 +2350,12 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
         fb = max(fam_best.values(), key=lambda x: x[4])
         q_ready = combine(base, [(fb[1], fb[2])]) or base
         start = f"Ready-made: {FAMS[fb[0]]} · {fb[1].label} (not better than now on its own)"
+        if not tf_ok(q_ready):
+            q_ready, start, fb = base, "Your quant now", None
     else:
         q_ready, start = base, "Your quant now"
     rows_ready = []                                                # (the Changes table: what the ready-made step did)
-    for f, tpl, v, _ in (final[1] if final is not None else ([(fb[0], fb[1], fb[2], None)] if fam_best else [])):
+    for f, tpl, v, _ in (final[1] if final is not None else ([(fb[0], fb[1], fb[2], None)] if fam_best and fb else [])):
         if isinstance(tpl, Swap):
             rows_ready.append({"part": f"Your own {tpl.names}", "what": f"taken out — replaced by the ready-made {FAMS[f].lower()}", "tag": "removed"})
         if not isinstance(tpl, OwnTpl):
@@ -2347,7 +2399,7 @@ def run(job, market, lot, progress=None, seconds=1800, cores=1, keep=0, say=None
     if mut is not None:
         res["mutation"] = {k: v for k, v in mut.items() if k != "hall"}
     if alts:
-        sc = O.score(np.array([_row_of(x["is"]) for _, _, _, x in alts] + [cur[:O.NF].tolist()]), goals, H.tg)[:-1]
+        sc = O.score(np.array([_row_of(x["all" if H.nuf else "is"]) for _, _, _, x in alts] + [H.judged(cur).tolist()]), goals, H.jtg)[:-1]
         seen, out = set(), []
         for i in np.argsort(-sc, kind="stable"):
             f, tpl, v, x = alts[int(i)]

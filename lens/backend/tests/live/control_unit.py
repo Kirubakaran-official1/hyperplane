@@ -92,6 +92,23 @@ def part_a():
     ok(p["CRUDEOIL24DEC5000PE"].side == "B" and abs(p["CRUDEOIL24DEC5000PE"].price - 51.0) < 1e-9, "the short is bought back with a limit 2 % above (₹51.00)")
     ok(not ex.flipped(), "never the other way")
 
+    # 1b. sold options with their bought cover (2026-12-31): the sold ones first, else the broker wants the full margin and refuses
+    ex = Ex()
+    for x, q, ltp in (("NIFTY05JAN27C26500", 65, 9.0), ("NIFTY05JAN27C26400", -65, 15.0), ("NIFTY05JAN27P25500", 65, 9.0), ("NIFTY05JAN27P25600", -65, 15.0)):
+        ex.hold(x, q, ltp)
+    r = run(ex)
+    ok(r["ok"] and not any(ex.pos.values()) and [o.side for o in placed(ex)] == ["B", "B", "S", "S"], "four legs: both sold ones bought back first, then the bought ones sold",
+       [(o.tsym, o.side) for o in placed(ex)])
+
+    ex = Ex()                                                     # the sold one cannot be closed → its cover stays, and it is said why
+    ex.hold("NIFTY05JAN27C26500", 65, 9.0)
+    ex.hold("NIFTY05JAN27C26400", -65, 15.0)
+    ex.hold("NIFTY05JAN27P25500", 65, 9.0)
+    ex.stuck_ids.add(ex.rest("NIFTY05JAN27C26400", "B", 65, "SL-LMT", 99.0, 98.0))
+    r = run(ex)
+    ok({t: q for t, q in ex.pos.items() if q} == {"NIFTY05JAN27C26500": 65, "NIFTY05JAN27C26400": -65} and any("limits the loss" in x["text"] for x in r["steps"]),
+       "a sold leg that cannot be closed keeps its cover, and Lens says so; the rest is closed", (ex.pos, r["steps"]))
+
     # 2. resting stop loss + a target + an order of yours: all cancelled first, then closed
     ex = Ex()
     ex.hold("BANKNIFTY24DEC50000PE", -30, 200.0)
@@ -169,9 +186,9 @@ def part_a():
         n = rnd.randint(1, 5)
         for j in range(n):
             q = rnd.choice([1, -1]) * rnd.choice([25, 50, 75, 100, 150])
-            ex.hold(f"C{i}_{j}", q, rnd.choice([0.5, 10.0, 120.0]))
+            ex.hold(f"{'ABCDE'[j]}X{i}", q, rnd.choice([0.5, 10.0, 120.0]))
             if rnd.random() < 0.4:
-                oid = ex.rest(f"C{i}_{j}", "B" if q < 0 else "S", abs(q), "SL-LMT", 9999.0 if q < 0 else 0.05, 9998.0 if q < 0 else 0.1)
+                oid = ex.rest(f"{'ABCDE'[j]}X{i}", "B" if q < 0 else "S", abs(q), "SL-LMT", 9999.0 if q < 0 else 0.05, 9998.0 if q < 0 else 0.1)
                 if rnd.random() < 0.2:
                     ex.stuck_ids.add(oid)
         if rnd.random() < 0.3:
@@ -213,7 +230,7 @@ def make(state="open", held=75, closes=True, dead=False, stuck=None, busy=False,
     ex.desk = FakeDesk(held, closes, stuck)
     ex.desk.legs["5:1:0"].dead = dead
     ex.real = {(1, 0): {"key": "5:1:0", "state": state}} if state else {}
-    ex.busy = {(1, 0)} if busy else set()
+    ex.busy, ex.behind = {(1, 0)} if busy else set(), set()
     ex.logged, ex.exits = [], []
     ex.log = lambda k, d: ex.logged.append((k, d))
 

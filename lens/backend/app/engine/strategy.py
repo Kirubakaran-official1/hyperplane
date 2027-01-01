@@ -54,7 +54,7 @@ EXPIRIES = ("current_week", "next_week", "current_month", "next_month")
 HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
-from ..session import NSE as SESSION_NSE, of as session_of   # noqa: E402
+from ..session import NSE as SESSION_NSE, at, of as session_of   # noqa: E402
 
 
 class Invalid(ValueError):
@@ -77,7 +77,7 @@ def minute_of(hhmm, what, ses=None):
     m = HHMM.match(str(hhmm or ""))
     if not m:
         raise Invalid(f"{what}: use a time like {ses['open']}")
-    v = int(m.group(1)) * 60 + int(m.group(2)) - ses["open_min"]
+    v = at(int(m.group(1)) * 60 + int(m.group(2)), ses)
     if not 0 <= v <= ses["n"]:
         raise Invalid(f"{what}: the market is open {ses['open']} – {ses['close']}")
     return v
@@ -112,7 +112,7 @@ def _operand(o, ids, where, derived=None, legs=None):
         if derived and o["ind"] in derived:                        # a Math or Previous value item: its own operand
             return copy.deepcopy(derived[o["ind"]])
         outs = ids[o["ind"]]
-        out = o.get("out") or outs[0]
+        out = (o.get("out") or outs[0]).rstrip("~^")             # (HELD: put back at the end of normalize)
         if out not in outs:
             raise Invalid(f"{where}: '{o['ind']}' gives {', '.join(outs)} — not '{out}'")
         # owner 2026-12-06: Quantman has no Direction output (Super Trend, Parabolic SAR, Half Trend, Chandelier) — Lens no longer reads it
@@ -295,6 +295,27 @@ def _leg(g, where, opt_inds=None):
 
 _SEC = {"above": "at_or_above", "at_or_below": "below"}           # clock + a moment, compared with a whole minute
 _SEC_R = {"below": "at_or_below", "at_or_above": "above"}         # the same with the time on the left (T op clock)
+
+
+def _open_candles(inds, cases):
+    """a trade held overnight is read again at the new day's first price (sim.Run.manage_py, owner 2026-12-31): there today's candle is not closed,
+    so a candle compared directly in Exit when / an adjustment has no value — it reads "close^" (indicators._compute: empty at a day's last
+    minute, whose place that reading takes). A crossing keeps the plain value: the 09:15 close is compared with yesterday's last"""
+    now = {x["id"]: x for x in inds if x["type"] == "candle" and not (x.get("params") or {}).get("shift")}
+
+    def walk(c):
+        for t in (c or {"terms": []})["terms"]:
+            for o in (t["left"], t["right"]):
+                if "cond" in o:
+                    walk(o["cond"])
+                elif o.get("ind") in now and not o.get("ago") and not t["op"].startswith("crosses"):
+                    o["out"] += "^"
+                    x = now[o["ind"]]
+                    if [o["out"], 0] not in (x.get("agos") or []):
+                        x["agos"] = sorted((x.get("agos") or []) + [[o["out"], 0]])
+    for c in cases:
+        for w in (c["exit"], *[a["when"] for a in c["adjustments"]]):
+            walk(w)
 
 
 def _clock_seconds(cond):
@@ -527,13 +548,17 @@ def _normalize(s):
                           "legs": base, "adjustments": out_adj, "targets": {k: v for k, v in targets.items() if v}})
     # the values some candles back the conditions read: worked out with their indicator
     agos = {}
+    candles = {x["id"] for x in inds if x["type"] == "candle"}
 
-    def walk(o):
-        if "ind" in o and o.get("ago"):
+    def walk(o, inside=False):
+        if inside and o.get("ind") in candles:                    # HELD — a candle inside a formula: "close~" = its last completed value
+            o["out"] += "~"
+            agos.setdefault(o["ind"], set()).add((o["out"], o.get("ago") or 0))
+        elif "ind" in o and o.get("ago"):
             agos.setdefault(o["ind"], set()).add((o["out"], o["ago"]))
         if "math" in o:
-            walk(o["math"][0])
-            walk(o["math"][2])
+            walk(o["math"][0], True)
+            walk(o["math"][2], True)
         if "cond" in o:
             for t in o["cond"]["terms"]:
                 walk(t["left"])
@@ -549,8 +574,19 @@ def _normalize(s):
     o = s.get("options") or {}
     ses = _SES.get()
     start, end = minute_of(o.get("start", ses["start"]), "start time"), minute_of(o.get("end", ses["end"]), "end time")
+    if ses["n"] == 1440 and end == 0:                           # Delta's day: an end at 17:30 is its last minute, not its first
+        end = ses["n"]
     if end <= start:
         raise Invalid("The end time must be after the start time")
+    if ses["n"] == 1440:
+        # owner 2027-01-01: a perpetual is always a position (entry and exit by the quant's own rules, never squared off at a time of day); an
+        # option closes by itself a few minutes before its expiry at 17:30
+        opt = any(g["segment"] == "option" for c in out_cases for g in [*c["legs"], *[x["leg"] for a in c.get("adjustments") or [] for x in a["actions"] if x["do"] == "open"]])
+        o = {**o, "positional": None} if opt else {**o, "positional": {"days_before": 0}}
+        if opt:
+            end = min(end, 1435)
+        else:
+            start, end = 0, ses["n"]
     end = min(end, ses["n"] - 1)                                # the last minute of the day (15:29 NSE · 23:54 MCX)
     # never on the 09:15 close (owner 2026-11-25): 09:15 counts as 09:16 — unless the quant acts on the 09:15 candle as Quantman does
     # (owner 2026-11-25, "__Bn Ce New copy-38": 41 of its 299 trades entered at 09:16:00, on the 09:15 candle's close)
@@ -562,6 +598,11 @@ def _normalize(s):
     fill = o.get("fill", "signal")                              # signal: at the signal's price (as Quantman) · next_open: the next minute's open
     if fill not in ("signal", "next_open"):
         raise Invalid("Fills: at the signal price, or at the next minute's open")
+    # Quantman's Advanced option "Adjustment / ReEntry / OpenNewlegs": next — a leg an adjustment opens fills at the next minute's first price
+    # (its default, "Next Minute Start") · immediate — at the signal's price, like an entry
+    adj_at = o.get("adjust_at") or "next"
+    if adj_at not in ("next", "immediate"):
+        raise Invalid("Adjustments open their legs: at the next minute's start, or immediately")
     mt = o.get("max_trades_per_day", 10)
     if not isinstance(mt, int) or not 1 <= mt <= 100:
         raise Invalid("max_trades_per_day: 1 – 100")
@@ -573,6 +614,9 @@ def _normalize(s):
     slip = o.get("slippage_pct", 0) or 0
     if not isinstance(slip, (int, float)) or not 0 <= slip <= 5:
         raise Invalid("Slippage: 0 – 5 %")
+    if ses["n"] == 1440:                                        # Delta's fee and the price gap are always counted (owner 2027-01-01: "no fake profits")
+        from ..delta import cost_pct
+        slip = max(slip, cost_pct(idx, opt))
     daily = {}
     for k in ("sl", "tp"):                                      # the day's stop loss / take profit, in rupees
         v = (o.get("daily") or {}).get(k)
@@ -602,6 +646,8 @@ def _normalize(s):
         for a in c["adjustments"]:
             a["when"] = copy.deepcopy(a["when"])
             _clock_seconds(a["when"])
+    if pos and at_0915:
+        _open_candles(inds, out_cases)
     # Aroon moves in round steps (100 ÷ its period), and Quantman lets an Aroon value EQUAL to the other side pass "Is Above" (owner 2026-12-13,
     # Q550 "NIFTY CE Buy … RSI 7 5 Min": 14 of Quantman's entries had Lens's Aroon oscillator exactly 50 against "Is Above 50"; with = counted,
     # 12 of the 14 new entries are Quantman's). Only Aroon: for every other indicator an equal value stays NOT above (banknifty copy-1 / copy-2:
@@ -616,7 +662,7 @@ def _normalize(s):
     # the history the indicators need before the first trade (the longest one decides)
     warm = max([(warmup_days(x, ses["n"]), x["id"], x["tf"]) for x in inds] or [(1, "", 1)])
     return {"name": str(s.get("name") or "Backtest")[:80], "index": idx, "from": d_from.isoformat(), "to": d_to.isoformat(),
-            "indicators": inds, "cases": out_cases, "options": {"start": start, "end": end, "max_trades_per_day": mt, "slippage_pct": float(slip), "daily": daily, "positional": pos or None, "fill": fill,
+            "indicators": inds, "cases": out_cases, "options": {"start": start, "end": end, "max_trades_per_day": mt, "slippage_pct": float(slip), "daily": daily, "positional": pos or None, "fill": fill, "adjust_at": adj_at,
                                                                  "signal_0915": at_0915, "cases": cmode,
                                                                  "start_hhmm": o.get("start", "09:15"), "end_hhmm": o.get("end", "15:15")},
             "warmup": {"days": warm[0], "by": warm[1], "tf": warm[2]}}

@@ -5,6 +5,7 @@ import threading
 import time
 
 from ... import fyers as fy
+from ... import vendors
 from ...db import pool
 from .. import hours
 
@@ -16,9 +17,8 @@ QUIET_S = 45                    # prices came and then nothing for this long whi
 def creds():
     with pool.connection() as c:
         s = fy.settings(c)
-    if s.get("mode") == "paused" or not fy.token_valid(s):
-        return None
-    return f"{s['app_id']}:{fy.unseal(s['token_enc'])}"
+    why = vendors.off_why("fyers", s)
+    return (None, why) if why else (f"{s['app_id']}:{fy.unseal(s['token_enc'])}", None)
 
 
 class FyersFeed:
@@ -92,14 +92,14 @@ async def run(hub, stop):
             await asyncio.sleep(30)
             continue
         try:
-            tok = await asyncio.to_thread(creds)
+            tok, why = await asyncio.to_thread(creds)
         except Exception:                                        # noqa: BLE001 — the database away: the socket stays as it is
             await asyncio.sleep(5)
             continue
         if not tok:
             if f.sock:
                 f.stop()
-            hub.state("fyers", "off", "Fyers is not signed in, or Paused")
+            hub.state("fyers", "off", why)
         elif tok != f.tok or not f.sock or f.quiet():
             if f.quiet():
                 hub.state("fyers", "reconnecting", f"no prices for {QUIET_S} s — connecting again")

@@ -238,8 +238,8 @@ class AdjPlan:
                     del ts[i]
                     if jj:
                         del jj[max(0, i - 1)]
-                if not adds and not tis:
-                    continue                                       # (unchanged: its own condition as it is)
+                # (2026-12-27: also when nothing of it changed — left out, the core read "no condition" = never true, and the check sent the
+                # whole mutation to the slow engine whenever a sample only moved a number)
                 conds[self.slot[("own", k)]] = (ts + adds, jj + ["AND"] * len(adds))
             else:
                 for i in tis:
@@ -270,6 +270,20 @@ class AdjPlan:
 
     def eval(self, gs, threads=1):
         """genomes → rows (None: refused or too few trades on the ranked days, as AdjMut._row_g / auto._row_n), and how many passed the check"""
+        L = core.LIB
+        # the timeframe rule (2026-12-27, O3237): the Rust side does not know it — the versions that break it are refused here, as the
+        # Python engine does (before, the check found the difference and the whole mutation went to the slow engine)
+        if self.am.tf_rule:
+            keep = [i for i, g in enumerate(gs) if self.am.tf_ok_g(g)]
+            if len(keep) < len(gs):
+                out = [None] * len(gs)
+                rows_, ok_ = self.eval_all([gs[i] for i in keep], threads) if keep else ([], 0)
+                for i, r_ in zip(keep, rows_):
+                    out[i] = r_
+                return out, ok_
+        return self.eval_all(gs, threads)
+
+    def eval_all(self, gs, threads=1):
         L = core.LIB
         flat, offs = [], [0]
         for g in gs:

@@ -26,6 +26,7 @@ def sha(s):
 SHOONYA = {"vendor_code": "VC_TEST", "api_key": "KEY_TEST"}           # stand-in credentials only
 FLATTRADE = {"api_key": "FT_KEY_TEST", "api_secret": "FT_SECRET_TEST"}
 ALGO_ID = "ALGO_TEST_1"
+SPAN_KEYS = {"prd", "exch", "instname", "symname", "exd", "optt", "strprc", "buyqty", "sellqty", "netqty"}
 PATH = {"shoonya": "/NorenWClientAPI/", "flattrade": "/PiConnectAPI/"}
 WORD = {"open": "OPEN", "complete": "COMPLETE", "cancelled": "CANCELED", "rejected": "REJECTED"}
 
@@ -93,6 +94,7 @@ class CaseState:
         self.tokens = set()
         self.wire = []                 # (time, endpoint, jData) of every signed-in call
         self.logins = 0
+        self.cash, self.need = 500000.0, None                     # the account's money; need(positions) → the margin used (None = 0)
         self.lock = threading.Lock()
 
     def take_fail(self, ep):
@@ -270,7 +272,13 @@ class StandIn:
             return [{"stat": "Ok", "exch": "NFO", "tsym": k, "netqty": str(v), "prd": "M", "ti": "0.05",
                      **({"lp": f"{ex.ltp[k]:.2f}"} if ex.ltp.get(k) is not None else {})} for k, v in pos.items()]
         if ep == "Limits":
-            return {"stat": "Ok", "cash": "500000.00", "marginused": "0.00"}
+            return {"stat": "Ok", "cash": f"{st.cash:.2f}", "marginused": f"{st.need(ex.positions()) if st.need else 0:.2f}"}
+        if ep == "SpanCalc":                                       # the margin calculator (Noren): SPAN + exposure of the positions given
+            if not j.get("actid") or not isinstance(j.get("pos"), list) or any(set(x) != SPAN_KEYS for x in j["pos"]):
+                return {"stat": "Not_Ok", "emsg": "Invalid Input"}
+            sold = {x["optt"]: x for x in j["pos"] if int(x["netqty"]) < 0}
+            v = sum(abs(float(sold[x["optt"]]["strprc"]) - float(x["strprc"])) * int(x["netqty"]) if x["optt"] in sold else 0 for x in j["pos"] if int(x["netqty"]) > 0)
+            return {"stat": "Ok", "span": f"{v:.2f}", "expo": f"{30000.0 * len(sold):.2f}"}
         if ep == "Logout":
             return {"stat": "Ok"}
         return {"stat": "Not_Ok", "emsg": "no such call"}

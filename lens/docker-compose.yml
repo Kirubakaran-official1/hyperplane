@@ -43,6 +43,10 @@ services:
       # the people (owner 2026-12-15): LENS_USER_… lines in lens/.env, read from the read-only folder below (again whenever the file
       # changes — the folder, not the file, so an editor that replaces the file is seen too); lens/deploy/user.sh writes them
       LENS_USERS_FILE: /run/lens-conf/.env
+      # the owner's Delta Exchange key (only here: the key check, and "use the saved key" when the owner adds the account on the Brokers page)
+      DELTA_API_KEY: ${DELTA_API_KEY:-}
+      DELTA_API_SECRET: ${DELTA_API_SECRET:-${DELAT_API_SECRET:-}}
+      DELTA_API_BASE: ${DELTA_API_BASE:-https://api.india.delta.exchange}
       LENS_ALLOW_NO_TOTP: ${LENS_ALLOW_NO_TOTP:-0}               # 1 only on the laptop: test accounts without an authenticator key
       TZ: Asia/Kolkata
     # qf-edge: Hyperplane's admin server reaches lens-api:8000/internal/… here (private network only)
@@ -71,6 +75,7 @@ services:
       FCM_CREDENTIALS: /run/lens-firebase/service-account.json
       MARKET_DIR: /data/market
       FYERS_LIMIT_WAIT: ${FYERS_LIMIT_WAIT:-65}
+      DELTA_API_BASE: ${DELTA_API_BASE:-https://api.india.delta.exchange}
       FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
       TZ: Asia/Kolkata
     volumes:
@@ -98,6 +103,7 @@ services:
       LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
       DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
       LENS_SECRET: ${LENS_SECRET}
+      DELTA_API_BASE: ${DELTA_API_BASE:-https://api.india.delta.exchange}
       LIVE_DIR: /data/live
       FYERS_API_BASE: ${FYERS_API_BASE:-https://api-t1.fyers.in}
       TZ: Asia/Kolkata
@@ -118,6 +124,40 @@ services:
     cpus: ${LIVE_CPUS:-1.0}
     cpu_shares: 4096                                            # live trading first, before Hyperplane (1024) and research (64)
     oom_score_adj: -800                                         # and the last thing stopped when memory runs short
+
+  # Delta Exchange live (2027-01-01): the same live service for the Delta Exchange quants only — open around the clock, its day 17:30 → 17:29 (LIVE_MARKET);
+  # apart from lens-live, so neither can disturb the other. With no Delta quant running it only waits (no prices are streamed)
+  lens-delta:
+    image: lens-api
+    restart: unless-stopped
+    logging: *logs
+    command: ["python", "-m", "app.live.service"]
+    environment:
+      LIVE_MARKET: delta
+      LENS_TELEGRAM_TOKEN: ${LENS_TELEGRAM_TOKEN:-}
+      LENS_TELEGRAM_CHAT: ${LENS_TELEGRAM_CHAT:-}
+      DATABASE_URL: postgresql://lens:${LENS_DB_PASSWORD}@lens-db:5432/lens
+      LENS_SECRET: ${LENS_SECRET}
+      DELTA_API_BASE: ${DELTA_API_BASE:-https://api.india.delta.exchange}
+      LIVE_DIR: /data/live/delta
+      TZ: Asia/Kolkata
+      MARKET_DIR: ${LENS_MARKET_DIR:-/data/market}
+      BLOCKS_DIR: ${LENS_BLOCKS_DIR:-/data/blocks}
+      FAST_BLOCKS_DIR: ${LENS_FAST_BLOCKS:-}
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - ./data/live:/data/live
+      - ./data/market:/data/market:ro
+      - ./data/blocks:/data/blocks:ro
+      - lens_fast:/data/fast:ro
+    depends_on:
+      lens-db:
+        condition: service_healthy
+    mem_limit: ${DELTA_LIVE_MEM:-768m}
+    cpus: ${DELTA_LIVE_CPUS:-0.5}
+    cpu_shares: 2048
+    oom_score_adj: -700
 
   # the brokers' daily sign-in (2026-12-12): a browser on Flattrade's / Shoonya's own sign-in page with the saved password + TOTP, at 08:30 IST
   # each weekday and on the Brokers page's "Auto login" button; the result on Telegram. Fyers needs none (its refresh token + PIN, every morning).

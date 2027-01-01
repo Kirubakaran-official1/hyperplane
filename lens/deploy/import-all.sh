@@ -19,7 +19,7 @@ read -r -p "   This REPLACES this server's Lens data with the laptop's. Type yes
 [ "$ok" = "yes" ] || { echo "Stopped — nothing changed."; exit 1; }
 echo "2/6 Stopping Lens (not its database; Hyperplane is not touched)..."
 docker compose up -d lens-db >/dev/null
-docker compose stop lens-api lens-web lens-worker lens-engine lens-live lens-backup >/dev/null || true
+docker compose stop lens-api lens-web lens-worker lens-engine lens-live lens-delta lens-backup >/dev/null || true
 echo "3/6 Restoring the database..."
 docker compose cp "$SRC/lens.dump" lens-db:/tmp/lens.dump
 docker compose exec -T lens-db pg_restore -U lens -d lens --clean --if-exists --no-owner /tmp/lens.dump || echo "   (pg_restore printed warnings — usually objects that did not exist yet; the checks below tell)"

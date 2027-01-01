@@ -5,7 +5,9 @@
 //!     i32@22) · OI 5 (oi i32@8) · Prev close 6 (close f32@8, oi i32@12) · Full 8 (ltp@8, ltt@14, volume@22, oi@34, 162 bytes) ·
 //!     Disconnect 50 (code i16@8). Index 1 has no published layout: read as a ticker (ltp f32@8, ltt i32@12), its length from the header.
 //!     → rows of 8 numbers: code, segment, security id, ltp, ltt, volume, oi, extra (prev close / disconnect code).
-//!   · Bars: per instrument and source (0 Fyers, 1 Dhan, 2 merged) the running minute's bar (open, high, low, close, volume, OI, ticks);
+//!   · 2027-01-01: a third vendor, Upstox (source 3; protobuf, lc_upstox_decode). The backups are taken in order: the next one only while
+//!     every vendor before it is silent on that instrument. With two vendors every number is as before.
+//!   · Bars: per instrument and source (0 Fyers, 1 Dhan, 2 merged, 3 Upstox) the running minute's bar (open, high, low, close, volume, OI, ticks);
 //!     a tick in a later minute closes the bar into a queue Python drains. The merged source takes every tick whose exchange time is not
 //!     older than the merged stream's last one (the freshest wins; Fyers is passed first, so on an equal time Fyers' price stands first and a
 //!     same-second Dhan tick then updates it). Volume = the day's cumulative volume at the minute's end − at the previous minute's end.
@@ -24,7 +26,9 @@ use std::slice;
 
 const ROW: usize = 8;
 const BAR: usize = 10; // inst, src, minute, o, h, l, c, vol, oi, ticks
-const SRCS: usize = 3;
+const SRCS: usize = 4; // 0 Fyers, 1 Dhan, 2 merged, 3 Upstox
+const MERGED: usize = 2;
+const VENDORS: [usize; 3] = [0, 1, 3]; // (the merged stream keeps its number 2: every reader of it is as before)
 const HIST: usize = 600; // 0 … 60 s in 100 ms steps
 pub const LW_IN: usize = 15; // a watched leg in: key, inst, dir, entry, sl, tp, tx, ty, p1, p2, sl0, best, trails, tick, tmin
 pub const LW_EV: usize = 10; // an event out: group, key, kind (1 trail moved, 2 stop, 4 take profit), ts, price, sl, best, trails, minute, recv ms
@@ -48,6 +52,190 @@ struct WLeg {
     tick: f64,
     tmin: i64, // the IST minute the trail last counted a move (one a minute, as the backtest's minute steps)
     live: bool,
+}
+
+fn is_vendor(src: i32) -> bool {
+    src >= 0 && VENDORS.contains(&(src as usize))
+}
+
+// ── Upstox's feed V3 (2027-01-01): protobuf FeedResponse {type 1, feeds 2 map<key, Feed>, currentTs 3, marketInfo 4}; Feed {ltpc 1 | fullFeed 2
+// {marketFF 1 | indexFF 2} | firstLevelWithGreeks 3}; LTPC {ltp 1, ltt 2 ms}; market: vtt 6, oi 7; greeks: vtt 4, oi 5 ──
+struct Pb<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+enum Pv<'a> {
+    Int(u64),
+    F64(f64),
+    Len(usize, &'a [u8]), // (where it starts in its parent, the bytes)
+    Skip,
+}
+impl<'a> Pb<'a> {
+    fn varint(&mut self) -> Option<u64> {
+        let (mut v, mut sh) = (0u64, 0u32);
+        loop {
+            let c = *self.b.get(self.p)?;
+            self.p += 1;
+            if sh >= 64 {
+                return None;
+            }
+            v |= ((c & 0x7f) as u64) << sh;
+            if c & 0x80 == 0 {
+                return Some(v);
+            }
+            sh += 7;
+        }
+    }
+    /// the next field: Some(Ok((number, value))), None at the end, Some(Err) when the bytes are broken
+    fn next(&mut self) -> Option<Result<(u64, Pv<'a>), ()>> {
+        if self.p >= self.b.len() {
+            return None;
+        }
+        Some(self.field().ok_or(()))
+    }
+    fn field(&mut self) -> Option<(u64, Pv<'a>)> {
+        let k = self.varint()?;
+        let no = k >> 3;
+        if no == 0 {
+            return None;
+        }
+        let v = match k & 7 {
+            0 => Pv::Int(self.varint()?),
+            1 => {
+                let e = self.p.checked_add(8)?;
+                let x = self.b.get(self.p..e)?;
+                self.p = e;
+                Pv::F64(f64::from_le_bytes(x.try_into().ok()?))
+            }
+            2 => {
+                let n = usize::try_from(self.varint()?).ok()?;
+                let e = self.p.checked_add(n)?;
+                let x = self.b.get(self.p..e)?;
+                let at = self.p;
+                self.p = e;
+                Pv::Len(at, x)
+            }
+            5 => {
+                let e = self.p.checked_add(4)?;
+                self.b.get(self.p..e)?;
+                self.p = e;
+                Pv::Skip
+            }
+            _ => return None,
+        };
+        Some((no, v))
+    }
+}
+
+/// LTPC → (ltp, ltt ms); a price that is absent (0) is NaN
+fn up_ltpc(b: &[u8]) -> Result<(f64, f64), ()> {
+    let (mut ltp, mut ltt) = (f64::NAN, 0.0);
+    let mut r = Pb { b, p: 0 };
+    while let Some(f) = r.next() {
+        match f? {
+            (1, Pv::F64(v)) => ltp = if v > 0.0 { v } else { f64::NAN },
+            (2, Pv::Int(v)) => ltt = (v as i64) as f64,
+            _ => {}
+        }
+    }
+    Ok((ltp, ltt))
+}
+
+/// a message holding an LTPC at 1 and (vtt_no, oi_no) → (ltp, ltt, volume today, oi); an absent volume / OI is NaN
+fn up_body(b: &[u8], vtt_no: u64, oi_no: u64) -> Result<(f64, f64, f64, f64), ()> {
+    let (mut ltp, mut ltt, mut vtt, mut oi) = (f64::NAN, 0.0, f64::NAN, f64::NAN);
+    let mut r = Pb { b, p: 0 };
+    while let Some(f) = r.next() {
+        match f? {
+            (1, Pv::Len(_, x)) => (ltp, ltt) = up_ltpc(x)?,
+            (n, Pv::Int(v)) if n == vtt_no => vtt = (v as i64) as f64,
+            (n, Pv::F64(v)) if n == oi_no => oi = v,
+            _ => {}
+        }
+    }
+    Ok((ltp, ltt, vtt, oi))
+}
+
+/// Feed → (ltp, ltt, volume, oi, kind: 0 price only, 1 market, 2 index, 3 with Greeks, −1 empty)
+fn up_feed(b: &[u8]) -> Result<[f64; 5], ()> {
+    let mut o = [f64::NAN, 0.0, f64::NAN, f64::NAN, -1.0];
+    let mut r = Pb { b, p: 0 };
+    while let Some(f) = r.next() {
+        match f? {
+            (1, Pv::Len(_, x)) => {
+                let (p, t) = up_ltpc(x)?;
+                o = [p, t, f64::NAN, f64::NAN, 0.0];
+            }
+            (2, Pv::Len(_, x)) => {
+                let mut q = Pb { b: x, p: 0 };
+                while let Some(g) = q.next() {
+                    match g? {
+                        (1, Pv::Len(_, y)) => {
+                            let (p, t, v, i) = up_body(y, 6, 7)?;
+                            o = [p, t, v, i, 1.0];
+                        }
+                        (2, Pv::Len(_, y)) => {
+                            let (p, t, _, _) = up_body(y, u64::MAX, u64::MAX)?;
+                            o = [p, t, f64::NAN, f64::NAN, 2.0];
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (3, Pv::Len(_, x)) => {
+                let (p, t, v, i) = up_body(x, 4, 5)?;
+                o = [p, t, v, i, 3.0];
+            }
+            _ => {}
+        }
+    }
+    Ok(o)
+}
+
+fn up_all(b: &[u8], o: &mut [f64], cap: usize) -> Result<usize, ()> {
+    let (mut n, mut typ, mut now) = (1usize, 0.0, 0.0); // (row 0 = the message itself)
+    let mut r = Pb { b, p: 0 };
+    while let Some(f) = r.next() {
+        match f? {
+            (1, Pv::Int(v)) => typ = v as f64,
+            (3, Pv::Int(v)) => now = (v as i64) as f64,
+            (2, Pv::Len(at, x)) => {
+                let (mut key, mut feed) = ((0usize, 0usize), [f64::NAN, 0.0, f64::NAN, f64::NAN, -1.0]);
+                let mut q = Pb { b: x, p: 0 };
+                while let Some(g) = q.next() {
+                    match g? {
+                        (1, Pv::Len(k, y)) => key = (at + k, y.len()),
+                        (2, Pv::Len(_, y)) => feed = up_feed(y)?,
+                        _ => {}
+                    }
+                }
+                if n >= cap {
+                    return Err(()); // (more instruments than the bytes can hold)
+                }
+                o[n * ROW..n * ROW + ROW].copy_from_slice(&[key.0 as f64, key.1 as f64, feed[0], feed[1], feed[2], feed[3], feed[4], 0.0]);
+                n += 1;
+            }
+            _ => {}
+        }
+    }
+    o[..ROW].copy_from_slice(&[typ, now, (n - 1) as f64, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    Ok(n)
+}
+
+/// one message of Upstox's feed → rows of 8 numbers: row 0 = type (0 first, 1 live, 2 market info), its time (ms), instruments; then per
+/// instrument: where its key starts in the message, the key's length, ltp, last trade (ms), volume today, oi, kind → rows (−1 bad pointers,
+/// −2 a broken message: nothing of it is used)
+#[no_mangle]
+pub unsafe extern "C" fn lc_upstox_decode(buf: *const u8, len: i64, out: *mut f64, cap: i64) -> i64 {
+    if buf.is_null() || out.is_null() || len < 0 || cap < 1 {
+        return -1;
+    }
+    let b = slice::from_raw_parts(buf, len as usize);
+    let o = slice::from_raw_parts_mut(out, cap as usize * ROW);
+    match up_all(b, o, cap as usize) {
+        Ok(n) => n as i64,
+        Err(()) => -2,
+    }
 }
 
 fn rd_i16(b: &[u8], p: usize) -> i16 {
@@ -151,7 +339,9 @@ pub struct Bars {
     ticks: [u64; SRCS],
     trades: [u64; SRCS],
     hist: Vec<u64>,         // [src * HIST + bucket]
-    primary: usize,         // the vendor whose ticks make the merged stream (0 Fyers, 1 Dhan)
+    primary: usize,         // the vendor whose ticks make the merged stream (0 Fyers, 1 Dhan, 3 Upstox)
+    order: [usize; 3],      // the vendors, the primary first: a later one's tick is taken only while every earlier one is silent
+    cover: Vec<bool>,       // [src * n + inst]: does the vendor follow this instrument? (one it does not follow is never "silent")
     failover_ms: i64,       // the backup's tick is taken after the primary was silent this long on the instrument
     msrc: Vec<u8>,          // per instrument: the vendor of the merged stream's last tick (255 = none yet)
     first: Vec<i64>,        // per instrument: the IST minute number of today's session open (−1 unknown)
@@ -316,6 +506,8 @@ pub extern "C" fn lc_bars_new(n_inst: i64) -> *mut Bars {
         trades: [0; SRCS],
         hist: vec![0; SRCS * HIST],
         primary: 0,
+        order: VENDORS,
+        cover: vec![true; SRCS * n],
         failover_ms: 3000,
         msrc: vec![255; n],
         first: vec![-1; n],
@@ -338,7 +530,22 @@ pub unsafe extern "C" fn lc_bars_first(h: *mut Bars, n: i64, mins: *const i64) -
     k as i64
 }
 
-/// a setting: 0 = the primary vendor (0 Fyers, 1 Dhan), 1 = the failover time (ms) → the value now
+/// which instruments a vendor follows (n bytes, 0 = not) → how many were set (Upstox's limits are smaller than the day's list)
+#[no_mangle]
+pub unsafe extern "C" fn lc_bars_cover(h: *mut Bars, src: i32, n: i64, on: *const u8) -> i64 {
+    if h.is_null() || on.is_null() || n < 0 || !is_vendor(src) {
+        return -1;
+    }
+    let bars = &mut *h;
+    let k = (n as usize).min(bars.n);
+    let (at, m) = (src as usize * bars.n, slice::from_raw_parts(on, k));
+    for i in 0..k {
+        bars.cover[at + i] = m[i] != 0;
+    }
+    k as i64
+}
+
+/// a setting: 0 = the primary vendor (0 Fyers, 1 Dhan, 3 Upstox), 1 = the failover time (ms) → the value now
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_set(h: *mut Bars, key: i32, val: i64) -> i64 {
     if h.is_null() {
@@ -347,8 +554,16 @@ pub unsafe extern "C" fn lc_bars_set(h: *mut Bars, key: i32, val: i64) -> i64 {
     let bars = &mut *h;
     match key {
         0 => {
-            if (0..2).contains(&val) {
+            if (0..SRCS as i64).contains(&val) && is_vendor(val as i32) {
                 bars.primary = val as usize;
+                bars.order[0] = bars.primary;
+                let mut k = 1;
+                for v in VENDORS {
+                    if v != bars.primary {
+                        bars.order[k] = v;
+                        k += 1;
+                    }
+                }
             }
             bars.primary as i64
         }
@@ -390,7 +605,7 @@ pub unsafe extern "C" fn lc_watch_put(h: *mut Bars, group: f64, n: i64, rows: *c
     }
     for j in first_new..bars.wl.len() {
         let i = bars.wl[j].inst;
-        let km = 2 * bars.n + i;
+        let km = MERGED * bars.n + i;
         let p = bars.last_ltp[km];
         if !p.is_nan() && p > 0.0 {
             let hit = w_hit(&bars.wl[j], p);
@@ -439,12 +654,12 @@ pub unsafe extern "C" fn lc_bars_free(h: *mut Bars) {
     }
 }
 
-/// a batch of ticks of one source (0 Fyers, 1 Dhan): inst, exchange time (s), last trade time (s; 0 = unknown), ltp, the day's
+/// a batch of ticks of one source (0 Fyers, 1 Dhan, 3 Upstox): inst, exchange time (s), last trade time (s; 0 = unknown), ltp, the day's
 /// cumulative volume (NaN unknown), oi (NaN unknown), receive time (ms) → ticks taken
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_tick(h: *mut Bars, src: i32, n: i64, inst: *const i32, ts: *const i64, ltt: *const i64, ltp: *const f64,
                                       cum: *const f64, oi: *const f64, recv: *const i64) -> i64 {
-    if h.is_null() || !(0..2).contains(&src) || n <= 0 {
+    if h.is_null() || !is_vendor(src) || n <= 0 {
         return 0;
     }
     let bars = &mut *h;
@@ -484,10 +699,12 @@ pub unsafe extern "C" fn lc_bars_tick(h: *mut Bars, src: i32, n: i64, inst: *con
         bars.last_recv[k] = recv[j];
         // the merged stream: the primary vendor's ticks; the backup's only while the primary has been silent on this instrument for
         // failover_ms (by arrival) — never older than the merged stream's last exchange time
-        let km = 2 * bars.n + i;
-        let pk = bars.primary * bars.n + i;
+        let km = MERGED * bars.n + i;
         let take = ts[j] >= bars.last_ts[km]
-            && (s == bars.primary || bars.last_recv[pk] == 0 || recv[j] - bars.last_recv[pk] > bars.failover_ms);
+            && bars.order.iter().take_while(|v| **v != s).all(|v| {
+                let r = bars.last_recv[*v * bars.n + i];
+                r == 0 || recv[j] - r > bars.failover_ms
+            });
         if take {
             if bars.msrc[i] != s as u8 {
                 // another vendor now: keep this minute's volume so far; the new vendor's count goes on from its OWN last cumulative
@@ -501,8 +718,8 @@ pub unsafe extern "C" fn lc_bars_tick(h: *mut Bars, src: i32, n: i64, inst: *con
                 c.cum_last = f64::NAN;
                 bars.msrc[i] = s as u8;
             }
-            bars.ticks[2] += 1;
-            feed(bars, 2, i, ts[j], ltp[j], cum[j], oi[j]);
+            bars.ticks[MERGED] += 1;
+            feed(bars, MERGED, i, ts[j], ltp[j], cum[j], oi[j]);
             bars.last_ts[km] = ts[j];
             if !ltp[j].is_nan() && ltp[j] > 0.0 {
                 bars.last_ltp[km] = ltp[j];
@@ -561,7 +778,7 @@ pub unsafe extern "C" fn lc_bars_drain(h: *mut Bars, out: *mut f64, cap: i64) ->
 /// the running minute of every instrument for one source: [minute, o, h, l, c, vol so far, oi, ticks] × n (the :59 decision reads it)
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_current(h: *mut Bars, src: i32, out: *mut f64) -> i64 {
-    if h.is_null() || out.is_null() || !(0..3).contains(&src) {
+    if h.is_null() || out.is_null() || !(0..SRCS as i32).contains(&src) {
         return 0;
     }
     let bars = &*h;
@@ -576,7 +793,7 @@ pub unsafe extern "C" fn lc_bars_current(h: *mut Bars, src: i32, out: *mut f64) 
 /// the last value of every instrument for one source: [ltp, exchange time s, receive ms] × n
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_last(h: *mut Bars, src: i32, out: *mut f64) -> i64 {
-    if h.is_null() || out.is_null() || !(0..3).contains(&src) {
+    if h.is_null() || out.is_null() || !(0..SRCS as i32).contains(&src) {
         return 0;
     }
     let bars = &*h;
@@ -593,7 +810,7 @@ pub unsafe extern "C" fn lc_bars_last(h: *mut Bars, src: i32, out: *mut f64) -> 
 /// difference of two of them for that minute's own delay (2026-12-15)
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_hist(h: *mut Bars, src: i32, out: *mut f64) -> i64 {
-    if h.is_null() || out.is_null() || !(0..2).contains(&src) {
+    if h.is_null() || out.is_null() || !is_vendor(src) {
         return 0;
     }
     let bars = &*h;
@@ -622,23 +839,22 @@ fn pct(h: &[u64], q: f64) -> f64 {
 }
 
 /// one source's health: [ticks, trades, delay p50 ms, delay p99 ms, instruments seen, instruments silent ≥ silent_ms while the other
-/// source ticked them within silent_ms] (src 0 / 1; the "other" is 1 / 0)
+/// vendor ticked them within silent_ms] (only the instruments this vendor follows)
 #[no_mangle]
 pub unsafe extern "C" fn lc_bars_stats(h: *mut Bars, src: i32, now_ms: i64, silent_ms: i64, out: *mut f64) -> i64 {
-    if h.is_null() || out.is_null() || !(0..2).contains(&src) {
+    if h.is_null() || out.is_null() || !is_vendor(src) {
         return 0;
     }
     let bars = &*h;
     let s = src as usize;
-    let other = 1 - s;
     let (mut seen, mut silent) = (0u64, 0u64);
     for i in 0..bars.n {
         let a = bars.last_recv[s * bars.n + i];
-        let b = bars.last_recv[other * bars.n + i];
+        let b = VENDORS.iter().filter(|v| **v != s).map(|v| bars.last_recv[*v * bars.n + i]).max().unwrap_or(0);
         if a > 0 {
             seen += 1;
         }
-        if b > 0 && now_ms - b < silent_ms && (a == 0 || now_ms - a >= silent_ms) {
+        if bars.cover[s * bars.n + i] && b > 0 && now_ms - b < silent_ms && (a == 0 || now_ms - a >= silent_ms) {
             silent += 1;
         }
     }

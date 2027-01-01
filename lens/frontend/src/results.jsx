@@ -10,7 +10,8 @@ import { go, markNav } from "./app.jsx";
 import { DrawdownChart, EquityChart, fmtDay, MonthlyPnl, SplitRow, TradeChart } from "./charts.jsx";
 import { legsOf, summarize, view, withSlippage } from "./stats.js";
 import { QuantDetails } from "./details.jsx";
-import { QuantmanGuide } from "./quantman.jsx";
+import { mktOf, sesOf } from "./builder.jsx";
+import { QuantmanBadge, QuantmanGuide } from "./quantman.jsx";
 import { DeployDialog } from "./deploy.jsx";
 
 const fmtD = s => s ? new Date(s).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
@@ -56,10 +57,11 @@ export function Metrics({ m }) {
           <b> near 5</b> strong.</>}>
         <b className={m.risk_per_trade >= 1 ? "up" : "down"}>{m.risk_per_trade}<em> / 5</em></b></Metric>
       {/* owner 2026-11-28: "show the drawdown and the drawdown cycles like Average profit · loss" — both values side by side */}
-      <Metric id="r-maxdd" label="Max drawdown · cycles" sub={`worst fall · drawdown cycles — ${m.drawdown_days} trading days from the high to recovery`}
+      <Metric id="r-maxdd" label="Max drawdown · cycles" sub={`${m.open_drawdown > m.max_drawdown ? `with trades still open: ${inr(-m.open_drawdown)} · ` : "worst fall · "}${m.drawdown_days} trading days from the high to recovery`}
         info={<>The biggest fall of the profit curve from a high point to a later low. The days count the trading days from that high until the curve was
           back at it (or to the end of the period if it never was). <b>Drawdown cycles</b>: how many times the curve fell from a high by at least a quarter of
-          this worst fall before making a new high — a few deep falls or many repeated ones.</>}>
+          this worst fall before making a new high — a few deep falls or many repeated ones. <b>With trades still open</b>: the same fall, but measured at
+          the worst moment while a trade was still running, not only after trades closed.</>}>
         <b className="down">{inr(-m.max_drawdown)}</b>
         {m.drawdown_cycles != null && <b className="sm2 dd-cyc" id="r-ddcyc">{m.drawdown_cycles}<em> cycle{m.drawdown_cycles === 1 ? "" : "s"}</em></b>}</Metric>
       <Metric label="Average profit · loss" sub="of the winning · losing trades" info="The average profit of the trades that made money, and the average loss of the trades that lost.">
@@ -89,7 +91,7 @@ function TradeModal({ rid, t, onClose }) {
           </div>
           {p ? <TradeChart path={p}/> : err ? <div className="err-box" role="alert">{err}</div> : <p className="muted">Loading the minutes…</p>}
           <div className="tw"><table className="t"><thead><tr><th>Leg</th><th>Instrument</th><th>Opened</th><th className="num">Entry</th><th className="num">Exit</th><th>Closed</th><th className="num">Peak · low</th><th className="num">Profit</th></tr></thead>
-            <tbody>{t.legs.map((l, i) => <tr key={i}><td>Leg {l.leg || i + 1}{l.illiquid && <span className="chip wait tag">Illiquid</span>}</td>
+            <tbody>{t.legs.map((l, i) => <tr key={i}><td>Leg {l.leg || i + 1}{l.illiquid && <span className="chip wait tag">{l.old ? "Old price" : "Illiquid"}</span>}</td>
               <td>{l.action === "buy" ? "Buy" : "Sell"} {l.instrument}<small>{l.lots} lot{l.lots > 1 ? "s" : ""} · {l.qty} qty</small></td>
               <td>{l.ed && l.ed !== t.day ? `${dm(l.ed)} ` : ""}{l.entry_time || t.entry_time}{l.adj && <small>by {l.adj}</small>}{l.re ? <small>re-entry {l.re}</small> : null}</td>
               <td className="num">{l.entry}</td><td className="num">{l.exit}</td><td>{l.xd && l.xd !== t.day ? `${dm(l.xd)} ` : ""}{l.exit_time}<small>{l.reason}{l.trails ? ` · stop trailed ${l.trails}×` : ""}</small></td>
@@ -120,9 +122,9 @@ export function Trades({ trades, full, name, rid, showCase }) {
         <label className="muted small">Show <select value={per} onChange={e => { setPer(+e.target.value); setPage(0); }}>{[10, 25, 50, 100].map(n => <option key={n}>{n}</option>)}</select> orders</label></div>
       <div className="tw"><table className="t"><thead><tr>{showCase && <th>{showCase === "quant" ? "Quant" : "Case"}</th>}<th>T.Id</th><th>Instrument</th><th>Entry</th><th>Exit</th>
         <th className="num">Peak · low</th><th className="num">Profit</th><th className="num">Cumulative profit</th></tr></thead>
-        <tbody>{shown.map(t => <tr key={key(t)} data-trade={t.no} className={t.illiquid ? "illq" : ""}>{showCase && <td>{showCase === "quant" ? t._quant : t.case}</td>}<td>{t.no}{t.illiquid && <span className="chip wait tag">Illiquid</span>}</td>
+        <tbody>{shown.map(t => <tr key={key(t)} data-trade={t.no} className={t.illiquid ? "illq" : ""}>{showCase && <td>{showCase === "quant" ? t._quant : t.case}</td>}<td>{t.no}{t.illiquid && <span className="chip wait tag">{t.legs.some(l => l.old) ? "Old price" : "Illiquid"}</span>}</td>
           <td>{t.legs.map((l, i) => <small key={i} className="leg-l">{l.action === "buy" ? "Buy" : "Sell"} {l.instrument} · {l.lots} lot{l.lots > 1 ? "s" : ""} · {l.entry} → {l.exit}
-            {t.legs.length > 1 && <em className={l.pnl >= 0 ? "up" : "down"}> {inr(l.pnl)}</em>}{t.legs.length > 1 && l.illiquid && <span className="chip wait tag">Illiquid</span>}</small>)}</td>
+            {t.legs.length > 1 && <em className={l.pnl >= 0 ? "up" : "down"}> {inr(l.pnl)}</em>}{t.legs.length > 1 && l.illiquid && <span className="chip wait tag">{l.old ? "Old price" : "Illiquid"}</span>}</small>)}</td>
           <td>{t.day.split("-").reverse().join("-")} {t.entry_time}</td><td>{(t.exit_day || t.day).split("-").reverse().join("-")} {t.exit_time}<small>{t.reason}{t.days ? ` · held ${t.days.length} days` : ""}</small></td>
           <td className="num"><span className="pk">{t.peak != null ? <><span className="up">{inr(Math.round(t.peak))}</span><span className="down">{inr(Math.round(t.low))}</span></> : <span className="muted">—</span>}</span>
             <button type="button" className="ic-btn" aria-label={`Chart of trade ${t.no}`} title="See this trade minute by minute" onClick={() => setOpen(t)}><ChartIcon/></button></td>
@@ -153,9 +155,10 @@ export function Report({ trades: raw, runDays, strategy, rid, name, top, extraNo
           onChange={e => setSlip(e.target.value)}/>
           <Info label="About slippage">Every entry and exit filled this much worse than the price: a buy that much higher, a sell that much lower. Type a value and
             every number, chart and trade on this page is worked out again. The exits stay where the backtest made them.</Info></label>
-        {illiquid > 0 && <label className="chk" id="r-ill"><input type="checkbox" checked={withIll} onChange={e => setWithIll(e.target.checked)}/>Include illiquid trades ({illiquid})
-          <Info label="About illiquid trades">A trade is <b>illiquid</b> when an option it traded kept exactly one price from entry to exit — nothing traded
-            in between, so the fill could not have happened at that price. They are left out of every number unless you tick this.</Info></label>}
+        {illiquid > 0 && <label className="chk" id="r-ill"><input type="checkbox" checked={withIll} onChange={e => setWithIll(e.target.checked)}/>Include trades that could not be filled ({illiquid})
+          <Info label="About trades that could not be filled">Two kinds. <b>Illiquid</b>: the option kept exactly one price from entry to exit — nothing traded in
+            between. <b>Old price</b>: the option had not traded yet that day, so the entry is at an earlier day's price that was not there in the market.
+            Both are left out of every number, so the profit and the drawdown are real. Qubit counts them: tick this to compare with Qubit.</Info></label>}
         {legs.length > 1 && <label className="leg-pick">{legLabel}<select id="r-leg" value={leg} onChange={e => setLeg(e.target.value)}>
           <option value="">{showCase === "quant" ? "Everything together" : "All legs together"}</option>{legs.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
       </div>
@@ -203,7 +206,7 @@ export function Result({ quant, run, me }) {
     {Object.keys(res.skipped || {}).length > 0 && <> Entries skipped: {Object.entries(res.skipped).map(([k, v]) => `${k} (${v})`).join(" · ")}.</>}</>;
   return (<div className="res" id="result">
     <div className="card c-pad">
-      <div className="c-h"><h3 className="res-name">{q && qid ? <QuantName id={qid} name={q.name} big/> : (r && r.name)}{qid && <span className="chip" id="r-qid" title="Every quant has its own id">ID Q{qid}</span>}</h3>
+      <div className="c-h"><h3 className="res-name">{q && qid ? <QuantName id={qid} name={q.name} big/> : (r && r.name)}{qid && <span className="chip" id="r-qid" title="Every quant has its own id">ID Q{qid}</span>}{qid && st.cases && <QuantmanBadge strategy={st} id="r-qmok"/>}</h3>
         {qid && <>
           <button type="button" className={`star ${q.favourite ? "on" : ""}`} aria-label="Favourite" onClick={() => act(`/api/quants/${qid}`, { favourite: !q.favourite })}>{q.favourite ? "★" : "☆"}</button>
           {r && r.status === "done" && <button type="button" className="ghost sm" id="r-opt" onClick={() => go(`/quants/${qid}/optimise`)}>Optimizer{q.optimizations ? ` · ${q.optimizations} run${q.optimizations === 1 ? "" : "s"}${q.optimizations_starred ? ` · ★${q.optimizations_starred}` : ""}` : ""}</button>}
@@ -214,17 +217,17 @@ export function Result({ quant, run, me }) {
           {r && r.status === "done" && <button type="button" className="ghost sm" id="r-adj" title="Keep this quant's entry and exit as they are, and search ready-made adjustments: a reverse trade, a quick exit, scaling, a straddle repair"
             onClick={() => go(`/quants/${qid}/optimise?adj=all`)}>Find an adjustment</button>}
           <button type="button" className="ghost sm" id="r-details" onClick={() => setDet(true)}>View details</button>
-          <button type="button" className="ghost sm" id="r-qm" title="The quant as numbered steps to build it in Quantman — Math split one sign at a time, every step with Copy"
-            onClick={() => setQmg(true)}>Build in Quantman</button>
+          {mktOf(null, st.index) !== "delta" && <button type="button" className="ghost sm" id="r-qm" title="The quant as numbered steps to build it in Quantman — Math split one sign at a time, every step with Copy"
+            onClick={() => setQmg(true)}>Build in Quantman</button>}
           <button type="button" className="ghost sm" id="r-copyjson" title="The whole quant as text — paste it with Import in the builder of any Lens (e.g. the server's)"
             onClick={async () => { const ok = await copyText(quantText(q.name, q.strategy)); setCopied(ok ? "Copied — open Create quant → Import in the other Lens and paste" : "Copy did not work in this browser"); setTimeout(() => setCopied(""), 3500); }}>{copied ? "Copied ✓" : "Copy settings"}</button>
           <button type="button" className="primary sm" id="r-copy" onClick={() => go(`/quants/new?from=${qid}`)}>Copy and edit</button>
           {me && me.live_on && r && r.status === "done" && <button type="button" className="ghost sm" id="r-deploy" title="Run this quant on the live market — Paper, or later a broker account" onClick={() => setDep(true)}>Deploy</button>}</>}</div>
-      {dep && <DeployDialog quant={qid} name={q.name} positional={!!(st.options || {}).positional} onClose={() => setDep(false)}/>}
+      {dep && <DeployDialog quant={qid} idx={st.index} name={q.name} positional={!!(st.options || {}).positional} onClose={() => setDep(false)}/>}
       {ask && <CorrAsk st={st} qid={qid} onClose={() => setAsk(false)}/>}
       {det && st.cases && <QuantDetails strategy={st} name={(q && q.name) || (r && r.name)} folder={q && q.folder_name} onClose={() => setDet(false)}/>}
       {qmg && st.cases && <QuantmanGuide strategy={st} name={(q && q.name) || (r && r.name)} lens={res.metrics} onClose={() => setQmg(false)}/>}
-      <small className="muted">{st.index} · {fmtD(st.from)} → {fmtD(st.to)} · trades {o.start || "09:15"} – {o.end || "15:15"} ·
+      <small className="muted">{st.index} · {fmtD(st.from)} → {fmtD(st.to)} · trades {o.start || sesOf(null, st.index).open} – {o.end || sesOf(null, st.index).end} ·
         a quant keeps its one result; to change it, Copy and edit makes a new quant.</small>
     </div>
     {err && <div className="err-box" role="alert">{err}</div>}

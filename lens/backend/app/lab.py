@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS fyers_manifest (
     UNIQUE (symbol, range_from, range_to)
 );
 CREATE INDEX IF NOT EXISTS fyers_manifest_todo ON fyers_manifest (status, kind);
-ALTER TABLE fyers_manifest ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'fyers';   -- fyers · dhan (Dhan fills only what Fyers lacks)
+ALTER TABLE fyers_manifest ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'fyers';   -- fyers · dhan · upstox (the others fill only what Fyers lacks)
 CREATE TABLE IF NOT EXISTS fyers_depth (
     idx TEXT NOT NULL, kind TEXT NOT NULL, earliest DATE, note TEXT NOT NULL DEFAULT '', checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (idx, kind)
@@ -466,35 +466,34 @@ def data_end(now=None):
     return now.date() if (now.hour, now.minute) >= (15, 45) else now.date() - timedelta(days=1)
 
 
-_LIVE = {}
+_LIVE, _LIVE_LOCK = {}, threading.Lock()
 
 
 def live_contracts(idx):
     """the contracts of an index still trading, from Fyers' public symbol list (no sign-in, not counted against the plan):
     {expiry: {"futures": [...], "options": [...]}} — column 8 = expiry (epoch), 9 = the symbol, 13 = the underlying"""
-    key = (idx, datetime.now(fy.IST).date())
-    if key not in _LIVE:
-        ex = fy.INDICES[idx]['spot'].split(':')[0]
-        url = f"{fy.SYMBOLS}/{'MCX_COM' if ex == 'MCX' else ex + '_FO'}.csv"
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": fy.UA}), timeout=90) as r:
-            text = r.read().decode("utf-8", "replace")
-        out = {}
-        for line in text.splitlines():
-            p = line.split(",")
-            if len(p) < 14 or p[13] != idx:
-                continue
-            try:
-                e = datetime.fromtimestamp(int(float(p[8])), fy.IST).date()
-            except ValueError:
-                continue
-            slot = out.setdefault(e, {"futures": [], "options": []})
-            if p[9].endswith("FUT"):
-                slot["futures"].append(p[9])
-            elif parse_option(p[9], idx):
-                slot["options"].append(p[9])
-        _LIVE.clear()
-        _LIVE[key] = out
-    return _LIVE[key]
+    ex = fy.INDICES[idx]['spot'].split(':')[0]
+    key = "MCX_COM" if ex == "MCX" else ex + "_FO"
+    with _LIVE_LOCK:
+        if key not in _LIVE or time.monotonic() - _LIVE[key][0] > 1800:    # one download for every script of an exchange (2027-01-01: it was one a script)
+            with urllib.request.urlopen(urllib.request.Request(f"{fy.SYMBOLS}/{key}.csv", headers={"User-Agent": fy.UA}), timeout=90) as r:
+                text = r.read().decode("utf-8", "replace")
+            out = {}
+            for line in text.splitlines():
+                p = line.split(",")
+                if len(p) < 14:
+                    continue
+                try:
+                    e = datetime.fromtimestamp(int(float(p[8])), fy.IST).date()
+                except ValueError:
+                    continue
+                slot = out.setdefault(p[13], {}).setdefault(e, {"futures": [], "options": []})
+                if p[9].endswith("FUT"):
+                    slot["futures"].append(p[9])
+                elif parse_option(p[9], p[13]):
+                    slot["options"].append(p[9])
+            _LIVE[key] = (time.monotonic(), out)
+        return _LIVE[key][1].get(idx, {})
 
 
 def _gaps(rows, frm, to):
@@ -698,7 +697,7 @@ def plan_bulk(c, f, job):
     # this listing step still needs at its pace so far
     t_plan, n_sc = time.monotonic(), len(sets)
     for i_sc, (idx, want) in enumerate(sets.items()):
-        if idx not in fy.INDICES or not any(want.values()):
+        if idx not in fy.INDICES or not any(want.values()) or fy.INDICES[idx]["grp"] == "delta":      # (Delta Exchange: app/delta.py)
             continue
         el = time.monotonic() - t_plan
         progress(c, job["id"], phase="listing contracts", step=idx, script_i=i_sc + 1, scripts=n_sc,
@@ -717,7 +716,9 @@ def plan_bulk(c, f, job):
             spot_daily(c, f, idx, min(s_spot, s_fut, s_opt) - timedelta(days=30), end)
         # contracts alive on the end date expire after it: their days up to the end date are wanted too
         horizon = end + timedelta(days=FUT_DAYS)
-        expiries(c, f, idx, min(s_fut, s_opt), horizon)
+        live_only = bool(p.get("live_only"))                          # Upstox (upfill.py): it has no lists of ended contracts — nothing is asked, and
+        if not live_only:                                             # nothing judged or dropped by an empty answer
+            expiries(c, f, idx, min(s_fut, s_opt), horizon)
         if horizon >= today:                                          # contracts still trading (the expired lists stop at yesterday)
             for e, con_ in live_contracts(idx).items():
                 if e < today:
@@ -739,13 +740,13 @@ def plan_bulk(c, f, job):
                               (idx, meta["spot"], cur, to))
                     cur = to + timedelta(days=1)
             c.commit()
-        if idx in fy.BASE_INDICES:
+        if idx in fy.BASE_INDICES and not live_only:
             monthly_futures(c, f, idx, today)
         fut_e = sorted(r["expiry"] for r in c.execute("SELECT expiry FROM fyers_expiries WHERE idx = %s AND kind = 'fut'", (idx,)).fetchall())
         if want.get("futures"):                                       # each contract's last ~3 months
             for e in fut_e:
                 frm, to = max(s_fut, e - timedelta(days=FUT_DAYS)), min(e, end)
-                if e < s_fut or frm > to:
+                if e < s_fut or frm > to or (live_only and e < today):
                     continue
                 have = c.execute("SELECT range_from, range_to FROM fyers_manifest WHERE kind = 'fut' AND idx = %s AND expiry = %s ORDER BY range_from",
                                  (idx, e)).fetchall()
@@ -775,7 +776,7 @@ def plan_bulk(c, f, job):
         # and 29 – 31 Jan 2025 were never asked
         all_rows = [r for r in all_rows if r["contracts"] is None or (r["contracts"] or {}).get("options")]
         all_e = [r["expiry"] for r in all_rows]
-        opt_e = [e for e in all_e if e >= s_opt]
+        opt_e = [e for e in all_e if e >= s_opt and not (live_only and e < today)]
         fut_sorted = sorted(fut_set)
         # near contract only (owner 2026-11-24: "the expiry days may change — I need the near weekly contract"): each contract only while it
         # is the nearest — from the day after the previous expiry (from Fyers' own list, so moved expiry days are followed) to its own
@@ -946,10 +947,10 @@ def at_once(c):
     return max(1, min(8, int(r["dl_at_once"]))) if r else 1
 
 
-def _claim(c):
+def _claim(c, only=""):
     """the next piece to fetch (index first, then futures, then options newest → oldest), taken by one lane only"""
     r = c.execute("UPDATE fyers_manifest SET status = 'running', attempts = attempts + 1, updated_at = now() WHERE id = (SELECT id FROM fyers_manifest "
-                  "WHERE status IN ('pending', 'failed', 'recheck') AND attempts < 4 ORDER BY status = 'recheck', "
+                  "WHERE status IN ('pending', 'failed', 'recheck') AND attempts < 4" + only + " ORDER BY status = 'recheck', "
                   "CASE kind WHEN 'spot' THEN 0 WHEN 'fut' THEN 1 ELSE 2 END, "
                   "expiry DESC NULLS LAST, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *").fetchone()
     c.commit()
@@ -959,7 +960,7 @@ def _claim(c):
 def _piece(c, f, r, today):
     """fetch one piece and store it; returns the bytes written (0 for no data). A refused / failed piece is marked and the lane goes on;
     a quota wait, a lost sign-in or a pause puts the piece back and stops the lane."""
-    size = 0
+    size, extra = 0, getattr(f, "extra", None) or {}              # (Upstox's rows carry src: Fyers' win a shared minute)
     try:
         expired = r["kind"] != "spot" and r["expiry"] is not None and r["expiry"] < today
         cols, rows = candles(f, r["kind"], r["symbol"], r["range_from"], r["range_to"], expired)
@@ -977,16 +978,16 @@ def _piece(c, f, r, today):
                 path = os.path.join(MARKET, "futures", r["idx"], f"{r['expiry'].isoformat()}.parquet")
                 with _lock(path):
                     if os.path.exists(path):                      # a later piece of a contract already stored: added to its file
-                        n, size, chk = write_parquet(path + f".{r['id']}.add", cols, rows)
+                        n, size, chk = write_parquet(path + f".{r['id']}.add", cols, rows, extra)
                         merge_into(path, path + f".{r['id']}.add")
                     else:
-                        n, size, chk = write_parquet(path, cols, rows)
+                        n, size, chk = write_parquet(path, cols, rows, extra)
                     size = os.path.getsize(path)                  # the file's size is counted once, on the contract's first piece
             else:
                 path = os.path.join(MARKET, "options", r["idx"], r["expiry"].isoformat(), "_parts", f"{r['strike']}{r['cp']}_{r['range_from']}.parquet")
-                n, size, chk = write_parquet(path, cols, rows, {"strike": int(r["strike"]), "cp": r["cp"]})
-            c.execute("UPDATE fyers_manifest SET status = 'done', rows = %s, bytes = %s, checksum = %s, path = %s, last_error = '', updated_at = now() "
-                      "WHERE id = %s", (n, size, chk, path, r["id"]))
+                n, size, chk = write_parquet(path, cols, rows, {"strike": int(r["strike"]), "cp": r["cp"], **extra})
+            c.execute("UPDATE fyers_manifest SET status = 'done', rows = %s, bytes = %s, checksum = %s, path = %s, last_error = '', source = %s, updated_at = now() "
+                      "WHERE id = %s", (n, size, chk, path, getattr(f, "source", "fyers"), r["id"]))
             if r["kind"] == "fut":
                 c.execute("UPDATE fyers_manifest SET bytes = CASE WHEN id = (SELECT min(id) FROM fyers_manifest WHERE path = %s) THEN %s ELSE 0 END "
                           "WHERE path = %s", (path, size, path))
@@ -1047,9 +1048,9 @@ def run_bulk(c, f, job, minutes=None):
     def lane():
         conn = psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
         try:
-            ff = fy.Fyers(conn, job["id"])
+            ff = f.lane(conn) if hasattr(f, "lane") else fy.Fyers(conn, job["id"])
             while not stop.is_set():
-                r = _claim(conn)
+                r = _claim(conn, getattr(f, "claim", ""))
                 if not r:
                     return
                 b = _piece(conn, ff, r, today)
@@ -1119,7 +1120,7 @@ def probe_speed(c, f, job):
 
 
 SETS = ("spot", "fut", "weekly", "monthly")
-GROUP_SETS = {"index": SETS, "fno": ("spot", "fut", "monthly"), "spot": ("spot",),       # a stock has monthly options only
+GROUP_SETS = {"index": SETS, "fno": ("spot", "fut", "monthly"), "spot": ("spot",), "delta": ("spot", "fut", "weekly"),       # a stock has monthly options only
               "commodity": ("fut", "monthly")}                   # a commodity: its futures (the near one stands in for an index) and options
 LEVEL = {"NIFTY": 24000, "BANKNIFTY": 52000, "SENSEX": 80000}         # for estimates before any index level is stored
 
@@ -1149,7 +1150,7 @@ def coverage(c):
     widths_ = _COV["widths"]
     return {"sets": copy.deepcopy(_COV["sets"]), "data_end": data_end().isoformat(),
             "scripts": {k: {"grp": v["grp"], "name": v.get("name", k), "options": v.get("options", False), "lot": v.get("lot", 0), "spot": v["spot"],
-                            **({"width": widths_[k]} if k in widths_ else {})} for k, v in fy.INDICES.items()}}
+                            **({"width": widths_[k]} if k in widths_ else {})} for k, v in fy.INDICES.items() if v["grp"] != "delta"}}
 
 
 _COV = {}
@@ -1203,6 +1204,8 @@ def _coverage_sets(c):
     busy_job = bool(c.execute("SELECT 1 FROM fyers_jobs WHERE status = 'running' AND kind IN ('bulk', 'update', 'nightly', 'speed') LIMIT 1").fetchone())
     out = []
     for idx, meta in fy.INDICES.items():
+        if meta["grp"] == "delta":                                # (Delta Exchange: app/delta.py console)
+            continue
         fno = d(meta["fno_from"])
         if idx not in stored:                                     # nothing stored: one quick empty row per data set
             for st in GROUP_SETS[meta["grp"]]:
@@ -1254,7 +1257,7 @@ def estimate(c, p):
     lines, total_req, secs, size = [], 0, 0.0, 0
     have_w = stored_widths(c)
     for idx, want in (p.get("sets") or {}).items():
-        if idx not in fy.INDICES or not any(want.values()):
+        if idx not in fy.INDICES or not any(want.values()) or fy.INDICES[idx]["grp"] == "delta":
             continue
         meta = fy.INDICES[idx]
         width = int((p.get("widths") or {}).get(idx) or p.get("strikes", WIDTH))
@@ -1345,7 +1348,7 @@ def estimate(c, p):
 def _delete_rows(c, p):
     """the manifest rows a deletion takes: an index (or all), a data set (or all), everything / before / after a date. Whole pieces only:
     index minutes by their pieces (≤100 days), futures and options by expiry."""
-    idxs = list(fy.INDICES) if p.get("idx") in (None, "all") else [p["idx"]]
+    idxs = [k for k, v in fy.INDICES.items() if v["grp"] != "delta"] if p.get("idx") in (None, "all") else [p["idx"]]      # (Delta Exchange has its own console)
     sets = SETS if p.get("dataset") in (None, "all") else (p["dataset"],)
     scope, D = p.get("scope") or "all", d(p["date"]) if p.get("date") else None
     out = []
@@ -1410,6 +1413,7 @@ def quality(c, job=None):
         if "_parts" in root:
             continue
         files += [os.path.join(root, n) for n in names if n.endswith(".parquet")]
+    files = [p for p in files if (fy.INDICES.get(os.path.relpath(p, MARKET).split(os.sep)[1]) or {}).get("grp") != "delta"]      # (its day runs over midnight)
     con = duck()
     try:
         for i, path in enumerate(sorted(files)):
@@ -1477,7 +1481,7 @@ def update_params(c, end=None, scope=None):
         SELECT m.idx, CASE WHEN m.kind <> 'opt' THEN m.kind WHEN x.expiry IS NULL AND NOT (m.idx = ANY(%(mcx)s)) THEN 'weekly' ELSE 'monthly' END AS set,
                min(m.range_from) AS first
         FROM fyers_manifest m LEFT JOIN fyers_expiries x ON m.kind = 'opt' AND x.idx = m.idx AND x.kind = 'fut' AND x.expiry = m.expiry
-        WHERE m.status = 'done' GROUP BY 1, 2""", {"mcx": [k for k in fy.INDICES if is_mcx(k)]}).fetchall()
+        WHERE m.status = 'done' AND m.source <> 'delta' GROUP BY 1, 2""", {"mcx": [k for k in fy.INDICES if is_mcx(k)]}).fetchall()      # (Delta Exchange has its own evening job)
     last = c.execute("SELECT params FROM fyers_jobs WHERE kind = 'bulk' ORDER BY id DESC LIMIT 1").fetchone()
     full_month = {r["idx"] for r in c.execute(
         "SELECT m.idx FROM fyers_manifest m JOIN fyers_expiries x ON x.idx = m.idx AND x.kind = 'fut' AND x.expiry = m.expiry WHERE m.kind = 'opt' "
@@ -1546,6 +1550,8 @@ def nightly(c, f, job):
         return
     today = datetime.now(fy.IST).date()
     for idx, meta in fy.INDICES.items():
+        if meta["grp"] == "delta":
+            continue
         last = c.execute("SELECT max(range_to) AS m FROM fyers_manifest WHERE kind = 'spot' AND idx = %s AND status IN ('done', 'no_data')", (idx,)).fetchone()["m"]
         if not last:
             continue

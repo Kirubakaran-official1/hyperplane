@@ -22,7 +22,8 @@ import time
 import numpy as np
 
 from . import auto as A, core, genestore as GS, genmut as G, optimise as O, sweep
-from .sim import Run, reads_legs
+from .cores import shut as shut_cores
+from .sim import Run, has_clock, reads_legs
 from .strategy import Invalid, _clock_seconds, normalize
 
 OPS = ("above", "below")
@@ -40,10 +41,14 @@ def _sigs():
     L = core.LIB
     p, z, i64, d, i = C.c_void_p, C.c_size_t, C.c_int64, C.c_double, C.c_int
     L.lc_gm_setup.argtypes, L.lc_gm_setup.restype = [p, p, z, p, z, z], i
+    if hasattr(L, "lc_gm_mix"):
+        L.lc_gm_mix.argtypes, L.lc_gm_mix.restype = [p, z, z, z, p, z], i
     L.lc_gm_new.argtypes, L.lc_gm_new.restype = [p, p, z, i, p, z, i64, d, d, z, p, z, z, d], p
     L.lc_gm_free.argtypes, L.lc_gm_free.restype = [p], None
     if hasattr(L, "lc_gm_targets"):
         L.lc_gm_targets.argtypes, L.lc_gm_targets.restype = [p, d, d], i
+    if hasattr(L, "lc_gm_must"):
+        L.lc_gm_must.argtypes, L.lc_gm_must.restype = [p, p, z], i
     L.lc_gm_cap.argtypes, L.lc_gm_cap.restype = [p, C.c_double], None
     if hasattr(L, "lc_gm_strong"):
         L.lc_gm_strong.argtypes, L.lc_gm_strong.restype = [p, p, z], i
@@ -134,9 +139,11 @@ class GmPlan:
         if (base.get("options") or {}).get("cases") == "parallel" and len(base.get("cases") or []) > 1:
             raise Unsupported("its cases run in parallel (the Rust search runs them in sequence)")
         self.base = base
-        for c in base["cases"]:
-            if c.get("exit") and reads_legs(c["exit"]):
-                raise Unsupported("an Exit when that reads a leg's own numbers")
+        # (2026-12-30: an Exit when that reads a leg's own numbers — "minutes from entry" — is built minute by minute, sweep.rs Mix; before, such
+        # a quant's whole mutation ran on the slower engine: O3295, over an hour for 5 lakh)
+        self.leg_exit = [bool(c.get("exit") and reads_legs(c["exit"])) for c in base["cases"]]
+        if any(self.leg_exit) and not hasattr(core.LIB, "lc_gm_mix"):
+            raise Unsupported("an Exit when that reads a leg's own numbers needs the newer core")
         self.times = list(gm.br.times)
         # 1 · the template
         tmpl = copy.deepcopy(base)
@@ -179,6 +186,7 @@ class GmPlan:
         S.cur_t = gm.S.cur_t if getattr(gm.S, "cur_t", None) is not None else gm.cur_t
         S.cur = gm.S.cur if getattr(gm.S, "cur", None) is not None else gm.cur_plain
         S.load_cores = max(1, cores)
+        S.leg_exit = any(self.leg_exit)
         self.S = S
         self.tm["setup"] = _t.monotonic() - t0
         self.plan = sweep.Plan(S)
@@ -269,12 +277,15 @@ class GmPlan:
         self.nslot = 2 * len(tmpl["cases"])
         if L.lc_gm_setup(P.h, _a(ptrs), len(ptrs), _a(da), len(dyn) // 2, self.nslot) != 0:
             raise Unsupported("the genes could not be set up")
+        for ci, on in enumerate(self.leg_exit):
+            if on:
+                self._mix(ci, P, tmpl)
         # 6 · the fitness
         goals = np.array([x for g in gm.goals for x in (O.FIELDS.index(O.GOALS[g][0]), float(O.GOALS[g][1]))] or [0.0], np.float64)
         cur = np.ascontiguousarray(gm.cur, np.float64)
         self.keep += [goals, cur]
         flags = (1 if "kelly" in gm.goals else 0) | (2 if gm.fade_aim else 0) | (4 if getattr(gm, "steady_fit", False) else 0) \
-            | (8 if getattr(gm, "corr_on", False) else 0)
+            | (8 if getattr(gm, "corr_on", False) else 0) | (16 if getattr(gm, "nuf", False) else 0)
         refs = np.ascontiguousarray(np.stack(gm.refd) if getattr(gm, "corr_on", False) else np.zeros((1, 1)), np.float64)   # (the non-correlated finder)
         self.keep.append(refs)
         self.h = L.lc_gm_new(P.h, _a(goals), len(gm.goals), flags, _a(cur), len(cur), int(gm.n0), float(gm.S.min_trades), float(gm.thr), self.nslot,
@@ -284,6 +295,12 @@ class GmPlan:
             if not hasattr(L, "lc_gm_targets"):
                 raise Unsupported("the goal targets need the newer core")
             L.lc_gm_targets(self.h, float(tg.get("trades") or 0.0), float(tg["kelly"]) if "kelly" in tg else float("nan"))
+        must = getattr(gm, "must", None) or []
+        if must:                                                    # the ticked conditions of a focus run (2026-12-27)
+            if not hasattr(L, "lc_gm_must"):
+                raise Unsupported("the ticked conditions need the newer core")
+            mv = np.array([x for g in must for x in (O.FIELDS.index(O.GOALS[g][0]), float(O.GOALS[g][1]))], np.float64)
+            L.lc_gm_must(self.h, _a(mv), len(must))
         if getattr(gm, "t_cap", 0):
             L.lc_gm_cap(self.h, float(gm.t_cap))
         sg = getattr(gm, "strong", None)
@@ -297,6 +314,30 @@ class GmPlan:
         self._finfo = {}
         self._bank_setup()
         self.skip(os.environ.get("LENS_GM_SKIP", "1") != "0")
+
+    def _mix(self, ci, P, tmpl):
+        """a case whose own Exit when reads a leg: each term id → its row in the template's Exit (sweep.rs Mix)"""
+        ex = P.s0["cases"][ci]["exit"]                             # (as normalize reads it: the template's own rows, then the time ones)
+        n0, rows = self.nbase[(ci, "exit")], []
+        if len(ex["terms"]) < max(G.MAX_EXIT, n0) or len(ex["terms"]) != len(tmpl["cases"][ci]["exit"]["terms"]):
+            raise Unsupported("an Exit when with too few places")
+
+        def row(tid, j, op):
+            one = {"terms": [ex["terms"][j]], "joins": []}
+            return [int(tid), j, op, int(reads_legs(one)), int(has_clock(one))]
+        for ti, (a, b) in enumerate(self.own[(ci, "exit")]):
+            rows += row(a, ti, -1)
+            if b is not None:
+                ft = copy.deepcopy(tmpl["cases"][ci]["exit"]["terms"][ti])
+                ft["op"] = FLIP[ft["op"]]
+                _clock_seconds({"terms": [ft]})
+                rows += row(b, ti, core.OPS[ft["op"]])
+        for j, (tid, _, _) in enumerate(self.time_ids[(ci, "exit")]):
+            rows += row(tid, n0 + j, -1)
+        ra = np.array(rows, np.int64)
+        self.keep.append(ra)
+        if core.LIB.lc_gm_mix(P.h, ci, 2 * ci + 1, P.mix_at[ci], _a(ra), len(ra) // 5) != 0:
+            raise Unsupported("an Exit when that reads a leg could not be set up")
 
     # ── round 67: the bank the search builds formulas from ──
     def _bank_pick(self):
@@ -550,8 +591,7 @@ class GmPlan:
                     print(f"gmplan: a core working out the genes was stopped — {len(todo)} chunks again on {max(1, n // 2)}", flush=True)
                     n = max(1, n // 2)
             finally:
-                pool.terminate()
-                pool.join()
+                shut_cores(pool)
                 _GP.pop("p", None)
         return out
 
@@ -725,7 +765,7 @@ class GmPlan:
         """the day the search's backtests may stop at: the end of the ranked days, when the fitness reads nothing after them (the aim
         "better than now"; an intraday quant — a positional one may hold a trade across) — else 0 (every day). The hall's quants are run over
         the whole period at the end, and their fitness must come out the same (gmsearch.rs full_rows). LENS_GM_CUT=0: off"""
-        if os.environ.get("LENS_GM_CUT", "1") == "0" or self.gm.fade_aim or (self.base.get("options") or {}).get("positional"):
+        if os.environ.get("LENS_GM_CUT", "1") == "0" or self.gm.fade_aim or getattr(self.gm, "nuf", False) or (self.base.get("options") or {}).get("positional"):
             return 0
         return int(self.mk.first + self.gm.S.split)
 

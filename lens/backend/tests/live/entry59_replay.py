@@ -9,6 +9,7 @@ Two quants: an indicator entry (RSI crossing, with an adjustment that opens a le
 clock: 59 takes it at 09:59:59, 00 at 10:00:00, 01 at 10:00:01; the same entry minute for all three).
 
 Run inside a Lens container with the stored blocks: python -m tests.live.entry59_replay"""
+import json
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -47,7 +48,11 @@ def quants(day):
                         "exit": {"terms": [{"left": {"leg": 1, "field": "since_entry"}, "op": "at_or_above", "right": {"num": 10}}], "joins": []},
                         "legs": [leg()]}],
              "options": {"start": "09:20", "end": "15:10", "max_trades_per_day": 3}}
-    return [rsi, clock]
+    # 2026-12-31: a stop touched in the minute's LAST second (its re-entry) beside an adjustment's leg already sent at :59 — no leg may change its place
+    back = json.loads(json.dumps(rsi))
+    back["name"], back["cases"][0]["exit"]["terms"][0]["right"]["num"] = "REPLAY RE-ENTRY", 25
+    back["cases"][0]["legs"] = [leg(sl={"unit": "pct", "value": 3}, reentry={"after": "sl", "mode": "asap", "times": 6})]
+    return [rsi, clock, back]
 
 
 def main():
@@ -55,7 +60,6 @@ def main():
     from app import fyers as fy
     from app.blocks import trading_days
     from app.engine.runner import lot_sizes
-    from app.engine.sim import Run
     from app.live import engine, paper
     from app.live.hub import Hub
     pool.open(wait=True)
@@ -67,7 +71,9 @@ def main():
     with pool.connection() as c:
         fy.load_scripts(c)
         lots = lot_sizes(c)
-        for strat in quants(D.isoformat()):
+        todo = [(D, x) for x in quants(D.isoformat())] + [(d, quants(d.isoformat())[2]) for d in (date.fromisoformat(str(x)[:10]) for x in days[-9:-1])]
+        met = 0
+        for D, strat in todo:
             t0 = time.time()
             s_full = engine.normalize(strat)
             mk = engine.day_market(s_full, D)
@@ -99,6 +105,8 @@ def main():
             start = datetime.combine(D, datetime.min.time(), IST) + timedelta(minutes=555)
             cum, log = {}, {at: {} for at in deps}                # log[at][event] = (minute, phase)
 
+            low = 59.5 if strat["name"] == "REPLAY RE-ENTRY" else 30
+
             def ticks(u, m0, secs):
                 for i, (kind, extra) in src.items():
                     if kind == "spot":
@@ -114,7 +122,7 @@ def main():
                     if 1 in secs:
                         cum[i] = cum.get(i, 0.0) + (0.0 if np.isnan(v) else float(v))
                     near = min(max(float(cl) * (1 + (3e-4 if u % 2 else -3e-4)), float(lo)), float(h))
-                    for sec, p in ((1, o), (15, h), (30, lo), (58, near), (59.6, cl)):
+                    for sec, p in ((1, o), (15, h), (low, lo), (58, near), (59.6, cl)):
                         if sec in secs:
                             hub.put(0, i, m0 + sec, m0 + sec, float(p), cum[i], float(oi))
                 hub.flush()
@@ -130,16 +138,19 @@ def main():
                         log["59"][tuple(e)] = (u, "peek")
                 else:
                     late_peek += 1
-                ticks(u, m0, (59.6,))                              # the minute's last price after the :59 decision
+                ticks(u, m0, (59.5, 59.6))                              # the minute's last price after the :59 decision
                 hub.minute(m0 + 60.05)                             # :00 — minute u closed
                 for at in ("59", "00", "01"):
                     st = deps[at].step(u, defer_in=(at == "01"))
+                    for kd, x in st.get("rows") or []:             # a stop / target touched inside the minute: told at once by the watcher
+                        if kd == "paper_out":
+                            log[at][tuple(x["e"])] = (u, "tick")
                     for e in st.get("new") or []:
                         log[at][tuple(e)] = (u, "close")
                 st = deps["01"].step(u)                            # :01 — its entries
                 for e in st.get("new") or []:
                     log["01"].setdefault(tuple(e), (u, "late"))
-            full = engine.events(Run(s_full, mk, deps["00"].lot).run())
+            full = engine.events(engine.minute_run(s_full, mk, deps["00"].lot).run())
             name = strat["name"]
             kf, k0 = {paper.ekey(e) for e in full}, {paper.ekey(e) for e in log["00"]}   # identity (a clock-made fill's price is fixed a minute later)
             check(kf == k0, f"{name}: '00' = the full-day backtest ({len(full)} decisions)",
@@ -147,15 +158,19 @@ def main():
             check(set(log["01"]) == set(log["00"]), f"{name}: '01' = '00' decision for decision")
             check(all(p == "late" for e, (u, p) in log["01"].items() if e[0] == "in"),
                   f"{name}: '01' entries only at :01", str([(e, p) for e, (u, p) in log["01"].items() if e[0] == "in" and p != "late"][:2]))
-            check(all(p == "close" for e, (u, p) in log["01"].items() if e[0] == "out"), f"{name}: '01' exits at :00")
+            check(all(p in ("close", "tick") for e, (u, p) in log["01"].items() if e[0] == "out"), f"{name}: '01' exits at :00")
             ins59 = {e: v for e, v in log["59"].items() if e[0] == "in"}
-            check(bool(ins59) and all(p == "peek" for u, p in ins59.values()), f"{name}: '59' every entry at :59 ({len(ins59)})",
+            again = {(tr["no"], k) for tr in deps["59"].last_run._trs.values() for k, L in enumerate(tr["legs"]) if L.get("re")}      # (a re-entry comes at :00)
+            check(bool(ins59) and all(p == ("close" if (e[1], e[2]) in again else "peek") for e, (u, p) in ins59.items()), f"{name}: '59' every entry at :59 ({len(ins59)})",
                   str([(e, p) for e, (u, p) in ins59.items() if p != "peek"][:2]))
-            check(all(p == "close" for e, (u, p) in log["59"].items() if e[0] == "out"), f"{name}: '59' exits only at :00")
+            check(all(p in ("close", "tick") for e, (u, p) in log["59"].items() if e[0] == "out"), f"{name}: '59' exits only at :00")
             check(all(u == e[3] - 1 for e, (u, p) in ins59.items()), f"{name}: '59' every entry decided on the minute before it is due")
             d59 = deps["59"]
             mk59 = d59.market(N - 2)
-            run, trades, _ = d59._run(N - 2, mk59)
+            run, trades = d59._run(N - 2, mk59)[:2]
+            met += len(d59.order)
+            places = [(e[1], e[2]) for e in ins59]
+            check(len(places) == len(set(places)), f"{name} {D}: '59' no leg entered twice", str(sorted(x for x in places if places.count(x) > 1)[:3]))
             last = engine.events(trades)
             check({paper.ekey(e) for e in last} == {paper.ekey(e) for e in log["59"]},
                   f"{name}: '59' the day's run with its :59 decisions = everything it logged ({len(last)} vs {len(log['59'])})")
@@ -168,6 +183,7 @@ def main():
                 diff = len(set(log["59"]) ^ set(log["00"]))
                 print(f"   {name}: '59' and '00' differ on {diff} decisions (the running candle at :59 is not the finished one)")
             print(f"   ({time.time() - t0:.0f} s)", flush=True)
+        check(met > 0, f"a re-entry in the last second beside a leg sent at :59 did come: {met} trades")
 
 
 if __name__ == "__main__":

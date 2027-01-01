@@ -209,6 +209,7 @@ class Exch:
         self.book, self.net, self.fills = {}, collections.Counter(), []      # fills: (time, tsym, signed quantity, tag)
         self.hand = collections.Counter()                                    # what the owner traded by hand (signed)
         self.token, self.n, self.acts, self.bad = 1, 0, [], []
+        self.short = []                                                      # orders refused for margin (the margin cases): (time, tag, needed)
         self.at = w.t0
         self.tags = {}
 
@@ -251,6 +252,25 @@ class Exch:
         opens = abs(self.net[c.tsym] + d * qty) > abs(self.net[c.tsym])
         if opens and w.fault("margin", self.aid):
             self.rej("RED:Margin Shortfall:INR 184936.49 Available:INR 881.70")
+        mg = w.spec.get("margin")
+        if mg and (kind == "LMT" or mg.get("strict")):               # strict: a resting stop is measured as if it filled
+            net = collections.Counter(self.net)
+            a, _ = margin_need(w.con, net)
+            net[c.tsym] += d * qty
+            b, _ = margin_need(w.con, net)
+            cash = mg["cash"][list(w.accs).index(self.aid)]
+            if b > a + 1 and b > cash:
+                self.short.append((CLK.now(), tag, b))
+                w.say(f"   ✗ margin {tag}: needs {b:,.0f}, the account has {cash:,.0f}")
+                if mg.get("late"):                                   # taken, then refused in the order book
+                    self.n += 1
+                    oid = f"{self.aid}{self.n:06d}"
+                    self.tags[tag] = oid
+                    self.book[oid] = NS(oid=oid, tag=tag, status="rejected", qty=qty, filled=0, avg=None, price=price, trigger=trigger, kind=kind, side=side, tsym=c.tsym,
+                                        prd=product, reason=f"RED:Margin Shortfall:INR {b - cash:.2f} Available:INR {cash - a:.2f}", armed=False,
+                                        at=CLK.dt().strftime("%H:%M:%S %d-%m-%Y"), t=CLK.now())
+                    return oid
+                self.rej(f"RED:Margin Shortfall:INR {b - cash:.2f} Available:INR {cash - a:.2f}")
         self.n += 1
         oid = f"{self.aid}{self.n:06d}"
         o = NS(oid=oid, tag=tag, status="open", qty=qty, filled=0, avg=None, price=price, trigger=trigger, kind=kind, side=side, tsym=c.tsym, prd=product,
@@ -295,7 +315,16 @@ class Exch:
         o.avg = p if not o.filled else (o.avg * o.filled + p * n) / (o.filled + n)
         o.filled += n
         q = n if o.side == "B" else -n
+        was, w = self.net[o.tsym], self.w
         self.net[o.tsym] += q
+        # closed by hand, then an exit that already rested at the broker fills while Lens is off (or no longer has the account): nobody can stop that — it must be SAID
+        over = abs(was + q) - (abs(was) if was * q > 0 else 0) if (was + q) * q > 0 else 0      # (from +300 to −700: 700 over, not 400 — 10090326)
+        if over > 0 and o.tag.split(":")[3:4] and o.tag.split(":")[3][:2] in ("sl", "tp", "ou") and (w.down or CLK.now() - w.born < 45 or self.aid in getattr(w, "gone", {})) \
+                and any(f[1] == o.tsym and f[3] == "hand" for f in self.fills):
+            k = w.loose.setdefault((self.aid, o.tsym), [0, CLK.now()])
+            k[0] += min(n, over)
+        if self.net[o.tsym] == 0:
+            w.loose.pop((self.aid, o.tsym), None)
         self.w.say(f"   filled {o.tag} {n} @ {p} → {o.tsym} {self.net[o.tsym]}")
         self.fills.append((self.at, o.tsym, q, o.tag))
         if o.filled >= o.qty:
@@ -335,6 +364,8 @@ class Exch:
         """the owner in the broker's own app (q signed)"""
         self.sync()
         self.net[tsym] += q
+        if self.net[tsym] == 0:
+            self.w.loose.pop((self.aid, tsym), None)
         self.hand[tsym] += q
         self.fills.append((CLK.now(), tsym, q, "hand"))
         self.acts.append((CLK.now(), "hand", "hand", (tsym, q)))
@@ -344,7 +375,7 @@ class Exch:
 class PlanRun:
     """the day's trades of the script, worked out again each minute as the engine does (its events replayed)"""
 
-    def __init__(self, d, t, mk, peek):
+    def __init__(self, d, t, mk, peek, ticks):
         from app.engine.sim import on_tick
         self.d, self.mk, self.N, self.vals, self.exit = d, mk, mk.N, {}, [None]
         s, N = d.s, mk.N
@@ -360,6 +391,7 @@ class PlanRun:
         self.entry, self.entry_nc, self.adj, self.adj_nc = [ent], [None], [[]], [[]]
         self._trs = {}
         legs = s["cases"][0]["legs"]
+        later, extra = set(d.row["strategy"].get("adjlegs") or ()), plan.get("adj") or []      # legs only an adjustment opens; [minute, leg closed, leg opened]
         refs = d.row["strategy"]["refs"]
         insts = [d.leg_inst(x) for x in refs]
         a = d.hub.today(insts, t, peek)[:, :, 3]
@@ -368,29 +400,69 @@ class PlanRun:
             v = a[j, g]
             return None if v != v else round(float(v), 4)
 
-        def ticks(tno, k, L, em, xg):
-            """the watcher's events of a leg, those before xg"""
-            for u, kind, p, sl, best, trails in d.ticks.get((tno, k), ()):
-                if u < em or (xg is not None and u >= xg) or L["xg"] is not None:
-                    continue
-                if kind == 1:
-                    L.update(sl=sl, best=best, trails=trails)
-                else:
-                    L.update(xg=max(u, em, 0), exit=p, reason={2: "trailing stop loss" if trails else "stop loss", 4: "take profit", 5: "squared off by you"}[kind])
+        def leg(j, em, p, no):
+            sp = legs[j]
+            di = 1 if sp["action"] == "buy" else -1
+            tick, qty = d.row["strategy"]["tick"], d.lot * sp["lots"]
+
+            def level(v, sg):
+                return None if not v else on_tick(p + sg * di * p * v["value"] / 100, di * -sg, tick)
+            sl = level(sp.get("sl"), -1)
+            return {"ref": list(refs[j]), "desc": str(refs[j]), "spec": sp, "j": j, "no": no, "eg": em, "em": em, "xg": None, "entry": p, "dir": di,
+                    "action": sp["action"], "qty": qty, "lots": sp["lots"], "sl": sl, "sl0": sl, "tp": level(sp.get("tp"), 1), "tick": tick,
+                    "trail": sp.get("trail"), "trails": 0, "best": 0.0, "exit": None, "reason": None, "left": (sp.get("reentry") or {}).get("times", 0)}
 
         def close(tr, x):
-            """the exits up to minute x (planned at the close of a minute in `ext`)"""
-            for k, L in enumerate(tr["legs"]):
-                if L["xg"] is not None:
+            """the trade minute by minute up to x, in the engine's order (sim.manage_py): the watcher's events, the exit for all, re-entries, adjustments"""
+            L_, done = tr["legs"], set()
+            last = d.s["options"]["end"] - 1
+            if d.s["options"].get("positional") or tr["em"] > last:  # (some random cases enter after their own end time: held to the session's end)
+                last = N - 1
+            evs = {k: list(ticks.get((tr["no"], k), ())) for k in range(12)}
+            top = max([x] + [e[0] for v in evs.values() for e in v])
+            for u in range(max(tr["em"], 0), min(top, N) + 1):
+                for k, L in enumerate(L_):
+                    for m, kind, p, sl, best, trails in evs.get(k, ()):
+                        if L["xg"] is not None or max(m, L["em"], 0) != u:
+                            continue
+                        if kind == 1:
+                            L.update(sl=sl, best=best, trails=trails)
+                        else:
+                            L.update(xg=u, exit=p, reason={2: "trailing stop loss" if trails else "stop loss", 4: "take profit", 5: "squared off by you"}.get(kind, "Adjustment 1"))
+                if u > x:
                     continue
-                gs = [g for g in ext if L["em"] <= g <= x and g >= 0]
-                xp = min(gs) + 1 if gs else None
-                ticks(tr["no"], k, L, L["em"], xp)
-                if L["xg"] is None and xp is not None:
-                    v = px(L["j"], xp - 1)
-                    L.update(xg=xp, exit=L["entry"] if v is None else v, reason="exit")
-            tr["open"] = any(L["xg"] is None for L in tr["legs"])
-            return None if tr["open"] else max(L["xg"] for L in tr["legs"])
+                if u in ext and any(L["xg"] is None for L in L_):
+                    for L in L_:
+                        if L["xg"] is None:
+                            v = px(L["j"], u)
+                            L.update(xg=u + 1, exit=L["entry"] if v is None else v, reason="exit")
+                    break
+                if u >= last:
+                    break
+                for L in list(L_):
+                    if L.get("left") and L["xg"] == u and L["reason"] in ("stop loss", "trailing stop loss", "take profit") and not L.get("again"):
+                        p = px(L["j"], u)
+                        if p is not None:
+                            L["again"] = True
+                            L_.append({**leg(L["j"], u + 1, p, L["no"]), "left": L["left"] - 1, "re": L.get("re", 0) + 1})
+                for g, c, o in extra:
+                    if g != u or g in done:
+                        continue
+                    done.add(g)
+                    for L in L_:
+                        if L["j"] == c and L["xg"] is None:
+                            v = px(c, u)
+                            L.update(xg=u + 1, exit=L["entry"] if v is None else v, reason="Adjustment 1")
+                    pin = d.pins["ref"].get((u + 1, len(legs) + 1))
+                    p = None if o is None else pin[1] if pin else px(o, u)
+                    if p is not None and not any(L["j"] == o and L["xg"] is None for L in L_):
+                        L_.append(leg(o, u + 1, p, len(legs) + 1))
+                if all(L["xg"] is not None for L in L_) and not any(g > u and o is not None for g, _, o in extra):
+                    break
+            tr["open"] = any(L["xg"] is None for L in L_)
+            if not tr["open"] and x < last and any(g > x and o is not None for g, _, o in extra):
+                return None                                          # every leg is out, an adjustment that opens one is still to come
+            return None if tr["open"] else max(L["xg"] for L in L_)
 
         free = 0
         if d.carry_in:
@@ -406,21 +478,15 @@ class PlanRun:
             if not ent[g] or g < free or no >= 60:
                 continue
             em, new = g + 1, []
-            for j, (sp, ref) in enumerate(zip(legs, refs)):
+            for j in range(len(legs)):
+                if j in later:
+                    continue
                 pin = d.pins["ref"].get((em, j + 1))
                 p = pin[1] if pin else px(j, g)
                 if p is None:
                     break
-                di = 1 if sp["action"] == "buy" else -1
-                tick, qty = d.row["strategy"]["tick"], d.lot * sp["lots"]
-
-                def level(v, sg):
-                    return None if not v else on_tick(p + sg * di * p * v["value"] / 100, di * -sg, tick)
-                sl = level(sp.get("sl"), -1)
-                new.append({"ref": list(ref), "desc": str(ref), "spec": sp, "j": j, "no": j + 1, "eg": em, "em": em, "xg": None, "entry": p, "dir": di,
-                            "action": sp["action"], "qty": qty, "lots": sp["lots"], "sl": sl, "sl0": sl, "tp": level(sp.get("tp"), 1), "tick": tick,
-                            "trail": sp.get("trail"), "trails": 0, "best": 0.0, "exit": None, "reason": None})
-            if len(new) < len(legs):
+                new.append(leg(j, em, p, j + 1))
+            if len(new) < len(legs) - len(later):
                 continue
             no += 1
             tr = self._trs[no] = {"no": no, "ci": 0, "em": em, "legs": new}
@@ -458,7 +524,7 @@ def make_dep():
                 raise RuntimeError("no stored data")
             self.id, self.row, self.hub = row["id"], row, hub
             self.today = today or CLK.dt().date()
-            self.s = normalize({**{k: v for k, v in row["strategy"].items() if k not in ("plan", "refs", "tick")}, "from": self.today.isoformat(),
+            self.s = normalize({**{k: v for k, v in row["strategy"].items() if k not in ("plan", "refs", "tick", "adjlegs", "links")}, "from": self.today.isoformat(),
                                 "to": self.today.isoformat()})
             self.idx = self.s["index"]
             paper.from_deploy(self.s, row.get("started_at"), self.today)
@@ -470,22 +536,27 @@ def make_dep():
                 f.spot_i, f.fut_i, f.fut_exp, f.chains, f.monthly, f.inst_of, f.mkt)
             self.fut2_i, self.fut2_exp, self.others = f.fut2_i, f.fut2_exp, {}
             self.open_min, self.slip = (555 if self.mkt == "NSE" else 540), 0.0
+            self.order = {}
             self.ticks, self.armed, self.unwatched, self.day_stop, self.day_stop_why, self.void_q = {}, {}, [], None, None, []
             st0 = row.get("state") or {}
             self.carry_in = (st0.get("carry_in") if (st0.get("carry_day") or st0.get("day")) == self.today.isoformat() else st0.get("carry")) \
                 if self.s["options"].get("positional") else None
             self.last_run, self.last_t, self.last_stored, self.hkey = None, 0, self.today, "w"
+            if row["strategy"].get("links"):                     # "when leg 1 is out (+ the minutes to wait), close leg 2" (owner 2027-01-01) — as paper.links_of gives them
+                cl = lambda x, m: {"left": {"leg": x + 1, "field": "since_exit"}, "op": "at_or_above", "right": {"num": m}} if m else {"left": {"leg": x + 1, "field": "exited"}, "op": "is_true"}   # noqa: E731
+                self.links = {0: [(n, {"name": f"Adjustment {n + 1}", "when": {"terms": [cl(a, m)], "joins": []}, "actions": [{"do": "close", "leg": b + 1}]})
+                                  for n, (a, m, b) in enumerate(row["strategy"]["links"])]}
 
         def market(self, t):
             return NS(days=[self.today], N=375 if self.mkt == "NSE" else 895)
 
-        def _run(self, t, mk):
+        def run_once(self, t, mk, ticks):
             if VLoop.world.fault("step", self.id):
                 raise RuntimeError("the engine failed")
             if self.void_q:
                 self.apply_voids()
-            run = PlanRun(self, t, mk, self.peek_on)
-            return [run, run.trades, []]
+            run = PlanRun(self, t, mk, self.peek_on, ticks)
+            return [run, run.trades, [], self.keep_places(run, run.trades, mk, t)]
 
         def price(self, mk, ref, t):
             return None
@@ -511,6 +582,31 @@ CONTRACTS = [  # i, name, under, kind, exchange, market, lot (broker), freeze, t
     ("CRUDEOILMP5200", "CRUDEOILM", "MOPT", "MCX", "MCX", 10, 1010, 0.05, 104.0, 5200.0, "PE"),
 ]
 OPTS = {"NSE": [2, 3, 4], "MCX": [6, 7]}
+MORE = [                                                             # the far strikes: only in the margin cases (spec["margin"])
+    ("NIFTYC25200", "NIFTY", "OPT", "NFO", "NSE", 65, 1756, 0.05, 62.0, 25200.0, "CE"),
+    ("NIFTYP24800", "NIFTY", "OPT", "NFO", "NSE", 65, 1756, 0.05, 55.0, 24800.0, "PE"),
+    ("NIFTYP24500", "NIFTY", "OPT", "NFO", "NSE", 65, 1756, 0.05, 7.2, 24500.0, "PE"),
+    ("CRUDEOILMC5300", "CRUDEOILM", "MOPT", "MCX", "MCX", 10, 1010, 0.05, 72.0, 5300.0, "CE"),
+    ("CRUDEOILMP5100", "CRUDEOILM", "MOPT", "MCX", "MCX", 10, 1010, 0.05, 61.0, 5100.0, "PE"),
+    ("CRUDEOILMC5500", "CRUDEOILM", "MOPT", "MCX", "MCX", 10, 1010, 0.05, 14.0, 5500.0, "CE"),
+    ("CRUDEOILMP4900", "CRUDEOILM", "MOPT", "MCX", "MCX", 10, 1010, 0.05, 12.0, 4900.0, "PE"),
+]
+STRIKES = {"NSE": {"cA": 2, "pA": 3, "cO": 8, "pO": 9, "cF": 4, "pF": 10}, "MCX": {"cA": 6, "pA": 7, "cO": 11, "pO": 12, "cF": 13, "pF": 14}}   # at / out / far out of the money
+SPAN = {"NSE": (150000.0, 38000.0), "MCX": (40000.0, 11000.0)}       # the margin of one sold lot: alone, covered by a bought one
+
+
+def margin_need(con, net):
+    """what a position needs at the broker: each sold lot alone or covered (a bought lot of the same underlying, CE / PE), + the bought ones' premium"""
+    s, l, tot = collections.Counter(), collections.Counter(), 0.0
+    for n, q in net.items():
+        if q:
+            c = con[n]
+            (s if q < 0 else l)[(c["mkt"], c["cp"])] += abs(q) / c["lot"]
+            tot += max(0, q) * c["base"]
+    for k, n in s.items():
+        cov = min(n, l[k])
+        tot += SPAN[k[0]][1] * cov + SPAN[k[0]][0] * (n - cov)
+    return tot, {k: max(0.0, n - l[k]) for k, n in s.items()}
 
 
 class Pool:
@@ -555,15 +651,15 @@ class World:
         self.story, self.bad, self.alerts, self.errors = [], [], [], []
         self.con = {}
         self.inst = []
-        for i, (n, u, k, ex, mkt, lot, fz, tick, base, strike, cp) in enumerate(CONTRACTS):
-            self.con[n] = {"i": i, "exch": ex, "mkt": mkt, "lot": lot, "freeze": fz, "tick": tick, "base": base}
+        for i, (n, u, k, ex, mkt, lot, fz, tick, base, strike, cp) in enumerate(CONTRACTS + (MORE if spec.get("margin") else [])):
+            self.con[n] = {"i": i, "exch": ex, "mkt": mkt, "lot": lot, "freeze": fz, "tick": tick, "base": base, "cp": cp}
             self.inst.append({"i": i, "key": f"{ex}:{i}", "label": n, "under": u, "kind": k, "expiry": None if k == "INDEX" else MX_EXP if mkt == "MCX" else NS_EXP,
-                              "strike": strike, "cp": cp, "fyers": n, "dhan_seg": ex, "dhan_id": str(i)})
+                              "strike": strike, "cp": cp, "fyers": n, "dhan_seg": ex, "dhan_id": str(i), "upstox": n})
         self.paths = {}
         self.accs = {}
         self.hub = None
         self.disk, self.sems = {}, {}
-        self.procs, self.down = [], True
+        self.procs, self.down, self.born, self.loose = [], True, 0.0, {}
         self.over = False
         self.quiet_from = None
 
@@ -667,7 +763,7 @@ class World:
     # ── the database's rows ──
     def seed_db(self):
         d = self.spec
-        self.sql("TRUNCATE live_deployments, live_accounts, live_orders, live_events, live_commands RESTART IDENTITY CASCADE")
+        self.sql("TRUNCATE live_deployments, live_accounts, live_orders, live_events, live_commands, live_versions, live_dep_days, lens_inbox RESTART IDENTITY CASCADE")
         self.sql("INSERT INTO lens_users (id, email, name, pw_hash, status) VALUES (1, 'world@example.com', 'World', 'x', 'approved') ON CONFLICT DO NOTHING")
         for u, lot in (("NIFTY", 65), ("CRUDEOILM", 10)):
             self.sql("INSERT INTO lot_sizes (idx, lot) VALUES (%s, %s) ON CONFLICT (idx) DO UPDATE SET lot = EXCLUDED.lot", u, lot)
@@ -682,7 +778,8 @@ class World:
             aid = list(self.accs)[q["acc"]]
             legs = [{"segment": "option", "expiry": "current_month" if q["mkt"] == "MCX" else "current_week", "cp": self.inst[g["i"]]["cp"], "strike": {"by": "atm"},
                      "lots": 1, "action": g["side"], "sl": {"unit": "pct", "value": g["sl"]} if g.get("sl") else None,
-                     "tp": {"unit": "pct", "value": g["tp"]} if g.get("tp") else None, **({"trail": g["trail"]} if g.get("trail") else {})} for g in q["legs"]]
+                     "tp": {"unit": "pct", "value": g["tp"]} if g.get("tp") else None, **({"trail": g["trail"]} if g.get("trail") else {}),
+                     **({"reentry": {"after": "any", "mode": "asap", "times": g["re"]}} if g.get("re") else {})} for g in q["legs"]]
             und = "CRUDEOILM" if q["mkt"] == "MCX" else "NIFTY"
             strat = {"name": q["name"], "index": und, "from": "2026-12-28", "to": "2026-12-28",
                      "indicators": [{"id": "c1", "type": "candle", "source": "fut" if q["mkt"] == "MCX" else "spot", "tf": 1}],
@@ -690,7 +787,7 @@ class World:
                                 "exit": {"terms": [{"left": {"leg": 1, "field": "since_entry"}, "op": "at_or_above", "right": {"num": 90000}}], "joins": []}, "legs": legs}],
                      "options": {"start": "09:16" if q["mkt"] == "NSE" else "09:01", "end": q.get("end", "15:15" if q["mkt"] == "NSE" else "23:45"), "max_trades_per_day": 50,
                                  **({"positional": {"days_before": 0}} if q.get("pos") else {})},
-                     "plan": q["plan"], "tick": 0.05,
+                     "plan": q["plan"], "tick": 0.05, "adjlegs": [n for n, g in enumerate(q["legs"]) if g.get("adj")], "links": q.get("links") or [],
                      "refs": [["opt", self.inst[g["i"]]["expiry"], self.inst[g["i"]]["strike"], self.inst[g["i"]]["cp"]] for g in q["legs"]]}
             from app.live import paper
             st = paper.clean_settings(q.get("settings") or {}, bool(q.get("pos")))
@@ -721,7 +818,7 @@ class World:
         from app.live import notify, paper, service
         from app.live.hub import Hub
         self.gen += 1
-        self.down = False
+        self.down, self.born = False, CLK.now()
         gen, pool = self.gen, Pool(self, self.gen)
         db.pool = service.pool = pool
         c = self.free.pop() if self.free else self.connect()          # (service.main loads the script list at its start)
@@ -771,13 +868,22 @@ class World:
         t = asyncio.current_task()
         self.mine.add(t)
         self.say(f"the service goes down for {secs:.0f} s")
+        # 2026-12-31 (10061056, 10061975): closed by hand, Lens's resting stop filled in the same second, then the service went down before it could buy the
+        # part back: after the start Lens can only SAY it (it does not know whose position that is) — as for a fill while it is off
+        for x in self.accs.values():
+            for at, tsym, q, tag in list(x.fills):
+                if CLK.now() - at < 3 and str(tag).split(":")[3:4] and str(tag).split(":")[3][:2] in ("sl", "tp", "ou") and x.net[tsym] * q > 0 \
+                        and any(f[1] == tsym and f[3] == "hand" and 0 <= at - f[0] < 3 for f in x.fills):
+                    self.loose.setdefault((x.aid, tsym), [0, CLK.now()])[0] += min(abs(q), abs(x.net[tsym]))
         await self.kill()
         await asyncio.sleep(secs)
         if not self.over and self.down:
             self.boot()
 
     async def feeder(self):
-        """both vendors' ticks"""
+        """the vendors' ticks (WORLD_VENDORS: fyers,dhan — or with upstox in Dhan's place, or all three)"""
+        use = os.environ.get("WORLD_VENDORS", "fyers,dhan").split(",")
+        num = {"fyers": 0, "dhan": 1, "upstox": 3}
         at, cum = self.days[self.day].timestamp(), 0
         while not self.over:
             now = CLK.now()
@@ -787,8 +893,11 @@ class World:
                 h = self.hub
                 if h is None or self.down:
                     continue
-                for v, name in ((0, "fyers"), (1, "dhan")):
-                    if self.fault("feed", name, at):
+                for name in num:
+                    if name not in use and h.feed[name]["error"] != "Switched off":
+                        h.state(name, "off", "Switched off")
+                for v, name, who in ((num[x], x, "dhan" if x == "upstox" and "dhan" not in use else x) for x in use):
+                    if self.fault("feed", who, at):
                         if h.feed[name]["status"] == "connected":
                             h.state(name, "reconnecting", "closed")
                         continue
@@ -799,7 +908,7 @@ class World:
                         if not self.open(c["mkt"], at) or self.fault("still", x["i"], at):
                             continue
                         p = self.px(x["i"], at)
-                        if self.fault("junk", name, at):
+                        if self.fault("junk", who, at):
                             h.put(v, x["i"], int(at), 0, 0.0, float("nan"), float("nan"))
                         h.put(v, x["i"], int(at), int(at), p, float(cum), float("nan"))
             await asyncio.sleep(0.5)
@@ -833,9 +942,8 @@ class World:
             elif k == "add":
                 x.by_hand(tsym, a["q"] * self.con[tsym]["lot"])
             elif k == "nostop":
-                for o in x.book.values():
-                    if o.status == "open" and o.tsym == tsym and o.kind == "SL-LMT":
-                        o.status = "cancelled"
+                for o in [o for o in x.book.values() if o.status == "open" and o.tsym == tsym and o.kind == "SL-LMT"][:a.get("n")]:
+                    o.status = "cancelled"
         elif k in ("signin", "signout"):
             aid = list(self.accs)[a["acc"]]
             x = self.accs[aid]
@@ -853,10 +961,20 @@ class World:
         elif k == "unhalt":
             self.sql("UPDATE live_accounts SET public = public - 'halted' WHERE id = %s", list(self.accs)[a["acc"]])
         elif k == "remove":
-            i = list(self.accs)[a["acc"]]                             # (as the API does it: its quants stop with it)
+            i = list(self.accs)[a["acc"]]                             # (as the API does it: its quants stop with it, what they hold is said)
+            from app.live import notify
+            for g in self.sql("SELECT id, name, held FROM live_deployments WHERE account_id = %s AND mode = 'live' AND status IN ('running', 'paused', 'stopping')", i):
+                left = [f"{y['qty']} × {y['tsym']}" for y in (g["held"] or {}).get("legs") or [] if int(y.get("qty") or 0) > 0]
+                if not left:
+                    with self.connect() as c:
+                        left = ["(maybe) the trade it entered today"] if notify.entered_open(c, g["id"], CLK.dt().date()) else []
+                if left:
+                    notify.left_behind(g["id"], g["name"], None, left)
             self.sql("UPDATE live_deployments SET status = 'stopped', stopped_at = clock_timestamp(), updated_at = clock_timestamp() WHERE account_id = %s AND mode = 'live' "
                      "AND status IN ('running', 'paused', 'stopping')", i)
             self.sql("DELETE FROM live_accounts WHERE id = %s", i)
+            # (its resting stops stay at the broker, and Lens has no sign-in left to cancel them: the alert tells the owner to — filled later, they are the owner's)
+            self.__dict__.setdefault("gone", {})[i] = {o.oid: o.filled for o in self.accs[i].book.values() if o.status == "open" and o.tag.split(":")[3:4] and o.tag.split(":")[3][:2] in ("sl", "tp")}
         elif k in ("pause", "run", "stop", "edit", "delete"):
             i, n = self.dep(a)["id"], CLK.dt()
             t = n.hour * 60 + n.minute - (555 if self.dep(a)["mkt"] == "NSE" else 540)
@@ -877,6 +995,43 @@ class World:
                 if left:                                          # (as main.deployment_act)
                     from app.live import notify
                     notify.left_behind(i, g[0]["name"], None, left)
+        elif k == "swap":                                          # another broker account for this quant (paper.move_account)
+            q = self.dep(a)
+            if q.get("moving"):
+                return
+            q["moving"] = True
+            to = list(self.accs)[a["to"]] if a["to"] is not None else next(x for x in self.accs if x != q["aid"])
+            last = self.sql("SELECT coalesce(max(id), 0) AS m FROM live_orders")[0]["m"]
+            i = self.sql("INSERT INTO live_commands (dep_id, kind, detail) VALUES (%s, 'swap_account', %s::jsonb) RETURNING id", q["id"], json.dumps({"account_id": to}))[0]["id"]
+            for _ in range(900):
+                await asyncio.sleep(0.2)
+                g = self.sql("SELECT status, result FROM live_commands WHERE id = %s", i)
+                if g and g[0]["status"] in ("done", "failed"):
+                    break
+            self.say("the swap:", g[0]["status"], g[0]["result"])
+            moved = CLK.now()                                       # (fills before that are in the notice already)
+            r = self.sql("SELECT account_id FROM live_deployments WHERE id = %s", q["id"])
+            if r and r[0]["account_id"] == to:
+                old = self.accs[q["aid"]]
+                q.setdefault("was", []).append((q["aid"], now))
+                q["aid"] = to
+                q["moving"] = False
+                if a.get("close"):                                   # the owner closes by hand what the notice says, a moment later
+                    left = self.sql("SELECT detail FROM live_orders WHERE id > %s AND dep_id = %s AND detail ? 'moved'", last, q["id"])
+                    await asyncio.sleep(a["close"])
+                    for o in old.book.values():                      # (as the notice says: its stop is cancelled first — the written cases close without it)
+                        if o.status == "open" and ":".join(o.tag.split(":")[:3]) in {x["detail"]["key"] for x in left}:
+                            o.status = "cancelled"
+                    for x in left:
+                        s, n = x["detail"]["tsym"], int(x["detail"]["closed"]) * (1 if x["detail"]["side"] == "B" else -1)
+                        old.sync()                                   # (its stop was hit first: only the rest is left to close)
+                        k = x["detail"]["key"].split(":")[2]
+                        n += sum(f[2] for f in old.fills if f[0] >= moved and f[1] == s and f[3].split(":")[0] == str(q["id"]) and f[3].split(":")[2:3] == [k]
+                                 and f[3].split(":")[1] in ("0", x["detail"]["key"].split(":")[1]) and not f[3].split(":")[3].startswith("in"))      # (not its next trade's)
+                        if n:
+                            self.say("by hand at the old account:", s, -n)
+                            old.by_hand(s, -n)
+            q["moving"] = False
         elif k == "square":
             self.sql("INSERT INTO live_commands (dep_id, kind, detail) SELECT id, 'square_leg', %s::jsonb FROM live_deployments WHERE id = %s",
                      json.dumps({"tno": a["tno"], "k": a["k"]}), self.dep(a)["id"])
@@ -998,12 +1153,33 @@ class Watch:
             for x in self.w.accs.values():
                 x.sync()
                 self.look(x)
+            self.unwatched()
+
+    def unwatched(self):
+        """every second: a held leg's stop rests at the broker or Lens watches it; its target / trailing stop too (case 10100644: watched by nobody
+        between a pause and its exit — the check at the day's end came too late)"""
+        from app.live import paper
+        w = self.w
+        for q in w.spec["deps"]:
+            d = paper.DEPS.get(q["id"])
+            ex, run = getattr(d, "exec", None), getattr(d, "last_run", None)
+            if ex is None or run is None:
+                continue
+            calm = w.open(q["mkt"]) and not w.down and not w.any_fault(60) and not getattr(ex.desk, "blocked", None)
+            legs = [(tno, k, L) for tno, tr in run._trs.items() for k, L in enumerate(tr["legs"]) if L["xg"] is None and (L["sl"] is not None or L["tp"] is not None)]
+            seen = {(int(z[0]), int(z[1])) for z in w.hub.bars.watch_state() if z[5]} if calm and legs else ()
+            for tno, k, L in legs:
+                DL, r = ex.desk.legs.get(f"{q['id']}:{tno}:{k}"), ex.real.get((tno, k))
+                on = calm and DL is not None and DL.qty and not DL.stuck and not DL.dead and r and (d.id, tno * 1000 + k) not in seen
+                at, tat = ex.desk.protected(r["key"]) if on else (True, True)
+                self.held(("alone", d.id, tno, k), on and (not at if L["sl"] is not None else False) or (on and ((L["tp"] is not None and not tat) or (L.get("trail") and L["sl"] is not None))),
+                          75, "its stop, target or trail is watched by nobody", f"{q['name']} trade {tno} leg {k + 1}: {DL.qty if DL is not None else 0} held")
 
     def sides(self, x, tsym):
         """the directions Lens's quants hold this contract in on this account"""
         out = set()
         for q in self.w.spec["deps"]:
-            if q["aid"] == x.aid:
+            if q["aid"] == x.aid or any(z[0] == x.aid for z in q.get("was", ())):
                 for g in q["legs"]:
                     if self.w.inst[g["i"]]["label"] == tsym:
                         out.add((1 if g["side"] == "buy" else -1))
@@ -1013,16 +1189,29 @@ class Watch:
         w = self.w
         for b in x.bad:
             w.wrong("order rules", b)
+        mg = w.spec.get("margin")
+        if mg:
+            _, naked = margin_need(w.con, x.net)
+            may = mg["naked"][list(w.accs).index(x.aid)]
+            for k, n in naked.items():
+                self.held(("naked", x.aid, k), mg.get("clean") and w.open(k[0]) and n > may.get(f"{k[0]}:{k[1]}", 0) + 1e-6, 4, "a sold leg without its cover",
+                          f"{k[0]} {k[1]}: {n:g} lots sold without the bought leg that covers them ({ {s: q for s, q in x.net.items() if q} })")
         for tsym in list(x.net):
             c = w.con[tsym]
             if not w.open(c["mkt"]):
                 continue
             net, d = x.net[tsym], self.sides(x, tsym)
             added = sum(a["q"] * c["lot"] for a in w.spec["acts"] if a["do"] == "add" and w.inst[a["i"]]["label"] == tsym and list(w.accs)[a["acc"]] == x.aid)
-            most = sum(q["lots"] * c["lot"] for q in w.spec["deps"] if q["aid"] == x.aid for g in q["legs"] if w.inst[g["i"]]["label"] == tsym)
+            most = sum(q["lots"] * c["lot"] * ((q["aid"] == x.aid) + any(z[0] == x.aid for z in q.get("was", ()))) for q in w.spec["deps"] for g in q["legs"] if w.inst[g["i"]]["label"] == tsym)
             if len(d) == 1:
                 dd = next(iter(d))
-                self.held(("opp", x.aid, tsym), dd * net < min(0, dd * added), 25 if not w.any_fault(60) else 60, "held the other way round",
+                late = getattr(w, "gone", {}).get(x.aid) or {}
+                late = sum(o.filled - late[o.oid] for o in x.book.values() if o.oid in late and o.tsym == tsym) if late and self.told("cancel its stop") else 0
+                loose, at = w.loose.get((x.aid, tsym)) or (0, 0)
+                late = max(late, loose)
+                self.held(("silent", x.aid, tsym), loose and not w.down and not self.told("cancel its stop") and not self.told("positions differ", "OTHER way", since=at),
+                          90 if not w.any_fault(60) else 150, "an exit filled after a close by hand and nobody was told", f"{tsym}: {net} at the broker")
+                self.held(("opp", x.aid, tsym), dd * net < min(0, dd * added) - late, 25 if not w.any_fault(60) else 60, "held the other way round",
                           f"{tsym}: {net} at the broker") if not self.told("other way", "opposite") else None
                 self.held(("more", x.aid, tsym), dd * net > most + max(0, dd * added), 5, "more than the quant's quantity", f"{tsym}: {net}, at most {most}")
                 # (a quant deleted while it held, and no other one left on this account: nobody looks after it, the alert says to cancel its stop)
@@ -1031,8 +1220,8 @@ class Watch:
                 stops = sum(o.qty - o.filled for o in x.book.values() if o.status == "open" and o.tsym == tsym and (1 if o.side == "B" else -1) == -dd
                             and o.tag.split(":")[0] not in theirs
                             and o.tag.split(":")[3:4] and o.tag.split(":")[3][:2] in ("sl", "tp"))
-                ok = not w.any_fault(60) and not w.down and self.signed(x)
-                self.held(("stops", x.aid, tsym), ok and stops > max(0, dd * net), 75, "stop orders cover more than is held",
+                ok = stops > max(0, dd * net) and not w.any_fault(60) and not w.down and self.signed(x)      # (the database is asked last: every second)
+                self.held(("stops", x.aid, tsym), ok, 75, "stop orders cover more than is held",
                           f"{tsym}: {stops} in stop / target orders, {net} held")
             self.zombie(x, tsym)
 
@@ -1058,9 +1247,14 @@ class Watch:
             w.wrong("the service stood still", f"{w.frozen:.0f} s waiting for the database in the event loop")
         for t, e in w.errors:
             w.wrong("an error inside the service", e)
+        if last:
+            self.swapped()
         if last and w.spec.get("expect"):
             self.expect(w.spec["expect"])
         for aid, x in w.accs.items():
+            if (w.spec.get("margin") or {}).get("clean"):
+                for t, tag, b in x.short:
+                    w.wrong("refused for margin: the legs in the wrong order", f"{tag} at {RealDT.fromtimestamp(t, IST):%H:%M:%S} needs {b:,.0f}")
             x.sync()
             row = w.sql("SELECT id, public ? 'halted' AS h FROM live_accounts WHERE id = %s", aid)
             gone = not row
@@ -1085,7 +1279,8 @@ class Watch:
                             if key.startswith(f"{q['id']}:"):
                                 sums[s] += n
                         for s, n in sums.items():
-                            if n and not x.hand[s] and w.open(mkt):
+                            # (any hand trade in it, also when they add up to nothing: case 64592, 10 closed by hand, later 10 sold by hand)
+                            if n and not any(f[1] == s and f[3] == "hand" for f in x.fills) and w.open(mkt):
                                 w.wrong("held after Stop", f"{q['name']} {s}: {n}")
                     continue
                 if not w.open(mkt) and not q.get("pos"):
@@ -1112,17 +1307,21 @@ class Watch:
                         DL = ex.desk.legs.get(f"{q['id']}:{tno}:{k}")
                         n = DL.qty if DL is not None else 0
                         done = L["xg"] is not None and L["xg"] < d.last_t - 1
-                        if done and n and not gone:
+                        if done and n and not gone and not (r and r.get("after") and self.told("does not take the exit")):      # (it covers a sold leg that stays: refused, said, and it goes last)
                             w.wrong("the exit did not happen", f"{q['name']} trade {tno} leg {k + 1} ({s}): {n} still counted, {x.net[s]} at the broker, "
                                                               f"state {r and r['state']}, {DL.stuck}")
                         if not done and L["xg"] is None and n and not gone and w.open(mkt) and (L["sl"] is not None or L["tp"] is not None):
-                            at, _ = ex.desk.protected(r["key"]) if r else (False, False)
+                            at, tat = ex.desk.protected(r["key"]) if r else (False, False)
                             seen = any(int(z[0]) == d.id and int(z[1]) == tno * 1000 + k and z[5] for z in w.hub.bars.watch_state())
                             if not at and not seen:
                                 w.wrong("held without a stop", f"{q['name']} trade {tno} leg {k + 1} ({s}): {n} held, no stop at the broker, not watched")
+                            elif not seen and ((L["tp"] is not None and not tat) or (L.get("trail") and L["sl"] is not None)):
+                                # (the stop rests, but its target / its trailing stop is Lens's to watch: case 10100644, a re-entry while paused)
+                                w.wrong("its target or trail is watched by nobody", f"{q['name']} trade {tno} leg {k + 1} ({s}): {n} held")
                             px = w.px(w.con[s]["i"])
                             dd = L["dir"]
-                            sl = DL.sl_level if DL.sl_level is not None else L["sl"]
+                            arm = d.armed.get((tno, k))                      # (the level Lens itself watches: from the traded price)
+                            sl = DL.sl_level if DL.sl_level is not None else arm["row"][4] if arm and arm["row"][4] == arm["row"][4] else L["sl"]
                             if sl is not None and px and dd * (px - sl) < -0.03 * sl:
                                 w.wrong("past its stop and still held", f"{q['name']} trade {tno} leg {k + 1} ({s}): stop {sl}, price {px}")
                 if st and st[0]["status"] == "stopping" and CLK.now() - (q.get("stopped_at") or CLK.now()) > 180 and w.open(mkt):
@@ -1134,15 +1333,79 @@ class Watch:
                     continue
                 own = sum(a["q"] * w.con[tsym]["lot"] for a in w.spec["acts"] if a["do"] == "add" and w.inst[a["i"]]["label"] == tsym and list(w.accs)[a["acc"]] == aid)
                 left = [q for q in w.spec["deps"] if q["aid"] == aid and (q.get("deleted") or q.get("stopped_at"))]
+                # the owner closed it by hand while signed out of Lens, then the broker's own resting stop / target filled too: nothing Lens could stop —
+                # it must have said so, and the difference must be exactly what those orders filled after the hand trade (10030284)
+                th = max((f[0] for f in x.fills if f[1] == tsym and f[3] == "hand"), default=None)
+                late = sum(f[2] for f in x.fills if th is not None and f[1] == tsym and f[0] >= th and (str(f[3]).split(":")[3:4] or [""])[0][:2] in ("sl", "tp"))
+                if late and x.net[tsym] - lens[tsym] == late and self.told("positions differ"):
+                    continue
+                # … or the hand trade and Lens's own exit met at the exchange (within 2 s — several quants held the contract in both directions): it must be SAID (10050259)
+                if any(f[1] == tsym and f[3] == "hand" and any(g[1] == tsym and 0 <= g[0] - f[0] <= 2 and (str(g[3]).split(":")[3:4] or [""])[0][:3] == "out" for g in x.fills)
+                       and self.told("positions differ", since=f[0]) for f in x.fills):
+                    continue
                 if x.net[tsym] != lens[tsym] + own and not own and not left and not self.told("lost", "in doubt", "not known"):
                     w.wrong("Lens's count is not the broker's", f"{tsym}: Lens {lens[tsym]}, broker {x.net[tsym]}")
                 if not lens[tsym] and x.net[tsym] and not own and not self.named(None, tsym) \
                         and not (left and self.told(f"{tsym}: Lens")):       # (its quant deleted while Lens was down: the difference is said)
                     w.wrong("held at the broker and Lens does not know", f"{tsym}: {x.net[tsym]}")
 
+    def swapped(self):
+        """a quant that changed its account: nothing more was sent for it to the old one, no stop of it rests there once it holds nothing, the Inbox names
+        what is to be closed by hand — and the row's lots, versions and trades go on"""
+        w = self.w
+        for q in w.spec["deps"]:
+            for aid, t in q.get("was", ()):
+                if aid == q["aid"]:
+                    continue
+                x = w.accs[aid]
+                for s in w.story if w.spec.get("expect") else ():                                # (its trade of before is no "trade without an order" on the new account)
+                    if "has no order at the broker" in s or "has no record of it at the broker" in s:
+                        w.wrong("a false alarm after the change", s[7:160])
+                        break
+                n = [a for a in x.acts if a[1] == "place" and a[0] > t + 160 and str(a[2]).startswith(f"{q['id']}:")]
+                if n:
+                    w.wrong("an order at the old account after the change", str(n[0]))
+                for o in x.book.values():
+                    if o.status == "open" and str(o.tag).startswith(f"{q['id']}:") and not x.net[o.tsym]:
+                        w.wrong("a stop left at the old account", f"{o.tsym} {o.tag}")
+
     def expect(self, e):
         """what a written case (world_named.py) must end with, beyond the rules"""
         w = self.w
+        if "swap" in e:                                          # {"moved": times, "inbox": notices to close by hand, "to": at least so many orders on the new one}
+            z = e["swap"]
+            q = w.spec["deps"][0]
+            if len(q.get("was", ())) != z.get("moved", 1):
+                w.wrong("the account was not changed", str(q.get("was")))
+            n = w.sql("SELECT title, body FROM lens_inbox WHERE kind = 'swap' AND (ref->>'dep')::bigint = %s", q["id"])
+            if "inbox" in z and len(n) != z["inbox"]:
+                w.wrong("Inbox: close by hand", f"{len(n)} notices, should be {z['inbox']}: {[x['title'] for x in n]}")
+            got = sum(1 for a in w.accs[q["aid"]].acts if a[1] == "place" and str(a[2]).startswith(f"{q['id']}:"))
+            if got < z.get("to", 0):
+                w.wrong("the quant did not trade on the new account", f"{got} orders")
+            # the profit of every trade is in the day's total: Lens's own booking (day_pnl) = entry and exit rows added up by the test
+            from app import inbox as ib
+            days = [r["day"] for r in w.sql("SELECT DISTINCT day FROM live_orders WHERE dep_id = %s AND kind IN ('exit', 'fill', 'squared') ORDER BY day", q["id"])]
+            c = w.free.pop() if w.free else w.connect()
+            pnl = [ib.day_pnl(c, {"dep": q["id"], "mode": "live", "settings": {}, "idx": "CRUDEOILM" if q["mkt"] == "MCX" else "NIFTY"}, d) for d in days]
+            c.commit()
+            w.free.append(c)
+            on = w.days[z.get("day", -1)].date()
+            for r in w.sql("SELECT day FROM live_orders WHERE dep_id = %s AND detail ? 'moved'", q["id"]):     # (the other rows: the database's own clock)
+                if r["day"] != on:
+                    w.wrong("booked on the wrong day", f"{r['day']}, should be {on}")
+            if "closed" in z and sum(p[1] for p in pnl) != z["closed"]:
+                w.wrong("closed legs in the day's profit", f"{pnl}, should be {z['closed']}")
+        for a, b, lo, hi in e.get("linked", ()):                   # leg b's first exit order lo … hi seconds after leg a's level was touched (or its exit sent by hand)
+            x = list(w.accs.values())[0]
+            part = lambda t, k: (t.split(":") + [""] * 4)[2] == str(k) and (t.split(":") + [""] * 4)[3][:2] in ("sl", "tp", "ou")   # noqa: E731
+            hit = [w.t0 + j[2] for j in w.spec["jumps"] if j[3] != 1]
+            ga = hit or [c[0] for c in x.acts if c[1] == "place" and part(str(c[2]), a) and str(c[2]).split(":")[3].startswith("out")]
+            gb = [c[0] for c in x.acts if c[1] == "place" and part(str(c[2]), b) and str(c[2]).split(":")[3].startswith("out")]
+            if not ga or not gb:
+                w.wrong("the linked leg", f"leg {a + 1} went out {len(ga)} times, leg {b + 1}'s exit was sent {len(gb)} times")
+            elif not lo <= gb[0] - ga[0] <= hi:
+                w.wrong("the linked leg went out at the wrong second", f"{gb[0] - ga[0]:.2f} s after the other one, should be {lo} – {hi}")
         for aid, x in w.accs.items():
             net = {s: n for s, n in x.net.items() if n}
             if e.get("flat") and net:
@@ -1169,7 +1432,239 @@ WINDOWS = {   # first minute, seconds, the market(s)
     "mcx_close": ("23:42:20", 860)}
 
 
+MIX = 10_000_000                                                     # from here on: + re-entries, adjustments, and everything pushed into the very second of an exit
+SWAPS = 5_000_000                                                    # a seed from here on = the case of (seed − this), and its quants change their broker account
+
+
+HEDGE = 20_000_000                                                   # from here on: the shapes of real option quants on an account with just enough margin
+RUSH = 30_000_000                                                    # from here on: the same, and something happens while the legs are going in or out
+
+
 def spec_of(seed):
+    if seed >= RUSH:
+        return rushed(seed)
+    if seed >= HEDGE:
+        return hedged(seed)
+    if seed >= MIX:
+        return mixed(seed)
+    if seed < SWAPS:
+        return case_of(seed)
+    s, r = case_of(seed - SWAPS), random.Random(seed)
+    s["seed"] = seed
+    if len(s["accounts"]) < 2:
+        s["accounts"].append({"broker": r.choice(["shoonya", "flattrade"]), "id": "W1"})
+    s["acts"] = [a for a in s["acts"] if a["do"] not in ("add", "remove", "delete", "hand", "part")]      # (the owner's only hand trades: closing what was left)
+    for q in r.sample(range(len(s["deps"])), r.randint(1, len(s["deps"]))):
+        for _ in range(r.choice([1, 1, 2])):
+            d = r.randrange(len(s["days"]))
+            s["acts"].append({"day": d, "at": round(r.uniform(15, s["calm"][d] - 60), 1), "do": "swap", "dep": q, "to": None, "close": round(r.uniform(2, 60), 1)})
+    return s
+
+
+def mixed(seed):
+    """owner 2026-12-30 ("what if multiple exits are triggered in the same second"): the case of (seed − MIX) with legs that re-enter, adjustments that close a
+    leg and open another, and the price, the owner and restarts all in the second an exit is decided"""
+    s, r = case_of(seed - MIX), random.Random(seed)
+    s["seed"] = seed
+    for q in s["deps"]:
+        op = 555 if q["mkt"] == "NSE" else 540
+        for g in q["legs"]:
+            if (g["sl"] or g["tp"]) and r.random() < 0.5:
+                g["re"] = r.randint(1, 3)
+        free = [i for i in OPTS[q["mkt"]] if i not in {g["i"] for g in q["legs"]}]
+        n, extra = len(q["legs"]), bool(free) and r.random() < 0.6
+        if extra:
+            q["legs"].append({"i": r.choice(free), "side": r.choice(["buy", "sell"]), "sl": r.choice([10, 18]), "tp": None, "adj": True})
+        for j, dd in enumerate(s["days"]):
+            t = RealDT.fromisoformat(dd)
+            t0 = t.hour * 3600 + t.minute * 60 + t.second
+            day = q["plan"][t.date().isoformat()]
+            top = (t0 + s["calm"][j]) // 60 - op
+            if day["in"] and top > day["in"][0] + 2 and r.random() < 0.7:
+                day["adj"] = [[r.randint(day["in"][0] + 1, top - 1), r.choice([None, 0, n - 1]), n if extra else None]]
+            at = sorted({g for g in day["out"]} | {x[0] for x in day.get("adj", ())})
+            for g in at:
+                sec = (op + g + 1) * 60 - t0
+                if not 30 < sec < s["calm"][j] or r.random() < 0.25:
+                    continue
+                for _ in range(r.randint(1, 3)):
+                    s["jumps"].append([j, r.choice(q["legs"])["i"], sec + r.uniform(-0.8, 0.8), r.choice([0.75, 0.85, 0.93, 1.08, 1.2, 1.35])])
+                dep = s["deps"].index(q)
+                for _ in range(r.choice([0, 1, 1, 2])):
+                    k = r.choice(["square", "square", "stop", "hand", "restart", "fault", "fault", "pause"])
+                    a = {"day": j, "at": round(sec + r.uniform(-0.8, 0.8), 2), "do": k}
+                    if k == "fault":
+                        f = r.choice(["thin", "empty", "lost", "slow", "refuse", "book", "posbook"])
+                        a.update(kind=f, secs=r.choice([1, 3, 10]), v=2, who=r.choice(q["legs"])["i"] if f in ("empty", "thin") else q["acc"])
+                    elif k == "restart":
+                        a["secs"] = r.choice([2, 6, 20])
+                    elif k == "hand":
+                        a.update(acc=q["acc"], i=r.choice(q["legs"])["i"])
+                    else:
+                        a["dep"] = dep
+                        if k == "square":
+                            a.update(tno=1, k=r.randrange(len(q["legs"])))
+                        if k == "pause":
+                            s["acts"].append({"day": j, "at": round(sec + 40, 1), "do": "run", "dep": dep})
+                    s["acts"].append(a)
+    return s
+
+
+SHAPES = {   # (strike, side) …; cover = every sold leg is covered by a bought one
+    "buy CE": [("cA", 1)], "buy PE": [("pA", 1)], "sell CE": [("cO", -1)], "sell PE": [("pO", -1)],
+    "straddle buy": [("cA", 1), ("pA", 1)], "strangle buy": [("cO", 1), ("pO", 1)], "straddle sell": [("cA", -1), ("pA", -1)], "strangle sell": [("cO", -1), ("pO", -1)],
+    "call credit spread": [("cA", -1), ("cF", 1)], "put credit spread": [("pA", -1), ("pF", 1)], "call debit spread": [("cA", 1), ("cO", -1)],
+    "put debit spread": [("pA", 1), ("pO", -1)], "iron condor": [("cO", -1), ("pO", -1), ("cF", 1), ("pF", 1)],
+    "iron butterfly": [("cA", -1), ("pA", -1), ("cF", 1), ("pF", 1)], "CE bought, PE sold": [("cO", 1), ("pO", -1)],
+}
+
+
+def cash_of(s):
+    """the margin each account needs for all its quants at once (each with its cover), and the sold lots that have none by design"""
+    con = {n: {"mkt": mkt, "lot": lot, "base": base, "cp": cp} for n, _, _, _, mkt, lot, _, _, base, _, cp in CONTRACTS + MORE}
+    names, cash, naked = list(con), [0.0] * len(s["accounts"]), [collections.Counter() for _ in s["accounts"]]
+    for q in s["deps"]:
+        net = collections.Counter()
+        for g in q["legs"]:
+            net[names[g["i"]]] += (1 if g["side"] == "buy" else -1) * q["lots"] * con[names[g["i"]]]["lot"]
+        a, n = margin_need(con, net)
+        cash[q["acc"]] += a
+        for k, v in n.items():
+            naked[q["acc"]][f"{k[0]}:{k[1]}"] += v
+    return [round(c * 1.06) for c in cash], [dict(n) for n in naked]
+
+
+def hedged(seed):
+    """owner 2026-12-31 ("CE or PE, bidirectional, legs, re-entry legs, buy after selling to reduce the margin, several legs entered at the same time, BTST, overnight
+    positional … it must survive every situation"): the case of (seed − HEDGE) with its quants replaced by real option shapes of 1 – 4 legs written down in any order,
+    on an account that has just enough money for them WITH their cover: a sold leg sent before its bought one, or a bought one sold back first, is refused for margin.
+    clean (half of them): the covering legs have no stop / target of their own and nobody touches them by hand, so any refusal for margin is Lens's own mistake"""
+    s, r = case_of(seed - HEDGE), random.Random(seed)
+    s["seed"] = seed
+    clean = r.random() < 0.6
+    s["deps"] = s["deps"][:3]
+    for q in s["deps"]:
+        name = r.choices(list(SHAPES), [3, 3, 1, 1, 3, 3, 3, 3, 4, 4, 3, 3, 7, 5, 2])[0]
+        shape = [(k, d) for k, d in SHAPES[name]]
+        r.shuffle(shape)
+        both = {k[0] for k, d in shape if d < 0} & {k[0] for k, d in shape if d > 0}
+        q["shape"], q["legs"] = name, []
+        for k, d in shape:
+            cover = d > 0 and k[0] in both
+            g = {"i": STRIKES[q["mkt"]][k], "side": "buy" if d > 0 else "sell", "sl": r.choice([12, 18, 25, 40]) if r.random() < 0.85 else None,
+                 "tp": r.choice([15, 25, 50]) if r.random() < 0.3 else None, "cover": cover}
+            if cover and (clean or r.random() < 0.5):
+                g["sl"] = g["tp"] = None
+            if g["sl"] and r.random() < 0.3:
+                g["trail"] = {"x": 3, "y": 1.5}
+            if (g["sl"] or g["tp"]) and r.random() < 0.35:
+                g["re"] = r.randint(1, 3)
+            q["legs"].append(g)
+        q["lots"] = min(q["lots"], 80 if len(q["legs"]) > 2 else 200)
+        free = [n for n, g in enumerate(q["legs"]) if not (clean and g["cover"])]
+        q["free"] = free
+        for j, dd in enumerate(s["days"]):
+            t = RealDT.fromisoformat(dd)
+            t0 = t.hour * 3600 + t.minute * 60 + t.second
+            op = 555 if q["mkt"] == "NSE" else 540
+            day = q["plan"][t.date().isoformat()]
+            top = (t0 + s["calm"][j]) // 60 - op
+            if free and day["in"] and top > day["in"][0] + 2 and r.random() < 0.3:
+                day["adj"] = [[r.randint(day["in"][0] + 1, top - 1), r.choice(free), None]]
+            for g in day["out"]:                                     # the price, the owner, a restart or a fault in the very second of the exit of all legs
+                sec = (op + g + 1) * 60 - t0
+                if not 30 < sec < s["calm"][j] or r.random() < 0.5:
+                    continue
+                for _ in range(r.randint(0, 2)):
+                    s["jumps"].append([j, r.choice(q["legs"])["i"], sec + r.uniform(-0.8, 0.8), r.choice([0.75, 0.85, 0.93, 1.08, 1.2, 1.35])])
+                if r.random() < 0.5:
+                    k = r.choice(["square", "stop", "restart", "fault", "fault"])
+                    a = {"day": j, "at": round(sec + r.uniform(-0.8, 0.8), 2), "do": k}
+                    if k == "fault":
+                        f = r.choice(["thin", "empty", "lost", "slow", "refuse", "book", "posbook", "net"])
+                        a.update(kind=f, secs=r.choice([1, 3, 10, 40]), v=2, who=r.choice(q["legs"])["i"] if f in ("empty", "thin") else q["acc"])
+                    elif k == "restart":
+                        a["secs"] = r.choice([2, 6, 20])
+                    else:
+                        a["dep"] = s["deps"].index(q)
+                        if k == "square":
+                            if not free:
+                                continue
+                            a.update(tno=1, k=r.choice(free))
+                    s["acts"].append(a)
+    acts = []
+    for a in s["acts"]:                                              # the owner's and the faults of the base case: on the legs there are now
+        if a.get("dep") is not None:
+            if a["dep"] >= len(s["deps"]):
+                continue
+            q = s["deps"][a["dep"]]
+            if a["do"] == "square" and a["k"] not in q["free"]:
+                if not q["free"]:
+                    continue
+                a["k"] = r.choice(q["free"])
+        if a["do"] == "add" or a["do"] == "fault" and a["kind"] in ("step", "build") and a["who"] >= len(s["deps"]):
+            continue
+        if a["do"] in ("hand", "part", "nostop"):
+            pool = [q["legs"][n]["i"] for q in s["deps"] if q["acc"] == a["acc"] for n in q["free"]]
+            if clean:                                                # (another quant may hold it as its cover)
+                pool = [i for i in pool if not any(g["i"] == i and g["cover"] for q in s["deps"] for g in q["legs"])]
+            if not pool:
+                continue
+            a["i"] = r.choice(pool)
+        if a["do"] == "fault" and a["kind"] in ("empty", "thin", "still"):
+            a["who"] = r.choice([g["i"] for q in s["deps"] for g in q["legs"]])
+        acts.append(a)
+    s["acts"] = acts
+    used = {g["i"] for q in s["deps"] for g in q["legs"]}
+    s["jumps"] = [x if x[1] in used else [x[0], r.choice(sorted(used)), *x[2:]] for x in s["jumps"]]
+    cash, naked = cash_of(s)
+    s["margin"] = {"cash": cash, "naked": naked, "clean": clean, "strict": r.random() < 0.3, "late": r.random() < 0.4}
+    return s
+
+
+def rushed(seed):
+    """2026-12-31, after cases 20140449 (Stop in the second the last sold leg filled) and 20102822 (Stop while signed out, then the sign-in): the option shapes of
+    hedged, and Stop / Square off / Pause / an edit / a restart / Stop all orders / a sign-out / a fault within the seconds in which the legs go in or out"""
+    s, r = hedged(seed - RUSH + HEDGE), random.Random(seed)
+    s["seed"] = seed
+    s["acts"] = [a for a in s["acts"] if r.random() < 0.3]
+    for n, q in enumerate(s["deps"]):
+        op = 555 if q["mkt"] == "NSE" else 540
+        for j, dd in enumerate(s["days"]):
+            t = RealDT.fromisoformat(dd)
+            t0, day = t.hour * 3600 + t.minute * 60 + t.second, q["plan"][t.date().isoformat()]
+            for g in day["in"] + day["out"]:
+                sec = (op + g + 1) * 60 - t0
+                if not 30 < sec < s["calm"][j] - 5 or r.random() < 0.4:
+                    continue
+                for _ in range(r.choice([1, 1, 2, 3])):
+                    at = round(sec + r.uniform(-1.5, 6.0), 2)
+                    k = r.choices(["stop", "square", "pause", "edit", "restart", "halt", "signout", "fault"], [6, 3, 2, 2, 4, 3, 3, 4])[0]
+                    a = {"day": j, "at": at, "do": k}
+                    end = min(s["calm"][j], at + r.choice([1.0, 3.0, 8.0, 30.0, 75.0]))
+                    if k in ("stop", "square", "pause", "edit"):
+                        a["dep"] = n
+                        if k == "square":
+                            if not q["free"]:
+                                continue
+                            a.update(tno=1, k=r.choice(q["free"]))
+                        if k == "pause":
+                            s["acts"].append({"day": j, "at": round(end, 2), "do": "run", "dep": n})
+                    elif k == "restart":
+                        a["secs"] = r.choice([2, 6, 20])
+                    elif k in ("halt", "signout"):
+                        a["acc"] = q["acc"]
+                        s["acts"].append({"day": j, "at": round(end, 2), "do": "unhalt" if k == "halt" else "signin", "acc": q["acc"]})
+                        if r.random() < 0.5:                         # … and Stop while nothing can be sent
+                            s["acts"].append({"day": j, "at": round(r.uniform(at, end), 2), "do": "stop", "dep": n})
+                    else:
+                        f = r.choice(["refuse", "lost", "slow", "later", "net", "book", "posbook", "thin", "lag", "rate"])
+                        a.update(kind=f, secs=r.choice([1, 3, 10, 40]), v=2, who=r.choice(q["legs"])["i"] if f == "thin" else q["acc"])
+                    s["acts"].append(a)
+    return s
+
+
+def case_of(seed):
     """a seed → a case"""
     r = random.Random(seed)
     kind = r.choices(["open", "mcx_open", "mid", "evening", "nse_close", "mcx_close", "night"], [18, 8, 26, 14, 14, 10, 10])[0]
@@ -1377,9 +1872,9 @@ def main():
     from app import inbox, users
     from app import fyers
     from app.engine import runner
-    from app.live import accounts, hub, instruments, paper
+    from app.live import accounts, hub, instruments, paper, pfwatch
     todo = [fyers.SCRIPTS_MIGRATE]
-    for part in (db.SCHEMA, fyers.SCRIPTS_SCHEMA, users.SCHEMA, runner.SCHEMA, instruments.SCHEMA, accounts.SCHEMA, hub.SCHEMA, paper.SCHEMA, inbox.SCHEMA):
+    for part in (db.SCHEMA, fyers.SCRIPTS_SCHEMA, users.SCHEMA, runner.SCHEMA, instruments.SCHEMA, accounts.SCHEMA, hub.SCHEMA, paper.SCHEMA, pfwatch.SCHEMA, inbox.SCHEMA):
         todo += [part] if "$$" in part else [x.strip() for x in re.sub(r"--[^\n]*", "", part).split(";") if x.strip()]
     with psycopg.connect(url, autocommit=True) as c:              # an empty database: a table may point at one made further down
         while todo:

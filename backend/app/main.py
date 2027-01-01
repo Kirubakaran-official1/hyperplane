@@ -1662,14 +1662,14 @@ async def _helpdesk_body_cap(request: Request, call_next):
 LENS_API = os.environ.get("LENS_API_URL", "http://lens-api:8000")
 
 
-def _lens(path, method="GET", body=None, who=""):
+def _lens(path, method="GET", body=None, who="", timeout=8):
     key = os.environ.get("LENS_ADMIN_KEY", "")
     if len(key) < 32:
         raise HTTPException(503, "Lens is not set up on this server yet (bash lens/deploy/setup.sh)")
     req = urllib.request.Request(LENS_API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"x-lens-admin-key": key, "x-lens": "1", "x-hp-admin": who, "content-type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -1678,6 +1678,8 @@ def _lens(path, method="GET", body=None, who=""):
             d = None
         if isinstance(d, list) and d and isinstance(d[0], dict):            # a form check: the first problem, in words
             d = f"{'.'.join(str(x) for x in d[0].get('loc', [])[1:])}: {d[0].get('msg', '')}".strip(": ")
+        if isinstance(d, dict) and d.get("code") == "confirm":              # Lens asks back first (a vendor switched off …): the page shows it and sends `sure`
+            return {"confirm": str(d.get("message") or "Are you sure?")}
         raise HTTPException(e.code if e.code < 500 else 502, d if isinstance(d, str) else "Lens answered with an error")
     except (urllib.error.URLError, OSError, ValueError):
         raise HTTPException(503, "Lens is not running right now — Hyperplane is not affected")
@@ -1710,7 +1712,7 @@ def lens_live_minutes(day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}
 
 
 class LensPrimaryIn(BaseModel):
-    primary: str = Field(pattern="^(fyers|dhan)$")
+    primary: str = Field(pattern="^(fyers|dhan|upstox)$")
 
 
 @app.post("/api/admin/lens/live/primary")
@@ -1791,6 +1793,49 @@ def lens_dhan_post(action: str, body: dict = Body(default={}), user=Depends(admi
     if action not in LENS_DHAN_POST:
         raise HTTPException(404, "Not found")
     return _lens(f"/internal/admin/dhan/{action}", "POST", body, who=user["name"])
+
+
+# Upstox, the third data vendor, and the on / off switch of every vendor (Lens, 2027-01-01); the tokens never come back
+LENS_UPSTOX_POST = {"settings", "token", "token-remove", "connect", "link", "check", "remove"}
+
+
+@app.get("/api/admin/lens/upstox")
+def lens_upstox_status(user=Depends(admin_user)):
+    return _lens("/internal/admin/upstox")
+
+
+@app.post("/api/admin/lens/upstox/{action}")
+def lens_upstox_post(action: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if action in ("verify", "fill"):
+        return _lens(f"/internal/admin/upstox/job/{action}", "POST", body, who=user["name"])
+    if action not in LENS_UPSTOX_POST:
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/upstox/{action}", "POST", body, who=user["name"], timeout=90)       # (it asks Upstox up to eight things)
+
+
+# Delta Exchange (2027-01-01): its data console, the rupee rate and the key check
+@app.get("/api/admin/lens/delta")
+def lens_delta_status(user=Depends(admin_user)):
+    return _lens("/internal/admin/delta")
+
+
+@app.post("/api/admin/lens/delta/{action}")
+def lens_delta_post(action: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if action not in ("settings", "check", "load"):
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/delta/{action}", "POST", body, who=user["name"], timeout=90)
+
+
+@app.get("/api/admin/lens/vendors")
+def lens_vendors(user=Depends(admin_user)):
+    return _lens("/internal/admin/vendors")
+
+
+@app.post("/api/admin/lens/vendors/{vendor}")
+def lens_vendor_set(vendor: str, body: dict = Body(default={}), user=Depends(admin_user)):
+    if vendor not in ("fyers", "dhan", "upstox"):
+        raise HTTPException(404, "Not found")
+    return _lens(f"/internal/admin/vendors/{vendor}", "POST", body, who=user["name"])
 
 
 # the script list (Lens): indices + F&O stocks — refresh from Fyers' public lists, a stock's options on / off, a spot-only stock added

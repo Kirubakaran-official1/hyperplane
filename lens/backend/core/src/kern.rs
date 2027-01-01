@@ -12,7 +12,7 @@ use crate::nat::{Native, Opened};
 use crate::pyf::{py_floordiv, py_max};
 use std::panic;
 
-pub const LF: usize = 35;
+pub const LF: usize = 36;
 const NM0: i64 = 375; // the NSE day (09:15 … 15:29); a market's own day length comes in the header (round 58: MCX 895)
 
 // the leg row
@@ -52,6 +52,7 @@ const BIG: f64 = 1.0e12;
 pub const BIG_DAY: f64 = BIG;
 const RE: usize = 24;
 const TICK: usize = 33; // the contract's price step (0 = 5 paise, NSE) — round 58: MCX contracts have their own
+const XT: usize = 35; // (2026-12-31) the step inside its minute the leg closed at (0 – 2), −1 not known: by its reason (sim.next_step)
 const LOWF: usize = 34; // 1: the contract walks a minute low first (a PE) — Quantman's minute: the index open → high → low → close
 
 const W_ABSENT: f64 = 2.0;
@@ -133,6 +134,7 @@ const F_SL_TRAILS: i32 = 18;
 /// minute, v = fill minute; a = 0 starts a new trade) · 4 a held leg's next day (a = row) · 5 had today no options at all? (and forget it)
 pub type Cb = extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32) -> i32;
 
+#[derive(Clone, Copy)]
 enum Node {
     Const(f64),
     Num(f64, u8), // a knob's number (Case.boxed): its place among the case's
@@ -140,8 +142,10 @@ enum Node {
     Clock,
     Leg(i64, i32),
     Math(i32),
+    Bit(usize), // (2026-12-27) a Signal inside a condition that also reads a leg: its condition array, read as 1 / 0
 }
 
+#[derive(Clone)]
 struct Term {
     op: i32,
     join: i32,
@@ -158,6 +162,16 @@ struct Cond {
     arr_nc: usize,
     slot: usize,
     terms: Vec<Term>,
+}
+
+impl Cond {
+    /// the Signals its terms read (Node::Bit): their pointers' places
+    fn sig_ptrs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.terms.iter().flat_map(|t| t.left.iter().chain(&t.right)).filter_map(|n| match *n {
+            Node::Bit(p) => Some(p),
+            _ => None,
+        })
+    }
 }
 
 struct Adj {
@@ -195,7 +209,46 @@ pub(crate) struct Case {
     ttp_n: i32,
 }
 
+/// one row of a mutation candidate's Exit when that reads a leg (sweep.rs Mix, 2026-12-30): a row of the template — the person's own, or a time of
+/// day (its place there, its comparison; −1 as it is) — or an added indicator row, ready as bits (its pointer's place)
+pub(crate) enum ExRow {
+    Own(usize, i32),
+    Bits(usize),
+}
+
 impl Case {
+    /// (2026-12-30, the genetic mutation) this candidate's Exit reads no leg: a bitset like every other one, at places at and at + 1 (the
+    /// second with the clock a minute earlier)
+    pub(crate) fn exit_bits(&mut self, at: usize) {
+        self.exit = Cond { kind: 1, clock: true, arr: at, nc: true, arr_nc: at + 1, slot: 0, terms: Vec::new() };
+    }
+    pub(crate) fn exit_none(&mut self) {
+        self.exit = Cond { kind: 0, clock: false, arr: 0, nc: false, arr_nc: 0, slot: 0, terms: Vec::new() };
+    }
+    /// … it reads a leg: worked out minute by minute from its rows (joins: before each row after the first, 1 = OR), as the template's is
+    pub(crate) fn exit_rows(&mut self, rows: &[ExRow], joins: &[u8], clock: bool) -> Result<(), i32> {
+        if rows.len() > self.maxt || self.exit.kind != 2 {
+            return Err(-3);
+        }
+        let mut terms = Vec::with_capacity(rows.len());
+        for (k, r) in rows.iter().enumerate() {
+            let join = if k == 0 { 0 } else { (joins[k - 1] != 0) as i32 };
+            terms.push(match *r {
+                ExRow::Own(j, op) => {
+                    let mut t = self.exit.terms.get(j).ok_or(-3)?.clone();
+                    t.join = join;
+                    if op >= 0 {
+                        t.op = op;
+                    }
+                    t
+                }
+                ExRow::Bits(p) => Term { op: 5, join, left: vec![Node::Bit(p)], right: Vec::new(), num: 0 },
+            });
+        }
+        self.exit.terms = terms;
+        self.exit.clock = clock;
+        Ok(())
+    }
     /// adjustment k may be asked (Case.asked): its condition is one bitset, its clock copy (if it reads the clock) another
     pub(crate) fn askable(&self, k: usize) -> bool {
         let a = &self.adjs[k];
@@ -218,7 +271,9 @@ impl Case {
     /// pointer j of this case is read outside a trade's own minutes too — the entry search, the entry read a minute earlier, the "another
     /// entry while waiting" check (the sweep's "same output" check compares such a condition whole)
     pub(crate) fn reads_all_day(&self, j: usize) -> bool {
+        // (a touched adjustment reads its Signals a minute earlier than the trade's own minutes: compared whole)
         self.own == j as i64 || self.entry_nc == j as i64 || self.entries.contains(&j)
+            || self.adjs.iter().any(|a| a.cond.kind == 3 && a.cond.sig_ptrs().any(|p| p == j))
     }
 }
 
@@ -284,6 +339,7 @@ impl<'a> Rd<'a> {
                 3 => Node::Clock,
                 4 => Node::Leg(a as i64, b as i32),
                 5 => Node::Math(a as i32),
+                6 => Node::Bit(a as usize),
                 _ => return Err(-3),
             });
         }
@@ -383,6 +439,9 @@ struct K<'a> {
     bx: std::cell::UnsafeCell<crate::bits::Range>, // (Case.boxed) the ranges this trade's numbers may move in with the same answers so far
     adj_at: i64,        // the last global minute its adjustments were asked at
     ask: Option<Reads>, // (2026-12-25) the minutes this trade asked for an exit / a new entry (run_days, trades remembered); None: not noted
+    now: bool,          // (2027-01-01) an adjustment's new leg at the signal's price ("Immediate"), not a step later (sim.Run.adj_now)
+    ticks: bool,        // (2026-12-31) Quantman's four steps a minute (sim.Run.ticks): backtests filled at the signal
+    start: i64,         // the day's first signal minute (the run's start)
     nm: i64, // minutes in this market's day                 // manage(): the last minute it looked at (the sweep's "same output" check reads the minutes m0 … last_u)
 }
 
@@ -483,6 +542,111 @@ impl<'a> K<'a> {
         }
     }
 
+    /// sim.FIELD: the price at step j inside a minute — its open, then along the index the high, the low (a PE's low first)
+    fn step_px(&self, i: usize, u: i64, j: i64) -> f64 {
+        let f = if self.g(i, LOWF) != 0.0 { [0, 2, 1][j as usize] } else { j as usize };
+        let v = self.px(i, u, f);
+        if !v.is_nan() { v as f64 } else if u == 0 { self.price(i, 0, 0) } else { self.price(i, u - 1, 3) }
+    }
+
+    /// sim.Run.cond_step: a condition at a step inside minute u — bits / arrays of the last closed minute i = u − 1, a leg's numbers at the
+    /// step's first price; a crossing comes at a close only
+    fn cond_step(&self, c: &Cond, i: usize, u: i64) -> bool {
+        match c.kind {
+            0 => return false,
+            1 => return unsafe { on(self.ptrs[c.arr], i, self.bits) },
+            _ => {}
+        }
+        let mut cur = false;
+        for (k, t) in c.terms.iter().enumerate() {
+            let v = match t.op {
+                7 | 8 => false,
+                9 => true,
+                10 => false,
+                _ => {
+                    let a = self.eval_at(&t.left, i, u, false, 0);
+                    let b = self.eval_at(&t.right, i, u, false, 0);
+                    let v = !a.is_nan() && !b.is_nan() && match t.op {
+                        0 => a > b,
+                        1 => a < b,
+                        2 => a >= b,
+                        3 => a <= b,
+                        4 => (a - b).abs() < 1e-9,
+                        5 => a >= 0.5,
+                        _ => a < 0.5,
+                    };
+                    if t.num != 0 && self.case.boxed {
+                        self.heard(t, a, b, v);
+                    }
+                    v
+                }
+            };
+            cur = if k == 0 { v } else if t.join == 0 { cur && v } else { cur || v };
+        }
+        cur
+    }
+
+    /// sim.Run.early: right after a leg opened in minute u, at the next step j — Exit when (leave), then the adjustments that only close legs
+    /// → did Exit when close the trade
+    fn early(&mut self, u: i64, j: i64, leave: bool) -> bool {
+        let case = self.case;
+        let gi = (self.di * self.nm + u - 1) as usize;
+        if leave && self.any_open() {
+            if let Some(r) = self.ask.as_mut() {
+                r.exit(gi as u32);
+            }
+            if self.cond_step(&case.exit, gi, u) {
+                for i in 0..self.n {
+                    if self.open(i) {
+                        let p = self.step_px(i, u, j);
+                        self.close(i, p, u, R_EXIT);
+                        self.s(i, XT, j as f64);
+                    }
+                }
+                return true;
+            }
+        }
+        self.adj_at = gi as i64;
+        for (k, a) in case.adjs.iter().enumerate() {
+            if unsafe { *self.done.add(k) != 0 } || a.cond.kind == 3 || a.actions.iter().any(|&(w, _)| w != 0)
+                || !a.actions.iter().any(|&(_, no)| { let r = self.by(no); r >= 0 && self.open(r as usize) })
+                || !self.cond_step(&a.cond, gi, u)
+                || (a.gate >= 0 && !unsafe { on(self.ptrs[a.gate as usize], gi, self.bits) })
+            {
+                continue;
+            }
+            unsafe { *self.done.add(k) = 1 };
+            if k < 32 && case.asked >> k & 1 != 0 {
+                let clk = self.by_clock(&a.cond, gi, u);
+                if let Some(r) = self.ask.as_mut() {
+                    self.evs.push(Step { at: gi as u32, k: k as u32, clk, rd: std::mem::take(r) });
+                }
+            }
+            for &(_, no) in &a.actions {
+                let row = self.by(no);
+                if row >= 0 && self.open(row as usize) {
+                    let p = self.step_px(row as usize, u, j);
+                    self.close(row as usize, p, u, R_ADJ + k as f64);
+                    self.s(row as usize, XT, j as f64);
+                }
+            }
+        }
+        false
+    }
+
+    /// a closed leg whose re-entry is due at this minute's close (sim.Run.comes_back; its wait not begun yet)
+    fn comes_back(&self, i: usize) -> bool {
+        if self.g(i, RE_HAS) == 0.0 || self.g(i, RE_LEFT) <= 0.0 || self.g(i, WAIT) != W_ABSENT {
+            return false;
+        }
+        let r = self.g(i, REASON);
+        match self.g(i, RE_AFTER) as i32 {
+            0 => r == R_SL || r == R_TSL,
+            1 => r == R_TP,
+            _ => r == R_SL || r == R_TSL || r == R_TP,
+        }
+    }
+
     /// sim.Run.fill
     fn fill(&self, i: usize, u: i64, at_open: bool) -> f64 {
         if self.at_signal && u > 0 && !at_open {
@@ -494,6 +658,7 @@ impl<'a> K<'a> {
 
     /// sim.Run.close
     fn close(&self, i: usize, px: f64, u: i64, why: f64) {
+        self.s(i, XT, -1.0);
         let d = self.g(i, DIR);
         let fill = px * (1.0 - d * self.slip);
         self.s(i, OPEN, 0.0);
@@ -577,6 +742,12 @@ impl<'a> K<'a> {
                         self.close(i, e[3], u, R_TP);
                     } else if e[2] == 5.0 {
                         self.close(i, e[3], u, R_MAN);
+                    } else if e[2] >= 10.0 {
+                        // Lens Live: closed by adjustment kind − 10, right after another leg was out (paper.linked; 2027-01-01)
+                        self.close(i, e[3], u, R_ADJ + e[2] - 10.0);
+                        if ((e[2] - 10.0) as usize) < self.case.adjs.len() {
+                            unsafe { *self.done.add((e[2] - 10.0) as usize) = 1 };
+                        }
                     }
                 }
             }
@@ -594,6 +765,27 @@ impl<'a> K<'a> {
             if o.is_nan() {
                 continue;
             }
+            let (s0, t0) = (self.g(i, SL), self.g(i, TP));
+            self.leg_stops(i, u, o);
+            // past its level at the minute's first price already: closed at that step (Quantman's :14), not at the low / high
+            if self.ticks && !self.open(i) {
+                let up = self.g(i, DIR) == 1.0;
+                let past = if self.g(i, REASON) == R_TP {
+                    if up { o >= t0 as f32 } else { o <= t0 as f32 }
+                } else {
+                    !s0.is_nan() && if up { o <= s0 as f32 } else { o >= s0 as f32 }
+                };
+                if past {
+                    self.s(i, XT, 0.0);
+                }
+            }
+        }
+    }
+
+    /// sim.Run.leg_stops: stops for one open leg (o = its minute's open)
+    #[inline]
+    fn leg_stops(&self, i: usize, u: i64, o: f32) {
+        {
             let (h, l) = (self.px(i, u, 1), self.px(i, u, 2));
             let gap = !self.at_signal || (u == 0 && (self.g(i, EG) as i64) < self.di * self.nm);
             // owner 2026-12-02: Quantman's minute = the index open → high → low → close (a PE low first). The leg's favourable extreme first
@@ -613,7 +805,7 @@ impl<'a> K<'a> {
                         o as f64
                     };
                     self.close(i, p, u, R_TP);
-                    continue;
+                    return;
                 }
                 if self.g(i, TRAIL) != 0.0 {
                     self.trail(i, u);
@@ -655,11 +847,6 @@ impl<'a> K<'a> {
             money += self.g(i, ENTRY) * self.g(i, QTY);
         }
         (pnl, pts, money)
-    }
-
-    /// sim.Run.leg_value
-    fn leg_value(&self, no: i64, field: i32, u: i64) -> f64 {
-        self.leg_value_at(no, field, u, 3)
     }
 
     /// sim.Run.leg_value(…, at): the leg's number at the minute's close (3), low (2) or high (1)
@@ -706,22 +893,29 @@ impl<'a> K<'a> {
     }
 
     #[inline(always)]
-    fn leaf(&self, nd: &Node, i: usize, u: i64, noclk: bool) -> f64 {
+    fn leaf(&self, nd: &Node, i: usize, u: i64, noclk: bool, at: usize) -> f64 {
         match *nd {
             Node::Const(v) | Node::Num(v, _) => v,
             Node::Arr(p) => unsafe { *(self.ptrs[p] as *const f64).add(i) },
-            Node::Clock => ((i as i64 % self.nm) + 1) as f64 - if noclk { 1.0 } else { 0.0 },
-            Node::Leg(no, f) => self.leg_value(no, f, u),
+            Node::Clock => (((i as i64 % self.nm) + 1) % self.nm) as f64 - if noclk { 1.0 } else { 0.0 },
+            Node::Leg(no, f) => self.leg_value_at(no, f, u, at),
             Node::Math(_) => f64::NAN,
+            Node::Bit(p) => if unsafe { on(self.ptrs[p], i, self.bits) } { 1.0 } else { 0.0 },
         }
     }
 
     /// sim.Run.sval over a postfix program. (2026-12-20, profile of the adjustment research: this function + a 512-byte memset of its
     /// stack on every side of every term every minute were ~47 % of the kernel) — a one-node side is read directly; the stack is not
     /// cleared (every slot read was written first: a valid postfix program); the same numbers in the same order
+    #[inline]
     fn eval(&self, nodes: &[Node], i: usize, u: i64, noclk: bool) -> f64 {
+        self.eval_at(nodes, i, u, noclk, 3)
+    }
+
+    /// … a leg's numbers at the minute's price `at` (3 the close, 0 the first price)
+    fn eval_at(&self, nodes: &[Node], i: usize, u: i64, noclk: bool, at: usize) -> f64 {
         if nodes.len() == 1 {
-            return self.leaf(&nodes[0], i, u, noclk);
+            return self.leaf(&nodes[0], i, u, noclk, at);
         }
         let mut st = [std::mem::MaybeUninit::<f64>::uninit(); 64];
         let mut sp = 0usize;
@@ -737,7 +931,7 @@ impl<'a> K<'a> {
                         _ => if y != 0.0 || y.is_nan() { x / y } else { f64::NAN },
                     }
                 }
-                _ => self.leaf(nd, i, u, noclk),
+                _ => self.leaf(nd, i, u, noclk, at),
             };
             st[sp] = std::mem::MaybeUninit::new(v);
             sp += 1;
@@ -788,8 +982,9 @@ impl<'a> K<'a> {
     }
 
     /// sim.Run.cond_at worked out from the terms (every term read, its pair remembered for the crossings)
-    fn cond_terms(&self, c: &Cond, i: usize, u: i64, noclk: bool) -> bool {
-        let slot = if noclk { c.slot + 1 } else { c.slot };
+    /// (half 1: its pairs remembered apart — with the clock a minute earlier, and a touched condition at the minute's close)
+    fn cond_terms(&self, c: &Cond, i: usize, u: i64, noclk: bool, half: usize) -> bool {
+        let slot = c.slot + half;
         let mut cur = false;
         for (k, t) in c.terms.iter().enumerate() {
             // (2026-12-20) the conditions join left to right: after a false, an AND term cannot change the answer, after a true an OR
@@ -843,10 +1038,15 @@ impl<'a> K<'a> {
     /// one side of a touched term (sim.Run.cond_touch): a side that is just a leg's profit / loss / price (fields 0 – 5, 8) under > < ≥ ≤ is read
     /// at the minute's low and high and counts at whichever meets the comparison → (value, leg no, the price) — any other side is the last
     /// closed minute's (i − 1) → (value, −1, NaN)
-    fn touch_side(&self, nodes: &[Node], left: bool, op: i32, i: usize, u: i64) -> (f64, i64, f64) {
+    fn touch_side(&self, nodes: &[Node], left: bool, op: i32, i: usize, u: i64, first: bool) -> (f64, i64, f64) {
         if nodes.len() == 1 && op <= 3 {
             if let Node::Leg(no, f) = nodes[0] {
                 if f <= 5 || f == 8 {
+                    if first {
+                        let row = self.by(no);
+                        let px = if row >= 0 && self.open(row as usize) { self.price(row as usize, u, 0) } else { f64::NAN };
+                        return (self.leg_value_at(no, f, u, 0), no, px);
+                    }
                     let lo = self.leg_value_at(no, f, u, 2);
                     let hi = self.leg_value_at(no, f, u, 1);
                     if lo.is_nan() || hi.is_nan() {
@@ -874,18 +1074,21 @@ impl<'a> K<'a> {
 
     /// sim.Run.cond_touch: every term read (no shortcut — the prices of the true terms are recorded, the same as Python), left to right;
     /// picks = (leg no, the price it was met at) of the true terms, the later one of a leg winning
-    fn cond_touch(&self, c: &Cond, i: usize, u: i64, picks: &mut Vec<(i64, f64)>) -> bool {
+    /// first: at the minute's first price instead (nothing remembered for the crossings: the low / high reading that follows does)
+    fn cond_touch(&self, c: &Cond, i: usize, u: i64, picks: &mut Vec<(i64, f64)>, first: bool) -> bool {
         picks.clear();
         let mut cur = false;
         for (k, t) in c.terms.iter().enumerate() {
-            let (a, na, pa) = self.touch_side(&t.left, true, t.op, i, u);
-            let (b, nb, pb) = self.touch_side(&t.right, false, t.op, i, u);
+            let (a, na, pa) = self.touch_side(&t.left, true, t.op, i, u, first);
+            let (b, nb, pb) = self.touch_side(&t.right, false, t.op, i, u, first);
             let m = (c.slot * self.case.maxt + k) * 3;
             let (ph, p0, p1) = unsafe { (*self.mem.add(m), *self.mem.add(m + 1), *self.mem.add(m + 2)) };
-            unsafe {
-                *self.mem.add(m) = 1.0;
-                *self.mem.add(m + 1) = a;
-                *self.mem.add(m + 2) = b;
+            if !first {
+                unsafe {
+                    *self.mem.add(m) = 1.0;
+                    *self.mem.add(m + 1) = a;
+                    *self.mem.add(m + 2) = b;
+                }
             }
             let v = if t.op == 9 {
                 true
@@ -926,7 +1129,7 @@ impl<'a> K<'a> {
         match c.kind {
             0 => false,
             1 => unsafe { on(self.ptrs[c.arr], i, self.bits) },
-            _ => self.cond_terms(c, i, u, false),
+            _ => self.cond_terms(c, i, u, false, 0),
         }
     }
 
@@ -938,12 +1141,12 @@ impl<'a> K<'a> {
         if c.nc {
             unsafe { !on(self.ptrs[c.arr_nc], i, self.bits) }
         } else {
-            !self.cond_terms(c, i, u, true)
+            !self.cond_terms(c, i, u, true, 1)
         }
     }
 
     /// ask Python to open a leg (kind 1: adjustment k, action x · kind 2: re-entry of leg row a, b = at cost); Ok(true) = added at row n
-    fn ask(&mut self, kind: i32, a: i32, b: i32, u: i64, v: i64, at_open: bool) -> Result<bool, i32> {
+    fn ask(&mut self, kind: i32, a: i32, b: i32, u: i64, v: i64, at_open: u8) -> Result<bool, i32> {
         if self.n >= self.cap {
             return Err(-2);
         }
@@ -957,7 +1160,7 @@ impl<'a> K<'a> {
                 } else {
                     let q = a as usize;
                     let leg = nat.row_leg[q];
-                    let got = nat_open(nat, self.lf, self.lp, row, leg, self.di, u, v, if b != 0 { Some(q) } else { None }, false,
+                    let got = nat_open(nat, self.lf, self.lp, row, leg, self.di, u, v, if b != 0 { Some(q) } else { None }, 0,
                                        self.at_signal, self.slip);
                     if got {
                         self.s(row, NO, self.g(q, NO));
@@ -1009,7 +1212,7 @@ impl<'a> K<'a> {
             if !self.open(i) && xg >= 0.0 && (xg as i64) <= self.di * self.nm + u && trig && self.g(i, WAIT) == W_ABSENT {
                 if self.g(i, RE_MODE) == 0.0 {
                     self.s(i, WAIT, 0.0);
-                    self.ask(2, i as i32, 0, u, v, false)?;
+                    self.ask(2, i as i32, 0, u, v, 0)?;
                 } else {
                     self.s(i, WAIT, if self.g(i, EXIT) < self.g(i, ENTRY) { 1.0 } else { -1.0 });
                 }
@@ -1020,7 +1223,7 @@ impl<'a> K<'a> {
                     let back = (self.g(i, ENTRY) / (1.0 + self.g(i, DIR) * self.slip)) as f32;
                     if (self.g(i, WAIT) as f32) * (c - back) >= 0.0 {
                         self.s(i, WAIT, 0.0);
-                        self.ask(2, i as i32, 1, u, v, false)?;
+                        self.ask(2, i as i32, 1, u, v, 0)?;
                     }
                 }
             }
@@ -1037,16 +1240,32 @@ impl<'a> K<'a> {
     }
 
     /// sim.Run.manage → (last minute, why, the day stops)
-    fn manage(&mut self, m0: i64, end: i64, day_pnl: f64, carry: bool, more: bool) -> Result<(i64, f64, bool), i32> {
+    /// step0 (self.ticks): the trade was just entered in minute m0 — 1 + j: step j comes next · 4 at its last step · 0 not a new trade
+    fn manage(&mut self, m0: i64, end: i64, day_pnl: f64, carry: bool, more: bool, step0: i64) -> Result<(i64, f64, bool), i32> {
         let case = self.case;
         let base = self.di * self.nm;
         let mut live = std::mem::take(&mut self.live);
         let mut picks: Vec<(i64, f64)> = Vec::new();
         self.last_u = m0 - 1;
+        if (1..=3).contains(&step0) {
+            // just entered: the next step inside the entry minute
+            if self.early(m0, step0 - 1, true) {
+                self.live = live;
+                return Ok((m0, R_EXIT, false));
+            }
+            if !self.any_open() && !(0..self.n).any(|i| self.waiting(i))
+                && !case.adjs.iter().enumerate().any(|(k, a)| unsafe { *self.done.add(k) == 0 } && a.opens_any)
+            {
+                self.live = live;
+                return Ok((self.max_xg() as i64 - base, WHY_JOIN, false));
+            }
+        }
         for u in m0..=end {
             self.last_u = u;
             live.clear();
-            live.extend((0..self.n).filter(|&i| self.open(i)));
+            if !(step0 == 4 && u == m0) {      // (entered at the minute's last price: nothing of it is left)
+                live.extend((0..self.n).filter(|&i| self.open(i)));
+            }
             if u == end {
                 if carry && !live.is_empty() {
                     self.stops(&live, u);
@@ -1062,6 +1281,33 @@ impl<'a> K<'a> {
                 return Ok((u, R_END, false));
             }
             self.stops(&live, u);
+            // a leg closed inside this minute: the next step already reads the adjustments that only close (sim.manage_py, 2027-01-01)
+            if self.ticks && !case.adjs.is_empty() && self.any_open() {
+                let g = (base + u) as f64;
+                let j = live.iter().filter(|&&i| !self.open(i) && self.g(i, XG) == g).map(|&i| unsafe { step_after(self.lf, i) }).max().unwrap_or(3);
+                if j < 3 {
+                    let was = self.adj_at;
+                    self.early(u, j, false);
+                    self.adj_at = was;
+                }
+            }
+            // every leg closed inside this minute, an opening adjustment still to come: a new entry may come at the next step already
+            if self.ticks && more && u < end - 1 && u > self.start.max(self.first)
+                && !(0..self.n).any(|i| self.open(i) || self.waiting(i) || self.comes_back(i))
+                && unsafe { next_step(self.lf, self.n, base + u) } != 0
+            {
+                if let Some(r) = self.ask.as_mut() {
+                    r.entry((base + u - 1) as u32);
+                }
+                if case.entries.iter().any(|&p| unsafe { on(self.ptrs[p], (base + u - 1) as usize, self.bits) }) {
+                    if let Some(r) = self.ask.as_mut() {
+                        r.by_entry = true;
+                    }
+                    self.last_u = u - 1;
+                    self.live = live;
+                    return Ok((self.max_xg() as i64 - base, WHY_JOIN, false));
+                }
+            }
             if u < self.first {
                 continue;
             }
@@ -1115,6 +1361,9 @@ impl<'a> K<'a> {
                     if self.open(i) {
                         let p = self.fill(i, v, clk);
                         self.close(i, p, v, hit);
+                        if clk {
+                            self.s(i, XT, 0.0);
+                        }
                     }
                     self.s(i, WAIT, W_ABSENT);
                 }
@@ -1122,16 +1371,32 @@ impl<'a> K<'a> {
             }
             self.reenter(u, v)?;
             self.adj_at = gi as i64;
+            let mut opened = false;
             for (k, a) in case.adjs.iter().enumerate() {
                 let done = unsafe { *self.done.add(k) != 0 };
                 if done {
                     continue;
                 }
                 let touch = a.cond.kind == 3 && self.touch_live(&a.cond);   // touched inside the minute while a leg it reads is open (sim.touches)
-                let ok = if touch { self.cond_touch(&a.cond, gi, u, &mut picks) } else { self.cond_at(&a.cond, gi, u) };
                 // (2026-12-25) the genes added to a touched adjustment are read like its own indicators: at the last closed minute
-                let gg = if touch { gi.saturating_sub(1) } else { gi };
-                if !ok || (a.gate >= 0 && !unsafe { on(self.ptrs[a.gate as usize], gg, self.bits) }) {
+                let gate = |g: usize| a.gate < 0 || unsafe { on(self.ptrs[a.gate as usize], g, self.bits) };
+                let mut at = -1i64; // (touched at the minute's first price: step 0)
+                let ok = if touch {
+                    // touched at the minute's first price, at its low / high, and at its close with that close's indicators (Quantman's steps)
+                    let before = gate(gi.saturating_sub(1));
+                    if self.ticks && self.cond_touch(&a.cond, gi, u, &mut picks, true) && before {
+                        at = 0;
+                        true
+                    } else if self.cond_touch(&a.cond, gi, u, &mut picks, false) && before {
+                        true
+                    } else {
+                        picks.clear();
+                        self.ticks && self.cond_terms(&a.cond, gi, u, false, 1) && gate(gi)
+                    }
+                } else {
+                    self.cond_at(&a.cond, gi, u) && gate(gi)
+                };
+                if !ok {
                     continue;
                 }
                 unsafe { *self.done.add(k) = 1 };
@@ -1147,16 +1412,26 @@ impl<'a> K<'a> {
                         if row >= 0 && self.open(row as usize) {
                             let pick = if touch { picks.iter().rev().find(|&&(n, _)| n == no).map(|&(_, p)| p) } else { None };
                             if let Some(px) = pick {
-                                self.close(row as usize, px, u, R_ADJ + k as f64);     // the leg it read: in this minute, at that price
+                                let row = row as usize;
+                                self.close(row, px, u, R_ADJ + k as f64);     // the leg it read: in this minute, at that price
+                                self.s(row, XT, if at >= 0 { 0.0 } else if (px == self.price(row, u, 2)) != (self.g(row, LOWF) != 0.0) { 2.0 } else { 1.0 });
                             } else {
                                 let p = self.fill(row as usize, v, clk);
                                 self.close(row as usize, p, v, R_ADJ + k as f64);
+                                if clk {
+                                    self.s(row as usize, XT, 0.0);
+                                }
                             }
                         }
                     } else {
-                        self.ask(1, k as i32, x as i32, u, v, clk)?;
+                        opened |= self.ask(1, k as i32, x as i32, u, v, (clk || (self.ticks && !self.now)) as u8)?; // (Quantman: "Next Minute Start" — its first price)
                     }
                 }
+            }
+            if opened && self.ticks && v < end {
+                let was = self.adj_at;
+                self.early(v, if self.now { 0 } else { 1 }, false); // the step after it opened: the adjustments that only close
+                self.adj_at = was;
             }
             let idle = !self.any_open_or_wait();
             if idle && !case.adjs.iter().enumerate().any(|(k, a)| unsafe { *self.done.add(k) == 0 } && a.opens_any) {
@@ -1187,7 +1462,7 @@ impl<'a> K<'a> {
 pub unsafe extern "C" fn lc_manage(cd: *const f64, ncd: usize, ptrs: *const u64, nptrs: usize, lf: *mut f64, lp: *mut u64, nlegs: usize,
                                    cap: usize, by_no: *mut i64, nby: usize, done: *mut u8, mem: *mut f64, nmem: usize, di: i64, m0: i64,
                                    end: i64, day_pnl: f64, carry: i32, more: i32, at_signal: i32, slip: f64, first: i64, cb: Option<Cb>,
-                                   out: *mut f64, nm: i64) -> i32 {
+                                   out: *mut f64, nm: i64, step0: i64, ticks: i32, start: i64) -> i32 {
     let r = panic::catch_unwind(|| {
         let cdv = std::slice::from_raw_parts(cd, ncd);
         let case = Rd { v: cdv, i: 0, nums: &[], seen: Vec::new() }.case()?;
@@ -1226,8 +1501,11 @@ pub unsafe extern "C" fn lc_manage(cd: *const f64, ncd: usize, ptrs: *const u64,
             bx: std::cell::UnsafeCell::new(BX0),
             ask: None,
             nm: if nm > 0 { nm } else { NM0 },
+            ticks: ticks != 0,
+            now: ticks == 2,
+            start,
         };
-        let (u, why, stop) = k.manage(m0, end, day_pnl, carry != 0, more != 0)?;
+        let (u, why, stop) = k.manage(m0, end, day_pnl, carry != 0, more != 0, step0)?;
         *out = u as f64;
         *out.add(1) = why;
         *out.add(2) = if stop { 1.0 } else { 0.0 };
@@ -1238,6 +1516,35 @@ pub unsafe extern "C" fn lc_manage(cd: *const f64, ncd: usize, ptrs: *const u64,
         Ok(Ok(())) => 0,
         Ok(Err(e)) => e,
         Err(_) => -9,
+    }
+}
+
+/// sim.Run.next_step: a trade whose legs closed, the last at global minute g → 1 + the step inside that minute a new entry may come at, 0 = at
+/// its close
+unsafe fn next_step(lf: *const f64, n: usize, g: i64) -> u8 {
+    let at = |i: usize, f: usize| *lf.add(i * LF + f);
+    let mut out = 0i64;
+    if (0..n).map(|i| at(i, XG)).fold(f64::NEG_INFINITY, f64::max) != g as f64 {
+        return 0;
+    }
+    for i in (0..n).filter(|&i| at(i, XG) == g as f64) {
+        out = out.max(step_after(lf, i));
+    }
+    if out < 3 { out as u8 + 1 } else { 0 }
+}
+
+/// the step after the one this closed leg closed at (0 – 3; 3 = the minute's close)
+unsafe fn step_after(lf: *const f64, i: usize) -> i64 {
+    let at = |f: usize| *lf.add(i * LF + f);
+    let (xt, r) = (at(XT), at(REASON));
+    if xt >= 0.0 {
+        xt as i64 + 1
+    } else if r == R_SL || r == R_TSL || r == R_TP {
+        if ((r == R_TP) == (at(DIR) == 1.0)) != (at(LOWF) != 0.0) { 2 } else { 3 }
+    } else if r == R_END || r == R_MAN {
+        3
+    } else {
+        0
     }
 }
 
@@ -1310,7 +1617,7 @@ impl Trade {
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn kk<'a>(tr: &mut Trade, lf: *mut f64, lp: *mut u64, cap: usize, ptrs: &'a [u64], case: &'a Case, di: i64, at_signal: bool, slip: f64,
-                 first: i64, cb: Option<Cb>, nat: *mut Native, bits: bool, nm: i64) -> K<'a> {
+                 first: i64, cb: Option<Cb>, nat: *mut Native, bits: bool, nm: i64, ticks: (bool, bool), start: i64) -> K<'a> {
     K {
         lf,
         lp,
@@ -1340,6 +1647,9 @@ unsafe fn kk<'a>(tr: &mut Trade, lf: *mut f64, lp: *mut u64, cap: usize, ptrs: &
         adj_at: -1,
         bx: std::cell::UnsafeCell::new(BX0),
         nm,
+        ticks: ticks.0,
+        now: ticks.1,
+        start,
         live: std::mem::take(&mut tr.live),
     }
 }
@@ -1387,6 +1697,7 @@ unsafe fn write_row(lf: *mut f64, lp: *mut u64, row: usize, o: &Opened, nat: &Na
     r[RS] = o.ser.rs as f64;
     r[CS] = o.ser.cs as f64;
     r[KEXP] = o.kexp;
+    r[XT] = -1.0;
     r[LOWF] = o.lowf; // (was r[KEXP + 1] = 0.0 — the row's TICK, set above: an MCX contract's step lost, 2026-12-02)
     *lp.add(row) = o.ser.p as u64;
 }
@@ -1394,7 +1705,7 @@ unsafe fn write_row(lf: *mut f64, lp: *mut u64, row: usize, o: &Opened, nat: &Na
 /// open leg `leg` in Rust into row `row` (same_row: a re-entry at cost takes that row's contract) → added?
 #[allow(clippy::too_many_arguments)]
 unsafe fn nat_open(nat: &mut Native, lf: *mut f64, lp: *mut u64, row: usize, leg: usize, di: i64, t: i64, em: i64, same_row: Option<usize>,
-                   at_open: bool, at_signal: bool, slip: f64) -> bool {
+                   at_open: u8, at_signal: bool, slip: f64) -> bool {
     let same = same_row.map(|q| {
         let g = |f: usize| *lf.add(q * LF + f);
         (crate::pick::Ser { p: *lp.add(q) as *const f32, rs: g(RS) as usize, cs: g(CS) as usize }, nat.row_con[q])
@@ -1458,6 +1769,8 @@ pub(crate) struct Head {
     pub pos_days: i64,
     pub nc: usize,
     pub nm: i64, // minutes in this market's day (an older header without it: the NSE day)
+    pub ticks: bool, // (2026-12-31) sim.Run.ticks
+    pub now: bool,   // (2027-01-01) sim.Run.adj_now
     pub bits: bool, // round 66: lc_run's condition arrays are bitsets (Run in the optimizer — sim.Run.cond_b), else bool bytes
 }
 
@@ -1467,12 +1780,16 @@ pub(crate) fn parse_head(rd: &[f64]) -> Result<Head, i32> {
         return Err(-3);
     }
     let mut hd = Head { mk_first: h.n()?, nd: h.n()?, start: h.n()?, end: h.n()?, maxt: h.n()?, first: h.n()?, at_signal: h.n()? != 0,
-                        slip: h.f()?, pos_days: h.n()?, nc: h.n()? as usize, nm: NM0, bits: false };
+                        slip: h.f()?, pos_days: h.n()?, nc: h.n()? as usize, nm: NM0, bits: false, ticks: false, now: false };
     if rd.len() > 11 {
         hd.nm = rd[11] as i64;
     }
     if rd.len() > 12 {
         hd.bits = rd[12] != 0.0;
+    }
+    if rd.len() > 13 {
+        hd.ticks = rd[13] != 0.0;
+        hd.now = rd[13] == 2.0;
     }
     Ok(hd)
 }
@@ -1537,15 +1854,30 @@ fn leg_flat(tr: &Trade, i: usize, eg: i64, xg: i64, early: bool, nm: i64) -> boo
     !any || !hi.is_finite() || hi == lo
 }
 
+/// sim.old_price: entered at an earlier day's price nobody could trade at — not traded yet that day, and not there in the entry minute
+fn old_price(tr: &Trade, i: usize, eg: i64, entry: f64, dir: f64, nm: i64, slip: f64) -> bool {
+    let (di, em) = (eg.div_euclid(nm), eg.rem_euclid(nm) as usize);
+    let ds = match tr.days.get(i).and_then(|v| v.iter().find(|d| d.di == di)) {
+        Some(d) => *d,
+        None => return false,
+    };
+    let at = |u: usize, f: usize| unsafe { *(ds.p as *const f32).add(u * ds.rs + f * ds.cs) };
+    if (0..em).any(|u| !at(u, 3).is_nan()) {
+        return false;
+    }
+    let (hi, lo, px) = (at(em, 1) as f64, at(em, 2) as f64, entry / (1.0 + dir * slip));
+    !(lo - 0.011 <= px && px <= hi + 0.011)
+}
+
 /// sim.Run.record_lean → (profit rounded to the paisa as Python's round, illiquid)
-fn record(tr: &Trade, lf: *mut f64, early: bool, nm: i64) -> (f64, bool) {
+fn record(tr: &Trade, lf: *mut f64, early: bool, nm: i64, old: Option<f64>) -> (f64, bool) {
     let g = |i: usize, f: usize| unsafe { *lf.add(i * LF + f) };
     let mut pnl = 0.0f64;
     for i in 0..tr.n {
         pnl += g(i, PNL);
     }
     let t = crate::sweep::prof_now();
-    let ill = (0..tr.n).any(|i| leg_flat(tr, i, g(i, EG) as i64, g(i, XG) as i64, early, nm));
+    let ill = (0..tr.n).any(|i| old.map_or(false, |slip| old_price(tr, i, g(i, EG) as i64, g(i, ENTRY), g(i, DIR), nm, slip)) || leg_flat(tr, i, g(i, EG) as i64, g(i, XG) as i64, early, nm));
     crate::sweep::prof_add(6, t);
     (crate::pyf::py_round(pnl, 2), ill)
 }
@@ -1619,6 +1951,11 @@ pub(crate) fn trade_ptrs(c: &Case) -> Vec<usize> {
             out.push(a.gate as usize);
         }
     }
+    // the Signals read minute by minute beside a leg's numbers (2026-12-27): part of how the trade goes, wherever they stand
+    out.extend(c.exit.sig_ptrs());
+    for a in &c.adjs {
+        out.extend(a.cond.sig_ptrs());
+    }
     out
 }
 
@@ -1639,7 +1976,8 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
     // the first yes among the minutes asked → (minute, 1 an exit signal · 2 a new entry · 3 + k its adjustment k), or None. In one minute the
     // exit is asked first, then the adjustments in order, then the entry (K::manage). from = where this part of the trade starts: its minute
     // and the first adjustment asked in it; done = the asked adjustments that said yes already
-    let first_yes = |ci: usize, w: &Path, from: (u32, u32), done: u32| -> Option<(i64, u64)> {
+    let held0 = hd.ticks && hd.first == 0; // a day's last minute is read too: at the next day's first price (sim.Run.held_step)
+    let first_yes = |ci: usize, w: &Path, em: u32, from: (u32, u32), done: u32| -> Option<(i64, u64)> {
         let c = &cases[ci];
         let r = &w.rd;
         let mut x = i64::MAX;
@@ -1653,7 +1991,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                         break;
                     }
                     let u = i % hd.nm;
-                    if u >= hd.first && u != hd.nm - 1 {
+                    if u >= hd.first && (u != hd.nm - 1 || held0) {
                         x = i;
                         break 'x;
                     }
@@ -1682,6 +2020,9 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 }
                 let p = ptrs[ci][a.cond.arr];
                 let mut i = from.0 as i64 + ((k as u32) < from.1) as i64;
+                if i < em as i64 && !(a.actions.iter().all(|&(w, _)| w == 0) && a.actions.iter().any(|&(_, no)| no <= c.nlegs as i64)) {
+                    i = em as i64; // (only an adjustment that closes an entry leg is asked at the step after the entry)
+                }
                 let lim = end.min(z); // (the same minute: the earlier adjustment)
                 while i < lim {
                     i = crate::bits::next_set(p, i as usize, lim as usize) as i64;
@@ -1689,7 +2030,8 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                         break;
                     }
                     let u = i % hd.nm;
-                    if u >= hd.first && u != hd.nm - 1 {
+                    // (at the new day's first price only the adjustments that close are read, sim.Run.early)
+                    if u >= hd.first && (u != hd.nm - 1 || (held0 && a.actions.iter().all(|&(w, _)| w == 0))) {
                         z = i;
                         zk = 3 + k as u64;
                         break;
@@ -1710,11 +2052,12 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         mix(kb, (x as u64) << 12 | what << 1 | clk as u64)
     };
     // the trade of this entry, followed from answer to answer: each adjustment's yes leads on to what came after it
-    let walk = |mem: &Paths, kb: u64, ci: usize, em: u32| -> Option<Path> {
-        let (mut k, mut from, mut done) = (kb, (em, 0u32), 0u32);
+    // (em = its entry minute; e0 = the first minute its conditions are read at — the one before, when a step inside the entry minute reads them)
+    let walk = |mem: &Paths, kb: u64, ci: usize, em: u32, e0: u32| -> Option<Path> {
+        let (mut k, mut from, mut done) = (kb, (e0, 0u32), 0u32);
         loop {
             let w = mem.get(mix(k, 0))?;
-            match first_yes(ci, &w, from, done) {
+            match first_yes(ci, &w, em, from, done) {
                 None => return if w.own { Some(w) } else { None },
                 Some((x, what)) => {
                     k = yes_key(k, ci, x, what);
@@ -1738,7 +2081,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         if !(limits && p.over) {
             for s in evs {
                 if !s.rd.many {
-                    way(mem, mix(kb, 0), &Path { pnl: 0.0, last: s.at, out: 0, ill: false, over: false, stop: false, own: false, adj: true, rd: s.rd });
+                    way(mem, mix(kb, 0), &Path { pnl: 0.0, last: s.at, out: 0, ill: false, over: false, stop: false, own: false, adj: true, nt: 0, rd: s.rd });
                 }
                 kb = mix(kb, (s.at as u64) << 12 | (3 + s.k as u64) << 1 | s.clk as u64);
             }
@@ -1756,11 +2099,11 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         way(mem, mix(kb, 0), &p);
     };
     // (a touched adjustment's gate is read a minute earlier: that minute is part of what the trade looked at)
-    let back = cases.iter().any(|c| c.adjs.iter().any(|a| a.gate >= 0 && a.cond.kind == 3)) as i64;
+    let back = (hd.ticks || cases.iter().any(|c| c.adjs.iter().any(|a| a.gate >= 0 && a.cond.kind == 3))) as i64; // (… and the steps inside the entry minute)
     let note = |a: i64, b: i64| {
+        let a = (a - back).max(0);
         if !rec.is_null() && b >= a {
             let r = &mut *rec;
-            let a = (a - back).max(0);
             let (a, b) = (a as u32, b as u32);
             match r.last_mut() {
                 Some(l) if a <= l.1.saturating_add(1) => {
@@ -1784,7 +2127,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         }
         // kinds 3 (an entry leg into row `row`), 4 (a held row's next day), 5 (no options today?) — in Rust, or through the callback
         let np = nat; // (its own copy of the pointer: `ask` holds the other)
-        let ask = |kind: i32, a: i32, b: i32, u: i64, v: i64, at_open: bool, di: i64, ci: usize, row: usize| -> i32 {
+        let ask = |kind: i32, a: i32, b: i32, u: i64, v: i64, at_open: u8, di: i64, ci: usize, row: usize| -> i32 {
             if !nat.is_null() {
                 let n = &mut *nat;
                 let r = match kind {
@@ -1811,7 +2154,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         };
         let emit_raw = std::cell::RefCell::new(emit);
         let emit = |tr: &Trade| -> Result<(f64, bool), i32> {
-            let (pnl, ill) = record(tr, lf, early, nm);
+            let (pnl, ill) = record(tr, lf, early, nm, if at_signal { Some(slip) } else { None });
             (emit_raw.borrow_mut())(tr.segs[0].0, if tr.segs.len() > 1 { tr.segs[tr.segs.len() - 1].0 } else { -1 }, pnl, ill)?;
             Ok((pnl, ill))
         };
@@ -1822,11 +2165,11 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
         let mut held = false; // tr is a trade held overnight
         let mut held_key: Option<u64> = None; // … and its entry's key, when it is one to remember
         let mut di = mk_first - 1;
-        let mut back: Option<(i64, i64)> = None; // a remembered trade out on a later day: that day goes on from its minute
+        let mut back: Option<(i64, i64, u8)> = None; // a remembered trade out on a later day: that day goes on from its minute
         loop {
             di += 1;
             let resume = back.take();
-            if let Some((d, _)) = resume {
+            if let Some((d, _, _)) = resume {
                 di = d;
             }
             if di >= nd {
@@ -1834,8 +2177,10 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
             }
             let base = di * nm;
             let (mut taken, mut m, mut day_pnl) = (0i64, start.max(first), 0.0f64);
-            if let Some((_, u)) = resume {
+            let mut nt = 0u8; // 1 + the step a new entry may come at inside minute m
+            if let Some((_, u, k)) = resume {
                 m = u.max(start).max(first);
+                nt = if u > start.max(first) { k } else { 0 };
             }
             if held {
                 held = false;
@@ -1844,7 +2189,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 for i in 0..tr.n {
                     let w = *lf.add(i * LF + WAIT);
                     if *lf.add(i * LF + OPEN) != 0.0 || w == 1.0 || w == -1.0 {
-                        let c = ask(4, i as i32, 0, 0, 0, false, di, ci, i);
+                        let c = ask(4, i as i32, 0, 0, 0, 0, di, ci, i);
                         if c != 1 {
                             return Err(if c == -5 { -5 } else { -1 });
                         }
@@ -1853,9 +2198,11 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 }
                 let (last, carry) = plan(lf, tr.n, pos_days, nd, di, end, nm);
                 let base0 = tr.base;
-                let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, cb, nat, bits, nm);
-                let (out_m, why, stop_day) = k.manage(0, last, -base0, carry, false)?;
-                note(base, base + k.last_u);
+                let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, cb, nat, bits, nm, (hd.ticks, hd.now), start);
+                // (sim.Run.held_step: read at the new day's first price, with yesterday's last minute)
+                let step0 = (hd.ticks && first == 0) as i64;
+                let (out_m, why, stop_day) = k.manage(0, last, -base0, carry, false, step0)?;
+                note(base - step0, base + k.last_u);
                 let (k_last, k_adj) = (k.last_u, k.adj_at);
                 let n = k.n;
                 let held_on = why == WHY_NONE;
@@ -1873,10 +2220,12 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                     continue;
                 }
                 let (pnl, ill) = emit(&tr)?;
+                let nx = if hd.ticks { next_step(lf, tr.n, base + out_m) } else { 0 };
+                nt = if out_m > start.max(first) { nx } else { 0 };
                 if let (Some(kb), Some((mem, _)), Some(r)) = (held_key.take(), pm, tr.ask.take()) {
                     if !(*nat).no_opt {
                         learn(mem, kb, &tr.evs, ci, why, r, Path { pnl, last: (base + k_last) as u32, out: (base + out_m) as u32, ill, over: true,
-                                                                   stop: stop_day, own: false, adj: k_adj == base + k_last, rd: r });
+                                                                   stop: stop_day, own: false, adj: k_adj == base + k_last, nt: nx, rd: r });
                     }
                 }
                 day_pnl = pnl - tr.base;
@@ -1887,8 +2236,16 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
             }
             while taken < maxt && m < end - 1 {
                 let mut best: Option<(i64, usize)> = None;
+                let mut step = std::mem::replace(&mut nt, 0) as i64 - 1;
+                if step >= 0 && m <= end - 2 {
+                    // the entry stood at the last close: in again at the next step of this minute
+                    best = (0..cases.len()).find(|&ci| cases[ci].own >= 0 && on(ptrs[ci][cases[ci].own as usize], (base + m - 1) as usize, bits)).map(|ci| (m - 1, ci));
+                }
+                if best.is_none() {
+                    step = -1;
+                }
                 for (ci, c) in cases.iter().enumerate() {
-                    if c.own < 0 {
+                    if c.own < 0 || step >= 0 {
                         continue;
                     }
                     let eb = ptrs[ci][c.own as usize];
@@ -1928,12 +2285,13 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 };
                 let case = &cases[ci];
                 let em = t + 1;
-                let at_open = case.entry_nc >= 0 && !on(ptrs[ci][case.entry_nc as usize], (base + t) as usize, bits);
+                let at_open: u8 = if step >= 0 { 2 + step as u8 } else { (case.entry_nc >= 0 && !on(ptrs[ci][case.entry_nc as usize], (base + t) as usize, bits)) as u8 };
+                let step0 = if !hd.ticks { 0 } else if step < 0 { 1 } else { 2 + step };
                 let mut key: Option<u64> = None;
                 if keep[ci] && !(*nat).no_opt {
                     if let Some((mem, kh)) = pm {
                         let more = !case.adjs.is_empty() && taken + 1 < maxt;
-                        let mut kb = mix(kh, ((base + t) as u64) << 12 | (ci as u64) << 2 | (at_open as u64) << 1 | more as u64);
+                        let mut kb = mix(kh, ((base + t) as u64) << 12 | (ci as u64) << 4 | (at_open as u64) << 1 | more as u64);
                         if case.dsl != 0.0 || case.dtp != 0.0 {
                             kb = mix(kb, day_pnl.to_bits());
                         }
@@ -1945,7 +2303,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                             let nh = (&(*nat).legs)[leg].nh;
                             let mut h = nh;
                             if pos_days < 0 {
-                                let sk = mix(mix(mix(0x736f_6c6f, ((base + t) as u64) << 12 | (ci as u64) << 2 | (at_open as u64) << 1), j as u64), nh);
+                                let sk = mix(mix(mix(0x736f_6c6f, ((base + t) as u64) << 12 | (ci as u64) << 4 | (at_open as u64) << 1), j as u64), nh);
                                 h = match mem.solo(sk) {
                                     Some(v) => v,
                                     None => {
@@ -1959,9 +2317,9 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                                         let mut v = 2u64;
                                         if got {
                                             tr.n = 1;
-                                            let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, None, nat, bits, nm);
+                                            let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, None, nat, bits, nm, (hd.ticks, hd.now), start);
                                             let one = [0usize];
-                                            for u in em..end {
+                                            for u in em + (step0 == 4) as i64..end {
                                                 k.stops(&one, u);
                                                 if !k.open(0) {
                                                     break;
@@ -1984,12 +2342,12 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                         }
                         let found = if case.boxed && !bm.is_null() {
                             // (its numbers in the ranges of a trade kept, and the first yes to what that trade asked is its own end)
-                            (*bm).find(kb, &case.nums, &mut |p, yes| match first_yes(ci, p, ((base + em) as u32, 0), 0) {
+                            (*bm).find(kb, &case.nums, &mut |p, yes| match first_yes(ci, p, (base + em) as u32, ((base + em) as u32, 0), 0) {
                                 None => yes == 0,
                                 Some((x, what)) => yes != 0 && yes == yes_key(1, ci, x, what),
                             })
                         } else {
-                            walk(mem, kb, ci, (base + em) as u32)
+                            walk(mem, kb, ci, (base + em) as u32, (base + em) as u32 - (1..=3).contains(&step0) as u32)
                         };
                         if let Some(p) = found {
                             n_hit += 1;
@@ -1997,12 +2355,13 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                             (emit_raw.borrow_mut())(di, if p.over { od } else { -1 }, p.pnl, p.ill)?;
                             note(base + em, p.last as i64);
                             if p.over {
-                                back = Some((od, om));
+                                back = Some((od, om, p.nt));
                                 break;
                             }
                             taken += 1;
                             day_pnl += p.pnl;
                             m = om.max(t + 1);
+                            nt = if om > start.max(first) { p.nt } else { 0 };
                             if p.stop {
                                 break;
                             }
@@ -2031,7 +2390,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                     }
                 }
                 if !ok {
-                    if ask(5, 0, 0, 0, 0, false, di, ci, 0) == 1 {
+                    if ask(5, 0, 0, 0, 0, 0, di, ci, 0) == 1 {
                         break; // no options at all today: the day is not tried again
                     }
                     m = t + 1;
@@ -2046,8 +2405,8 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 let (last, carry) = plan(lf, tr.n, pos_days, nd, di, end, nm);
                 let tm = crate::sweep::prof_now();
                 tr.ask = key.map(|_| Reads::default());
-                let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, cb, nat, bits, nm);
-                let (out_m, why, stop_day) = k.manage(em, last, day_pnl, carry, taken + 1 < maxt)?;
+                let mut k = kk(&mut tr, lf, lp, cap, ptrs[ci], case, di, at_signal, slip, first, cb, nat, bits, nm, (hd.ticks, hd.now), start);
+                let (out_m, why, stop_day) = k.manage(em, last, day_pnl, carry, taken + 1 < maxt, step0)?;
                 crate::sweep::prof_add(5, tm);
                 note(base + em, base + k.last_u);
                 let (k_last, k_adj) = (k.last_u, k.adj_at);
@@ -2070,11 +2429,12 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                     break;
                 }
                 let (pnl, ill) = emit(&tr)?;
+                let nx = if hd.ticks { next_step(lf, tr.n, base + out_m) } else { 0 };
                 if let (Some(kb), Some((mem, _)), Some(r)) = (key, pm, tr.ask.take()) {
                     // (an adjustment that met a day without options leaves the engine's "no options today" mark: such a trade is not kept)
                     if !(*nat).no_opt {
                         let p = Path { pnl, last: (base + k_last) as u32, out: (base + out_m) as u32, ill, over: false,
-                                       stop: stop_day, own: false, adj: k_adj == base + k_last, rd: r };
+                                       stop: stop_day, own: false, adj: k_adj == base + k_last, nt: nx, rd: r };
                         if case.boxed && !bm.is_null() {
                             if r.many {
                                 mem.left[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2092,6 +2452,7 @@ pub(crate) unsafe fn run_days(hd: &Head, cases: &[Case], ptrs: &[&[u64]], lf: *m
                 }
                 day_pnl += pnl;
                 m = out_m.max(t + 1);
+                nt = if out_m > start.max(first) { nx } else { 0 };
                 if stop_day {
                     break;
                 }

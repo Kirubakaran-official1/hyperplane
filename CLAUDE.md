@@ -3175,3 +3175,18 @@ the last completed candle CLOSED beyond the zone; strict ladder; back-test on pr
 - Narrow parts stay readable: the plan table goes to its two-line rows at ≤ 660 px (was 540), a To-do narrower than 340 px puts the date and time under the
   name (`pltd` container).
 - Test: scratchpad `planner_split_test.py` (drag, cross drag, finger, keys, reset, least sizes, reload, maximise, dark, phone).
+
+## 2026-12-30: drive C of the laptop fills up — what it was, and the daily clean-up
+Owner: "handle this large junk issue in Hyperplane and Lens … don't store the unwanted data". C: had 31 GB free; 81 GB of leftovers removed (27.5 GB crash records of Docker programs in `%TEMP%\wsl-crashes`, 26.4 GB of old `%TEMP%\<GUID>\swap.vhdx`, 26.7 GB of the owner's AI models), Docker trimmed.
+- `deploy/clean-laptop.ps1` (`-DryRun`), Windows task **Hyperplane clean-up**, daily 08:30 or at the next start; log `%LOCALAPPDATA%\hyperplane-cleanup.log`. Only: crash records and left-behind swap files older than a day (never one in use), untagged images, build files above 5 GB. Never volumes, named images, data.
+- `~/.docker/daemon.json` build files kept 20 → 5 GB; `~/.wslconfig` `maxCrashDumpCount=1` (both from the next Docker start; copies `*.before-30dec`). The server trims itself in `deploy.sh`.
+- **After every test round**: remove the test image tags (`docker rmi`), test volumes and one's own crash records; keep one image to go back to (`before…`).
+- `docker_data.vhdx` never shrinks by itself: Docker stopped, `wsl --shutdown`, then diskpart `compact vdisk` as administrator (only when the owner says so; the laptop's Lens and Hyperplane are off meanwhile).
+
+## 2027-01-01: Lens admin — Upstox login and the vendor switches
+- `fyerslab.jsx`: `VendorBar` (on / off + Make main; on the Fyers, Dhan, Upstox login and Live feeds tabs; `main=` makes it ask again at once) and `UpstoxAdmin`; tab "Upstox login" in `lens.jsx`.
+- Proxy (`main.py`, admin only): `/api/admin/lens/vendors[/{vendor}]`, `/api/admin/lens/upstox[/{action}]`. A Lens "are you sure" (409 confirm) comes back as `{"confirm": text}`; send again with `sure: true`.
+- Known, older: Hyperplane's very first start on an EMPTY database stops ("relation customer_roles does not exist"); an existing database is fine.
+
+## 2027-01-01 (later): Lens admin — Delta Exchange
+- Tab in `lens.jsx` / `fyerslab.jsx`: scripts with their stored days, Load, the rupee rate, the key check. Proxy `/api/admin/lens/delta[/{settings|check|load}]` (admin only); the key itself never comes back.

@@ -7,6 +7,7 @@ import { go } from "./app.jsx";
 import { EquityChart, DrawdownChart } from "./charts.jsx";
 import { LiveHistory, DeployDialog } from "./deploy.jsx";
 import { AddQuants } from "./addquants.jsx";
+import { SwapBroker } from "./swapbroker.jsx";
 
 const kind = d => d.mode === "paper" ? "Paper" : d.shadow === "true" ? "Shadow" : "Live";
 const modeOf = ds => [...new Set(ds.map(kind))].join(" + ");
@@ -30,7 +31,7 @@ function series(ds) {
 }
 
 function Actions({ lp, reload }) {
-  const [pfSet, setPfSet] = useState(false);
+  const [pfSet, setPfSet] = useState(false), [swap, setSwap] = useState(false);
   const [msg, setMsg] = useState(""), [busy, setBusy] = useState(false), [mode, setMode] = useState(""), [acc, setAcc] = useState(""), [accs, setAccs] = useState([]);
   const ds = lp.deployments.filter(d => !d.pf_removed || !isOff(d)), n = (...s) => ds.filter(d => s.includes(d.status)).length;      // (one taken out is not part of "all")
   const allStopped = lp.deployments.every(d => d.status === "stopped" || d.status === "error");
@@ -56,7 +57,9 @@ function Actions({ lp, reload }) {
         onClick={() => act("mode", { mode, account_id: acc ? +acc : null }, mode === "live" ? "Switch this live portfolio to LIVE — real orders at the broker when you start it?" : "")}>Apply</button>}
       {ds.length > 0 && <button type="button" className="ghost sm" id="lpf-setall" disabled={busy} onClick={() => setPfSet(true)}>Edit settings for all</button>}
       <button type="button" className="sm lnk danger" disabled={busy} onClick={() => act("delete", {}, `Delete the live portfolio “${lp.name}” and its stopped deployments? The portfolio itself and its quants stay.`)}>Delete</button></span>}
+    {ds.some(d => d.mode === "live") && <button type="button" className="ghost sm" id="lpf-swap" disabled={busy} onClick={() => setSwap(true)}>Change broker</button>}
     {msg && <small className="muted">{msg}</small>}
+    {swap && <SwapBroker title={`Change broker · ${lp.name}`} pf={lp.id} onClose={() => { setSwap(false); reload(); }}/>}
     {pfSet && <DeployDialog pfEdit={{ lid: lp.id, name: lp.name, n: ds.length }} onClose={() => setPfSet(false)}
       onDone={r => { setPfSet(false); setMsg(`Saved on ${r.changed} of ${r.of} quants (each a new version)`); reload(); }}/>}
   </div>);

@@ -70,7 +70,7 @@ END $$;
 
 
 def ctx_of(kind, style, grp):
-    g = "commodity" if grp == "commodity" else "stock" if grp in ("fno", "spot", "stock") else "index"
+    g = grp if grp in ("commodity", "delta") else "stock" if grp in ("fno", "spot", "stock") else "index"
     return f"{kind}|{style}|{g}"
 
 

@@ -77,6 +77,24 @@ struct CaseT {
     cd: Vec<f64>,
     patch: Vec<(usize, usize)>,
     src: Vec<PSrc>,
+    mix: Option<Mix>,
+}
+
+/// (2026-12-30, owner: "Mutation is slow on quants like Q1843" — an Exit row "minutes from entry" sent the whole mutation to Python) a case whose
+/// own Exit when reads a leg's numbers, in the genetic mutation: the candidate's rows are read minute by minute in the trade loop, the
+/// template's own rows as the kernel reads them for that quant, an added indicator's row as its ready bits. A candidate without a
+/// leg-reading row has an ordinary Exit: a bitset (places at, at + 1)
+struct Mix {
+    slot: usize,
+    at: usize,
+    of: HashMap<u32, MixRow>, // a term's id → its row
+}
+
+struct MixRow {
+    j: usize,   // its place in the template's Exit
+    op: i32,    // its comparison (the flipped one), −1 the template's
+    leg: bool,
+    clock: bool,
 }
 
 struct LegT {
@@ -389,6 +407,7 @@ pub(crate) struct Worker<'a> {
     pub(crate) raced: bool,
     pub(crate) tcap: Option<(usize, i32)>, // (the mutation: at most so many trades on days before this one — past it the quant is not kept)
     pub(crate) store: *const Store,
+    held: Vec<std::sync::Arc<TBits>>, // (Mix) the added rows' bits this candidate's Exit reads
     lazies: Box<[Lazy]>,
     glz: Box<[Lazy]>,           // the grid's conditions joined where they are read (condition × 2 + a minute earlier; a fixed place in memory)
     gkey: Vec<Option<Vec<u32>>>, // … and the setting's numbers each was joined for
@@ -465,6 +484,7 @@ impl<'a> Worker<'a> {
             raced: false,
             tcap: None,
             store: std::ptr::null(),
+            held: Vec::new(),
             lazies: (0..2 * sw.ndyn).map(|_| Lazy::default()).collect(),
             glz: (0..2 * sw.conds.len()).map(|_| Lazy::default()).collect(),
             gkey: vec![None; 2 * sw.conds.len()],
@@ -545,6 +565,85 @@ impl<'a> Worker<'a> {
         tag(&self.lazies[q])
     }
 
+    /// (Mix) does this candidate's Exit read a leg?
+    fn mixed(&self, ci: usize) -> bool {
+        match (&self.sw.cases[ci].mix, self.geno.is_null()) {
+            (Some(mx), false) => match unsafe { &(&*self.geno).conds[mx.slot] } {
+                Some(c) => c.terms.iter().any(|t| t.kind == 0 && mx.of.get(&t.id).map_or(false, |r| r.leg)),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// (Mix) the candidate's Exit in this case: none · a bitset · its rows minute by minute
+    fn mix_exit(&mut self, ci: usize, case: &mut Case, mixed: bool) -> Result<(), i32> {
+        let sw = self.sw;
+        let mx = match &sw.cases[ci].mix {
+            Some(m) if !self.geno.is_null() => m,
+            _ => return Ok(()),
+        };
+        let g = unsafe { &*self.geno };
+        let c = match &g.conds[mx.slot] {
+            None => {
+                case.exit_none();
+                return Ok(());
+            }
+            Some(c) => c,
+        };
+        if !mixed {
+            case.exit_bits(mx.at);
+            return Ok(());
+        }
+        let n0 = sw.cases[ci].src.len();
+        self.ptrs[ci].truncate(n0);
+        let mut rows = Vec::with_capacity(c.terms.len());
+        let mut clock = false;
+        for t in &c.terms {
+            if t.kind == 0 {
+                let r = mx.of.get(&t.id).ok_or(-3)?;
+                clock |= r.clock;
+                rows.push(crate::kern::ExRow::Own(r.j, r.op));
+                continue;
+            }
+            let p = if self.store.is_null() {
+                if t.kind == 1 { self.gene_bits(t.id, t.op, t.lv) } else { self.form_bits(t.id, t.op, t.lv) }
+            } else {
+                let b = if t.kind == 1 {
+                    sw.genes[t.id as usize]
+                } else {
+                    let ft = unsafe { &*self.forms };
+                    ft.f[t.id as usize].bytes.as_ref().expect("a formula's bytes are held while it is read").as_ptr()
+                };
+                let (m, nw) = (sw.m, self.nw);
+                let st = unsafe { &*self.store };
+                let a = st.get(vec![2 + t.kind as u32, t.id, t.op as u32, t.lv as u32], || byte_words(unsafe { slice::from_raw_parts(b, m) }, t.op, t.lv, nw));
+                let p = a.w.as_ptr();
+                self.held.push(a);
+                p
+            };
+            rows.push(crate::kern::ExRow::Bits(self.ptrs[ci].len()));
+            self.ptrs[ci].push(p as u64);
+        }
+        case.exit_rows(&rows, &c.joins, clock)
+    }
+
+    /// (Mix) the candidate's leg-reading Exits as one number: its rows and joins (their numbers are knobs, known apart)
+    fn mix_print(&self, mut h: u64) -> u64 {
+        for ci in 0..self.sw.cases.len() {
+            if let (Some(mx), true) = (&self.sw.cases[ci].mix, self.mixed(ci)) {
+                h = mix(h, 0x4d49_5800 + ci as u64);
+                if let Some(c) = unsafe { &(&*self.geno).conds[mx.slot] } {
+                    for (k, t) in c.terms.iter().enumerate() {
+                        let j = if k == 0 { 0 } else { 1 + c.joins[k - 1] as u64 };
+                        h = mix(h, (t.kind as u64) << 60 | j << 56 | (t.op as u64) << 48 | (t.lv as u64) << 40 | t.id as u64);
+                    }
+                }
+            }
+        }
+        h
+    }
+
     /// a dynamic condition (a case's Entry / Exit) of the candidate: its terms combined left to right; none = never true
     fn dyn_bits(&mut self, slot: usize, noclk: bool) -> *const u64 {
         let g = unsafe { &*self.geno };
@@ -597,6 +696,9 @@ impl<'a> Worker<'a> {
                     PSrc::Cond(cid, nc) if sw.dynmap.get(cid).map_or(false, |&d| d >= 0) => {
                         mix(0xD1 ^ ((j as u64) << 8), &mut x, &mut y);
                         let p = self.ptrs[ci][j];
+                        if p == 0 {
+                            continue; // (Mix: read minute by minute — its rows are added below)
+                        }
                         if p & 1 != 0 {
                             (*((p & !1) as *const Lazy)).each(|wi, w| {
                                 mix(wi as u64, &mut x, &mut y);
@@ -623,6 +725,12 @@ impl<'a> Worker<'a> {
             // (round 70) the terms it switches off change its descriptors: part of what the kernel reads
             for &r in &(*self.geno).rm {
                 mix(0xB0 ^ ((r as u64) << 8), &mut x, &mut y);
+            }
+        }
+        if sw.cases.iter().any(|c| c.mix.is_some()) {
+            mix(self.mix_print(0x6d69_7870), &mut x, &mut y);
+            for (q, &c) in self.c.iter().enumerate() {
+                mix(0xA7 ^ ((q as u64) << 8) ^ ((c as u64) << 32), &mut x, &mut y);
             }
         }
         mix(self.nd_cut as u64 ^ 0xE0E0_0000_0000_0000, &mut x, &mut y);
@@ -1117,10 +1225,13 @@ impl<'a> Worker<'a> {
         let easy = self.easy == Some(true);
         let glazy = easy && sw.lazy && sw.asks && self.geno.is_null();
         let mut cases: Vec<Case> = Vec::with_capacity(sw.cases.len());
+        self.held.clear();
         for ci in 0..sw.cases.len() {
             let ct = &sw.cases[ci];
+            let mixed = self.mixed(ci);
             for (j, src) in ct.src.iter().enumerate() {
                 let a = match *src {
+                    PSrc::Cond(..) if mixed && ct.mix.as_ref().map_or(false, |m| j == m.at || j == m.at + 1) => 0,
                     PSrc::Cond(cid, nc) => match sw.dynmap.get(cid) {
                         Some(&d) if d >= 0 && sw.lazy && !self.geno.is_null() && !self.store.is_null() => self.lazy_bits(d as usize, nc),
                         _ if glazy => self.grid_lazy(cid, nc),
@@ -1158,6 +1269,7 @@ impl<'a> Worker<'a> {
             c.boxed = self.boxed[ci];
             c.asked = self.asked[ci];
             c.solo = self.solo[ci];
+            self.mix_exit(ci, &mut c, mixed)?;
             cases.push(c);
         }
         prof_add(0, t0);
@@ -1218,6 +1330,7 @@ impl<'a> Worker<'a> {
             for &q in &self.tk {
                 h = mix(h, (q as u64) << 32 | self.c[q] as u64);
             }
+            h = self.mix_print(h); // (an Exit that reads a leg is part of the trade itself)
             Some((sw.paths.get_or_init(|| Paths::new(sw.paths_mb as usize * 1_000_000)), h))
         } else {
             None
@@ -1444,6 +1557,20 @@ pub unsafe extern "C" fn lc_sw_term(h: *mut Sweep, td: *const f64, n: usize) -> 
     (s.terms.len() - 1) as i32
 }
 
+/// (Mix) case ci's own Exit when reads a leg: the genetic mutation builds the candidate's (slot = its place in the genome) from rows [term id, its
+/// place in the template's Exit, its comparison or −1, reads a leg, reads the clock] × n; at = the place of its bitset pointers
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_mix(h: *mut Sweep, ci: usize, slot: usize, at: usize, rows: *const i64, n: usize) -> i32 {
+    let s = &mut *h;
+    if ci >= s.cases.len() || at + 1 >= s.cases[ci].src.len() {
+        return -3;
+    }
+    let v = slice::from_raw_parts(rows, n * 5);
+    let of = v.chunks(5).map(|r| (r[0] as u32, MixRow { j: r[1] as usize, op: r[2] as i32, leg: r[3] != 0, clock: r[4] != 0 })).collect();
+    s.cases[ci].mix = Some(Mix { slot, at, of });
+    0
+}
+
 /// a condition: its terms (defined before) and the joins (0 AND · 1 OR), read left to right
 #[no_mangle]
 pub unsafe extern "C" fn lc_sw_cond(h: *mut Sweep, terms: *const i64, n: usize, joins: *const u8) -> i32 {
@@ -1484,6 +1611,7 @@ pub unsafe extern "C" fn lc_sw_case(h: *mut Sweep, cd: *const f64, ncd: usize, p
         cd: slice::from_raw_parts(cd, ncd).to_vec(),
         patch: (0..npatch).map(|k| (p[2 * k] as usize, p[2 * k + 1] as usize)).collect(),
         src: srcs,
+        mix: None,
     });
     (s.cases.len() - 1) as i32
 }

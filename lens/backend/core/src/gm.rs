@@ -113,6 +113,9 @@ pub struct Fit {
     goals: Vec<(usize, f64)>, // (field on the ranked part, sign)
     kelly_goal: bool,
     fade_aim: bool,
+    // 2026-12-27: "remove the fade on the unseen days" (optimise.Search.nuf): judged on the whole period — o = where its numbers start in a row
+    nuf: bool,
+    o: usize,
     steady: bool, // round 68: the Sharpe gained 25 % (not the recency-weighted profit), Kelly 10 % (auto.Smart.J steady_fit)
     cur: Vec<f64>, // the quant now's row + its two cycle counts
     n0: i64,
@@ -124,11 +127,14 @@ pub struct Fit {
     refs: Vec<f64>,
     nref: usize,
     rlen: usize,
+    refid: u64, // (these references' own number: what each thread keeps worked out of them, ref_sums)
     // the goal targets (owner 2026-12-15, auto.Smart.tg): "trades around N" (0 = off) · "Kelly at least K" (NaN = off) — lc_gm_targets
     t_trades: f64,
     k_min: f64,
     // 2026-12-26: a quant trading more than this on the ranked days is not kept (0 = off; genmut.GenMut.t_cap, lc_gm_cap)
     pub(crate) t_cap: f64,
+    // 2026-12-27: the ticked conditions of a focus run (field, sign) — each better than the quant now, or it costs a step (lc_gm_must)
+    must: Vec<(usize, f64)>,
     pub(crate) strong: Option<Strong>,
 }
 
@@ -153,31 +159,32 @@ pub struct Strong {
 const YEAR: f64 = 250.0;
 
 impl Strong {
-    fn score(&self, l: &Lay, r: &[f64], bs: &[f64], n_terms: i64, nodes: i64, fades: bool) -> f64 {
-        let yrs = l.split as f64 / YEAR;
-        let p = r[F_PROFIT] / yrs;
+    /// o: where the numbers it is judged by start in the row (Fit::o); depth: how deep its fade on the unseen days is (0 without the option)
+    fn score(&self, l: &Lay, r: &[f64], bs: &[f64], n_terms: i64, nodes: i64, fades: bool, o: usize, depth: f64) -> f64 {
+        let yrs = (if o > 0 { l.d } else { l.split }) as f64 / YEAR;
+        let p = r[o + F_PROFIT] / yrs;
         if !(p > 0.0) {
             return -5.0 + py_max(-4.0, p / self.p0);
         }
-        let n = r[F_TRADES] / yrs;
+        let n = r[o + F_TRADES] / yrs;
         let up = bs.iter().filter(|&&v| v > 0.0).count() as f64 / py_max(bs.len() as f64, 1.0);
         let mean = r[F_PROFIT] / py_max(bs.len() as f64, 1.0);
         let mut mn = f64::INFINITY;
         for &b in bs {
             mn = py_min(mn, b);
         }
-        let weak = if bs.is_empty() { 1.0 } else { py_max(0.0, py_min(1.0, mn / mean)) };
-        let sh = py_max(r[F_SHARPE], 0.0);
-        let k = py_max(r[F_KELLY], 0.0);
+        let weak = if bs.is_empty() { 1.0 } else if mean > 0.0 { py_max(0.0, py_min(1.0, mn / mean)) } else { 0.0 };
+        let sh = py_max(r[o + F_SHARPE], 0.0);
+        let k = py_max(r[o + F_KELLY], 0.0);
         let x = [
             p / (p + self.p0),
-            self.d0 / (r[F_MAXDD] + self.d0),
+            self.d0 / (r[o + F_MAXDD] + self.d0),
             sh / (sh + 2.0),
             k / (k + 2.0),
             0.7 * up + 0.3 * weak,
             if n < self.lo { n / self.lo } else if n > self.hi { self.hi / n } else { 1.0 },
-            r[F_SMOOTH] / 100.0,
-            r[F_WIN] / 100.0,
+            r[o + F_SMOOTH] / 100.0,
+            r[o + F_WIN] / 100.0,
         ];
         let mut f = 0.0;
         let mut low = 0.0f64;
@@ -194,6 +201,9 @@ impl Strong {
         if fades {
             f -= 0.15;
         }
+        if o > 0 {
+            f -= 0.5 * depth;
+        }
         f
     }
 }
@@ -205,21 +215,24 @@ impl Fit {
     }
 }
 
-/// genmut.corr_exact: Pearson with exactly rounded sums (math.fsum); 0 when either series is flat
-fn corr_exact(a: &[f64], b: &[f64]) -> f64 {
-    let n = a.len();
-    if n < 3 {
+static REF_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// auto.corr_part of one series: its exactly rounded sum and its squares' sum about the mean (0 = flat). A day without a trade adds nothing to
+/// an exactly rounded sum, so only the days with one are added up
+fn corr_part(a: &[f64]) -> (f64, f64) {
+    let s = crate::stats::fsum(a.iter().copied().filter(|&x| x != 0.0));
+    let q = crate::stats::fsum(a.iter().filter(|&&x| x != 0.0).map(|&x| x * x));
+    let v = q - s * s / a.len() as f64;
+    (s, if v > 1e-12 * q { v } else { 0.0 })
+}
+
+/// auto.corr_exact: Pearson with exactly rounded sums (math.fsum); 0 when either series is flat (pa / pb: corr_part of each)
+fn corr_exact(a: &[f64], pa: (f64, f64), b: &[f64], pb: (f64, f64)) -> f64 {
+    if a.len() < 3 || !(pa.1 > 0.0 && pb.1 > 0.0) {
         return 0.0;
     }
-    let ma = crate::stats::fsum(a.iter().copied()) / n as f64;
-    let mb = crate::stats::fsum(b.iter().copied()) / n as f64;
-    let saa = crate::stats::fsum(a.iter().map(|&x| (x - ma) * (x - ma)));
-    let sbb = crate::stats::fsum(b.iter().map(|&y| (y - mb) * (y - mb)));
-    let sab = crate::stats::fsum(a.iter().zip(b).map(|(&x, &y)| (x - ma) * (y - mb)));
-    if !(saa > 0.0 && sbb > 0.0) {
-        return 0.0;
-    }
-    let r = sab / saa.sqrt() / sbb.sqrt();
+    let sab = crate::stats::fsum(a.iter().zip(b).filter(|(&x, _)| x != 0.0).map(|(&x, &y)| x * y));
+    let r = (sab - pa.0 * pb.0 / a.len() as f64) / pa.1.sqrt() / pb.1.sqrt();
     if r > 1.0 {
         1.0
     } else if r < -1.0 {
@@ -227,6 +240,63 @@ fn corr_exact(a: &[f64], b: &[f64]) -> f64 {
     } else {
         r
     }
+}
+
+/// auto.weekly: every five trading days added up (the last ones may be fewer)
+fn weekly(a: &[f64]) -> Vec<f64> {
+    a.chunks(WEEK).map(|c| c.iter().fold(0.0, |s, &x| s + x)).collect()
+}
+
+const WEEK: usize = 5;
+const WEEKS_MIN: usize = 20; // fewer weeks than this: only day by day
+
+/// a reference quant's side of the correlation, on the first `split` days: its week sums and both corr_parts
+struct RefSums {
+    day: (f64, f64),
+    wk: Vec<f64>,
+    wkp: (f64, f64),
+}
+
+thread_local! {
+    static REFS: std::cell::RefCell<Vec<(u64, usize, std::rc::Rc<Vec<RefSums>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// auto.corr_two against every reference, the highest: day by day and week by week (2026-12-30: two quants that never trade on the same day can still
+/// lose in the same weeks). The references' own sums are worked out once a thread
+fn corr_max(a: &[f64], fit: &Fit) -> f64 {
+    let sp = a.len();
+    let rs = REFS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(x) = c.iter().find(|x| x.0 == fit.refid && x.1 == sp) {
+            return x.2.clone();
+        }
+        let v: Vec<RefSums> = (0..fit.nref)
+            .map(|k| {
+                let r = &fit.refs[k * fit.rlen..k * fit.rlen + sp];
+                let wk = weekly(r);
+                let wkp = corr_part(&wk);
+                RefSums { day: corr_part(r), wk, wkp }
+            })
+            .collect();
+        if c.len() > 7 {
+            c.clear();
+        }
+        let v = std::rc::Rc::new(v);
+        c.push((fit.refid, sp, v.clone()));
+        v
+    });
+    let pa = corr_part(a);
+    let wk = if sp >= WEEK * WEEKS_MIN { weekly(a) } else { Vec::new() };
+    let pw = if wk.is_empty() { (0.0, 0.0) } else { corr_part(&wk) };
+    let mut best: Option<f64> = None;
+    for (k, r) in rs.iter().enumerate() {
+        let mut v = corr_exact(a, pa, &fit.refs[k * fit.rlen..k * fit.rlen + sp], r.day);
+        if !wk.is_empty() {
+            v = py_max(v, corr_exact(&wk, pw, &r.wk, r.wkp));
+        }
+        best = Some(match best { None => v, Some(b) => py_max(b, v) });
+    }
+    best.unwrap_or(0.0)
 }
 
 pub struct Gm {
@@ -314,7 +384,10 @@ pub(crate) unsafe fn val_begin(gm: &Gm, wk: &mut Worker, g: &Genome) -> Result<(
     wk.geno = g as *const Genome;
     wk.omemo = std::ptr::null();
     wk.forms = gm.ft.get() as *const crate::gmform::FormTab;
+    // (the start itself may trade more than the search allows: the finder's looks begin from one plain idea, 2026-12-30 — it is only measured here)
+    let tc = wk.tcap.take();
     let ok = wk.one();
+    wk.tcap = tc;
     wk.geno = std::ptr::null();
     if !ok? {
         return Err(-11);
@@ -460,13 +533,7 @@ fn ext(l: &Lay, di: &[i32], pnl: &[f64], thr: f64, row: &[f64], out: &mut Vec<f6
     out.push(c_all);
     if fit.corr_on {
         // genmut.GenMut._ext: the highest correlation with a reference quant on the ranked days
-        let mut best: Option<f64> = None;
-        for k in 0..fit.nref {
-            let rf = &fit.refs[k * fit.rlen..k * fit.rlen + l.split];
-            let v = corr_exact(&daily[..l.split], rf);
-            best = Some(match best { None => v, Some(b) => py_max(b, v) });
-        }
-        out.push(best.unwrap_or(0.0));
+        out.push(corr_max(&daily[..l.split], fit));
     }
 }
 
@@ -485,6 +552,26 @@ fn npclip01(x: f64) -> f64 {
 }
 
 impl Fit {
+    /// optimise.Search.unseen_paces: profit a day on the ranked days · on the unseen days
+    fn unseen_paces(&self, l: &Lay, r: &[f64]) -> (f64, f64) {
+        (r[F_PROFIT] / l.split as f64, r[NF + F_PROFIT] / (l.d as i64 - l.split as i64).max(1) as f64)
+    }
+
+    /// optimise.Search.unseen_depth: how deep the fade on the unseen days is, 0 (none) … 1
+    fn unseen_depth(&self, l: &Lay, r: &[f64]) -> f64 {
+        let (p0, p1) = self.unseen_paces(l, r);
+        if p0 <= 0.0 {
+            return if p1 > 0.0 { 0.0 } else { 1.0 };
+        }
+        let want = FADE_OK * p0;
+        py_max(0.0, py_min(1.0, (want - p1) / want))
+    }
+
+    /// one goal's number of the part it is judged by (auto.Smart.rel)
+    fn rel_o(&self, r: &[f64], c: &[f64], f: usize, sign: f64) -> f64 {
+        self.rel(&r[self.o..], &c[self.o..], f, sign)
+    }
+
     fn rel(&self, r: &[f64], c: &[f64], f: usize, sign: f64) -> f64 {
         let (a, b) = (r[f], c[f]);
         if f == F_TRADES && self.t_trades > 0.0 {
@@ -496,7 +583,30 @@ impl Fit {
 
     /// auto.Smart.under_k: below "Kelly at least K"
     fn under_k(&self, r: &[f64]) -> bool {
-        !self.k_min.is_nan() && !(r[F_KELLY] >= self.k_min)
+        !self.k_min.is_nan() && !(r[self.o + F_KELLY] >= self.k_min)
+    }
+
+    /// auto.Smart.missed: (how much worse than now on the conditions profit, Kelly and the worst fall do not cover, conditions not met)
+    fn missed(&self, r: &[f64]) -> (f64, i64) {
+        let (mut short, mut n) = (0.0f64, 0i64);
+        for &(f, sign) in &self.must {
+            let (a, b) = (r[self.o + f], self.cur[self.o + f]);
+            let (ok, worse) = if f == F_TRADES && self.t_trades > 0.0 {
+                let (da, db) = ((a - self.t_trades).abs(), (b - self.t_trades).abs());
+                (da <= 0.1 * self.t_trades || da < db, (da - db) / self.t_trades)
+            } else if f == F_KELLY && !self.k_min.is_nan() {
+                (a >= self.k_min, 0.0)
+            } else {
+                (sign * a > sign * b, sign * (b - a) / py_max(b.abs(), 1e-6))
+            };
+            if !ok {
+                n += 1;
+                if f != F_PROFIT && f != F_KELLY && f != F_MAXDD && worse > 0.0 {
+                    short += py_min(1.0, worse);
+                }
+            }
+        }
+        (short, n)
     }
 
     /// the 8 stretches' profits of the ranked days (the row's Σ per block)
@@ -519,6 +629,10 @@ impl Fit {
     }
 
     fn fades_in(&self, l: &Lay, r: &[f64]) -> bool {
+        if self.nuf {
+            let (p0, p1) = self.unseen_paces(l, r);
+            return p1 <= 0.0 || (p0 > 0.0 && p1 < FADE_OK * p0);
+        }
         if l.s == 0 {
             return false;
         }
@@ -579,22 +693,28 @@ impl Fit {
         let mut j = 0.0f64;
         for (k, &(f, sign)) in self.goals.iter().enumerate() {
             let w = (n - k as f64) / (n * (n + 1.0) / 2.0);
-            j += w * self.rel(r, c, f, sign);
+            j += w * self.rel_o(r, c, f, sign);
         }
+        let o = self.o;
         if !self.kelly_goal {
             if self.steady {
-                j = 0.9 * j + 0.1 * clip1((r[F_KELLY] - c[F_KELLY]) / py_max(c[F_KELLY].abs(), 1e-6));
+                j = 0.9 * j + 0.1 * clip1((r[o + F_KELLY] - c[o + F_KELLY]) / py_max(c[o + F_KELLY].abs(), 1e-6));
             } else {
-                j = 0.8 * j + 0.2 * clip1((r[F_KELLY] - c[F_KELLY]) / py_max(c[F_KELLY].abs(), 1e-6));
+                j = 0.8 * j + 0.2 * clip1((r[o + F_KELLY] - c[o + F_KELLY]) / py_max(c[o + F_KELLY].abs(), 1e-6));
             }
         }
         if self.steady {
-            j = 0.75 * j + 0.25 * clip1((r[F_SHARPE] - c[F_SHARPE]) / py_max(c[F_SHARPE].abs(), 1e-6));
+            j = 0.75 * j + 0.25 * clip1((r[o + F_SHARPE] - c[o + F_SHARPE]) / py_max(c[o + F_SHARPE].abs(), 1e-6));
         } else if let (Some(a), Some(b)) = (self.recency(l, r), self.recency(l, c)) {
             j = 0.75 * j + 0.25 * clip1((a - b) / py_max(b.abs(), 1e-6));
         }
-        let (cr, cb) = (r[l.w], c[l.w]);
-        0.9 * j + 0.1 * clip1((cb - cr) / py_max(cb, 1.0))
+        let y = l.w + if self.nuf { 1 } else { 0 };
+        let (cr, cb) = (r[y], c[y]);
+        j = 0.9 * j + 0.1 * clip1((cb - cr) / py_max(cb, 1.0));
+        if self.nuf {
+            j += 0.5 * (self.unseen_depth(l, c) - self.unseen_depth(l, r));
+        }
+        j
     }
 
     /// 2026-12-25: how deep a quant's worst fall must be for its fitness to end below thr whatever the days still to come bring (None: no such
@@ -602,22 +722,25 @@ impl Fit {
     /// 0.15 + 1.5 s, J is at most 1 less the fall's own part of it (goal weight × the factors around it) × (1 + s), the profitable
     /// stretches add at most 0.15, everything else only takes away
     pub(crate) fn too_deep(&self, thr: f64) -> Option<f64> {
-        let c = self.cur.get(F_MAXDD).copied().unwrap_or(0.0);
+        let c = self.cur.get(self.o + F_MAXDD).copied().unwrap_or(0.0);
         if let Some(s) = &self.strong {
             // (every other part is at most 1 and the costs only take away: the score is at most (its weight + wmin) × ln(d0 ÷ (fall + d0)))
             let w = s.w[1] + s.wmin;
-            if self.corr_on || !thr.is_finite() || !(w > 1e-9) || thr >= 0.0 || thr < -4.0 {
+            // (a correlation only takes away too: the bound holds for the non-correlated finder, 2026-12-30)
+            if !thr.is_finite() || !(w > 1e-9) || thr >= 0.0 || thr < -4.0 {
                 return None;
             }
             return Some(py_max(s.d0 / (thr / w).exp() - s.d0, 0.0) * (1.0 + 1e-9) + 0.02);
         }
-        if self.fade_aim || self.corr_on || !(c >= 1.0) || !thr.is_finite() {
+        if self.fade_aim || !(c >= 1.0) || !thr.is_finite() {
             return None;
         }
         let n = self.goals.len() as f64;
         let w: f64 = self.goals.iter().enumerate().filter(|(_, g)| g.0 == F_MAXDD && g.1 < 0.0).map(|(k, _)| (n - k as f64) / (n * (n + 1.0) / 2.0)).sum();
         let w = w * 0.9 * 0.75 * if self.kelly_goal { 1.0 } else if self.steady { 0.9 } else { 0.8 };
-        let s = (1.0 - w - thr) / (1.5 + w) + 1e-6;
+        // (with the unseen-days option a shallower fade adds at most half a point)
+        // (the finder takes half of the shortfall's cost: 0.075 + 0.75 s)
+        let s = if self.corr_on { (1.075 + if self.nuf { 0.5 } else { 0.0 } - w - thr) / (0.75 + w) } else { (1.0 + if self.nuf { 0.5 } else { 0.0 } - w - thr) / (1.5 + w) } + 1e-6;
         if s >= 1.0 {
             return None;
         }
@@ -631,7 +754,7 @@ impl Fit {
         }
         if let Some(s) = &self.strong {
             let bs = if l.s > 0 { self.blocks(l, r) } else { &[] };
-            let mut f = s.score(l, r, bs, n_terms, nodes, self.fades_in(l, r));
+            let mut f = s.score(l, r, bs, n_terms, nodes, self.fades_in(l, r), self.o, if self.nuf { self.unseen_depth(l, r) } else { 0.0 });
             if self.corr_on {
                 let cr = r[l.w + 2];
                 f -= 0.1 * py_max(0.0, cr);
@@ -645,17 +768,23 @@ impl Fit {
         let mut f = self.j(l, r);
         if !self.fade_aim {
             let mut short = 0.0f64;
-            if r[F_PROFIT] < c[F_PROFIT] {
-                short += py_min(1.0, (c[F_PROFIT] - r[F_PROFIT]) / py_max(c[F_PROFIT].abs(), 1.0));
+            let (rj, cj) = (&r[self.o..], &c[self.o..]); // the part it is judged by
+            if rj[F_PROFIT] < cj[F_PROFIT] {
+                short += py_min(1.0, (cj[F_PROFIT] - rj[F_PROFIT]) / py_max(cj[F_PROFIT].abs(), 1.0));
             }
-            if r[F_MAXDD] > c[F_MAXDD] {
-                short += py_min(1.0, (r[F_MAXDD] - c[F_MAXDD]) / py_max(c[F_MAXDD].abs(), 1.0));
+            if rj[F_MAXDD] > cj[F_MAXDD] {
+                short += py_min(1.0, (rj[F_MAXDD] - cj[F_MAXDD]) / py_max(cj[F_MAXDD].abs(), 1.0));
             }
-            if r[F_KELLY] < c[F_KELLY] {
-                short += py_min(1.0, (c[F_KELLY] - r[F_KELLY]) / py_max(c[F_KELLY].abs(), 1e-6));
+            if rj[F_KELLY] < cj[F_KELLY] {
+                short += py_min(1.0, (cj[F_KELLY] - rj[F_KELLY]) / py_max(cj[F_KELLY].abs(), 1e-6));
             }
+            let (more, miss) = if self.must.is_empty() { (0.0, 0) } else { self.missed(r) };
+            short += more;
             if short > 0.0 {
                 f -= (0.15 + 1.5 * short) * (if self.corr_on { 0.5 } else { 1.0 });
+            }
+            if miss > 0 {
+                f -= 0.15 * miss as f64;
             }
         }
         if l.s > 0 {
@@ -781,7 +910,7 @@ pub unsafe extern "C" fn lc_gm_setup(sw: *mut Sweep, genes: *const u64, ng: usiz
     0
 }
 
-/// the fitness settings: goals [(field, sign) × ng]; flags 1 Kelly is a goal · 2 the fade aim; cur = the quant now's row + 2 cycles
+/// the fitness settings: goals [(field, sign) × ng]; flags 1 Kelly is a goal · 2 the fade aim · 16 no fade on the unseen days (judged on the whole period); cur = the quant now's row + 2 cycles
 #[no_mangle]
 pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usize, flags: i32, cur: *const f64, ncur: usize, n0: i64,
                                    min_trades: f64, thr: f64, nslot: usize, refs: *const f64, nref: usize, rlen: usize, corr_t: f64) -> *mut Gm {
@@ -794,6 +923,8 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             kelly_goal: flags & 1 != 0,
             fade_aim: flags & 2 != 0,
             steady: flags & 4 != 0,
+            nuf: flags & 16 != 0,
+            o: if flags & 16 != 0 { 2 * NF } else { 0 },
             cur: slice::from_raw_parts(cur, ncur).to_vec(),
             n0,
             min_trades,
@@ -803,9 +934,11 @@ pub unsafe extern "C" fn lc_gm_new(sw: *const Sweep, goals: *const f64, ng: usiz
             refs: if corr_on { slice::from_raw_parts(refs, nref * rlen).to_vec() } else { Vec::new() },
             nref: if corr_on { nref } else { 0 },
             rlen,
+            refid: REF_ID.fetch_add(1, Ordering::Relaxed),
             t_trades: 0.0,
             k_min: f64::NAN,
             t_cap: 0.0,
+            must: Vec::new(),
             strong: None,
         },
         nk: (*sw).vals.len(),
@@ -881,6 +1014,17 @@ pub unsafe extern "C" fn lc_gm_targets(h: *mut Gm, trades: f64, kmin: f64) -> i3
     }
     (*h).fit.t_trades = if trades > 0.0 { trades } else { 0.0 };
     (*h).fit.k_min = kmin;
+    0
+}
+
+/// the ticked conditions of a focus run (optimise.musts): (field, sign) × n
+#[no_mangle]
+pub unsafe extern "C" fn lc_gm_must(h: *mut Gm, v: *const f64, n: usize) -> i32 {
+    if h.is_null() {
+        return -1;
+    }
+    let v = slice::from_raw_parts(v, n * 2);
+    (*h).fit.must = (0..n).map(|k| (v[2 * k] as usize, v[2 * k + 1])).collect();
     0
 }
 

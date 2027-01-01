@@ -44,6 +44,113 @@ def dhan_decode(b):
     return out
 
 
+def _pb(b):
+    """one protobuf message → [(number, wire type, value, where it starts)]; ValueError when broken"""
+    out, p = [], 0
+
+    def varint():
+        nonlocal p
+        v = sh = 0
+        while True:
+            if p >= len(b) or sh >= 64:
+                raise ValueError("varint")
+            c = b[p]
+            p += 1
+            v |= (c & 0x7f) << sh
+            if not c & 0x80:
+                return v & (2 ** 64 - 1)
+            sh += 7
+    while p < len(b):
+        k = varint()
+        no, wt = k >> 3, k & 7
+        if not no:
+            raise ValueError("field 0")
+        at = p
+        if wt == 0:
+            v = varint()
+        elif wt in (1, 5):
+            n = 8 if wt == 1 else 4
+            if p + n > len(b):
+                raise ValueError("short")
+            v = struct.unpack_from("<d", b, p)[0] if wt == 1 else None
+            p += n
+        elif wt == 2:
+            n = varint()
+            if p + n > len(b):
+                raise ValueError("short")
+            at, v = p, b[p:p + n]
+            p += n
+        else:
+            raise ValueError("wire type")
+        out.append((no, wt, v, at))
+    return out
+
+
+def _i64(v):
+    return float(v - 2 ** 64 if v >= 2 ** 63 else v)
+
+
+def _up_ltpc(b):
+    ltp, ltt = NAN, 0.0
+    for no, wt, v, _ in _pb(b):
+        if (no, wt) == (1, 1):
+            ltp = v if v > 0 else NAN
+        elif (no, wt) == (2, 0):
+            ltt = _i64(v)
+    return ltp, ltt
+
+
+def _up_body(b, vno, ono):
+    o = [NAN, 0.0, NAN, NAN]
+    for no, wt, v, _ in _pb(b):
+        if (no, wt) == (1, 2):
+            o[:2] = _up_ltpc(v)
+        elif (no, wt) == (vno, 0):
+            o[2] = _i64(v)
+        elif (no, wt) == (ono, 1):
+            o[3] = v
+    return o
+
+
+def upstox_decode(b):
+    """live.rs lc_upstox_decode: (head, rows) or None for a broken message"""
+    typ = now = 0.0
+    rows = []
+    try:
+        for no, wt, v, at in _pb(b):
+            if (no, wt) == (1, 0):
+                typ = float(v)
+            elif (no, wt) == (3, 0):
+                now = _i64(v)
+            elif (no, wt) == (2, 2):
+                key, f = (0, 0), [NAN, 0.0, NAN, NAN, -1.0]
+                for n2, w2, v2, a2 in _pb(v):
+                    if (n2, w2) == (1, 2):
+                        key = (at + a2, len(v2))
+                    elif (n2, w2) == (2, 2):
+                        f = [NAN, 0.0, NAN, NAN, -1.0]
+                        for n3, w3, v3, _ in _pb(v2):
+                            if (n3, w3) == (1, 2):
+                                f = [*_up_ltpc(v3), NAN, NAN, 0.0]
+                            elif (n3, w3) == (2, 2):
+                                for n4, w4, v4, _ in _pb(v3):
+                                    if (n4, w4) == (1, 2):
+                                        f = [*_up_body(v4, 6, 7), 1.0]
+                                    elif (n4, w4) == (2, 2):
+                                        f = [*_up_body(v4, -1, -1)[:2], NAN, NAN, 2.0]
+                            elif (n3, w3) == (3, 2):
+                                f = [*_up_body(v3, 4, 5), 3.0]
+                if len(rows) + 1 >= len(b) // 8 + 2:
+                    return None
+                rows.append((float(key[0]), float(key[1]), *f, 0.0))
+    except ValueError:
+        return None
+    return (typ, now, float(len(rows))), rows
+
+
+VENDORS = (0, 1, 3)                                          # Fyers, Dhan, Upstox (2 = the merged stream)
+
+
 class Cur:
     __slots__ = ("minute", "o", "h", "l", "c", "cum_start", "cum_last", "oi", "ticks", "vadd")
 
@@ -102,14 +209,14 @@ class Bars:
 
     def __init__(self, n):
         self.n = n
-        self.cur = [Cur() for _ in range(3 * n)]
-        self.last_ts = [None] * (3 * n)
-        self.last_ltt = [None] * (3 * n)
-        self.last_ltp = [NAN] * (3 * n)
-        self.last_recv = [0] * (3 * n)
+        self.cur = [Cur() for _ in range(4 * n)]
+        self.last_ts = [None] * (4 * n)
+        self.last_ltt = [None] * (4 * n)
+        self.last_ltp = [NAN] * (4 * n)
+        self.last_recv = [0] * (4 * n)
         self.done = []
-        self.ticks, self.trades = [0, 0, 0], [0, 0, 0]
-        self.hist = [[0] * self.HIST for _ in range(3)]
+        self.ticks, self.trades = [0] * 4, [0] * 4
+        self.hist = [[0] * self.HIST for _ in range(4)]
         self.primary, self.failover_ms = 0, 3000
         self.msrc = [None] * n
         self.first = [-1] * n
@@ -120,7 +227,7 @@ class Bars:
         return min(len(mins), self.n)
 
     def set(self, key, val):
-        if key == 0 and val in (0, 1):
+        if key == 0 and val in VENDORS:
             self.primary = int(val)
         elif key == 1 and val >= 0:
             self.failover_ms = int(val)
@@ -234,9 +341,10 @@ class Bars:
                 self.last_ltp[k] = float(ltp[j])
             self.last_recv[k] = int(recv[j])
             km = 2 * self.n + i
-            pk = self.primary * self.n + i
+            before = [v for v in (self.primary, *[x for x in VENDORS if x != self.primary])]
+            before = before[:before.index(src)]
             if (self.last_ts[km] is None or ts[j] >= self.last_ts[km]) and (
-                    src == self.primary or self.last_recv[pk] == 0 or int(recv[j]) - self.last_recv[pk] > self.failover_ms):
+                    all(self.last_recv[v * self.n + i] == 0 or int(recv[j]) - self.last_recv[v * self.n + i] > self.failover_ms for v in before)):
                 if self.msrc[i] != src:
                     c = self.cur[km]
                     if self.msrc[i] is not None:
@@ -255,7 +363,7 @@ class Bars:
 
     def close(self, minute):
         n = 0
-        for src in range(3):
+        for src in range(4):
             for i in range(self.n):
                 k = src * self.n + i
                 c = self.cur[k]

@@ -4,10 +4,11 @@
 // Exit term green = true now, red = false), open positions, today's trades and the log. Paper fills at the backtest's own prices.
 import { LivePortfolios } from "./livepf.jsx";
 import { SlicerBar, useSlicers } from "./slicer.jsx";
+import { SwapBroker } from "./swapbroker.jsx";
 import React, { useEffect, useState } from "react";
 import { api, inr, Info } from "./ui.jsx";
-import { go } from "./app.jsx";
-import { CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, OUTS, SIGN, STRIKE_TXT, TF, UNARY, opText } from "./builder.jsx";
+import { go, VNAME } from "./app.jsx";
+import { CHOICE_L, DAILY, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, OUTS, SIGN, STRIKE_TXT, TF, UNARY, isDelta, opText } from "./builder.jsx";
 import { LiveData } from "./live.jsx";
 import { NotifyToggle } from "./inbox.jsx";
 import { DrawdownChart, EquityChart, TradeChart } from "./charts.jsx";
@@ -19,7 +20,7 @@ const DEFAULTS = { product: "NRML", entry_buffer_pct: 1, entry_cancel_s: 120, en
 const STATUS = { running: ["run", "Running"], paused: ["wait", "Paused"], stopping: ["wait", "Stopping…"], stopped: ["", "Stopped"], error: ["bad", "Error"] };
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
 const tm = s => s ? new Date(s).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
-const px = v => v == null ? "—" : Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const px = v => v == null ? "—" : Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: Math.abs(v) < 2 ? 6 : 2 });   // (a coin of a few cents)
 const Yes = () => <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>;
 const No = () => <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>;
 
@@ -30,11 +31,12 @@ function Num({ id, label, k, s, set, step = 1, min, max, unit, info }) {
 
 // edit (2026-12-21) = a live quant (its deployment row): the same form filled with its own settings, saved as its next version; pfEdit = {lid, name, n}:
 // a live portfolio's order settings for all its quants (each a new version) — Where / Size are not shown then
-export function DeployDialog({ quant, name, positional, onClose, edit, pfEdit, onDone }) {
+export function DeployDialog({ quant, name, idx, positional, onClose, edit, pfEdit, onDone }) {
+  const dx = isDelta(idx);                                                // a Delta Exchange quant trades in a Delta Exchange account, every other one never there
   const [accs, setAccs] = useState(null), [mode, setMode] = useState(edit ? edit.mode : "paper"), [acc, setAcc] = useState(edit ? edit.account_id : null), [lot, setLot] = useState(edit ? edit.lot_mult : 1);
   const [s, setS] = useState({ ...DEFAULTS, ...((edit && edit.settings) || {}) }), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [dname, setDname] = useState(edit ? edit.name : "");
   const [note, setNote] = useState("");
-  useEffect(() => { api("/api/brokers").then(d => setAccs((d.accounts || []).filter(a => a.role === "orders"))).catch(() => setAccs([])); }, []);
+  useEffect(() => { api("/api/brokers").then(d => setAccs((d.accounts || []).filter(a => a.role === "orders" && (!idx || (a.broker === "delta") === dx)))).catch(() => setAccs([])); }, []);
   useEffect(() => { const k = e => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
   const send = async () => {
     setBusy(true); setErr("");
@@ -66,15 +68,15 @@ export function DeployDialog({ quant, name, positional, onClose, edit, pfEdit, o
               <b>Paper</b><small>Follows the live market and takes every decision, without sending anything to a broker.</small></button>
             {(accs || []).map(a => <button key={a.id} type="button" className={`dp-opt ${mode === "live" && acc === a.id ? "on" : ""}`} data-acc={a.id}
               onClick={() => { setMode("live"); setAcc(a.id); }}><b>{a.name} · {a.client_id}</b>
-              <small>{a.connected ? (a.label || "Real orders on this account") : "Not signed in today — Brokers → Connect first"}</small></button>)}
-            {accs && !accs.length && <div className="dp-opt off"><b>A broker account</b><small>Add Flattrade or Shoonya on the Brokers page for real orders.</small></div>}
+              <small>{a.connected ? (a.label || "Real orders on this account") : dx ? "Not connected — Brokers → Connect first" : "Not signed in today — Brokers → Connect first"}</small></button>)}
+            {accs && !accs.length && <div className="dp-opt off"><b>A broker account</b><small>Add {dx ? "Delta Exchange" : "Flattrade or Shoonya"} on the Brokers page for real orders.</small></div>}
           </div>
           {mode === "live" && <label className="chk dp-shadow" id="dp-shadow-l"><input type="checkbox" id="dp-shadow" checked={!!s.shadow}
             onChange={e => setS({ ...s, shadow: e.target.checked })}/> <b>Shadow</b> — work out every real order (symbols, prices, stop and target,
             trailing, exits) and fill it on live prices, but send <b>nothing</b> to the broker. For testing on a real account.</label>}
           {mode === "live" && !s.shadow && (() => { const a = (accs || []).find(x => x.id === acc);
-            return a && !a.connected ? <p className="dp-warn" id="dp-live-note">This account is not signed in today: Brokers → {a.name} → Connect (its session ends every day — SEBI's daily sign-in).</p>
-              : <p className="dp-warn" id="dp-live-note">Real orders on {a ? `${a.name} ${a.client_id}` : "this account"}: entries as limit orders, the stop loss and target placed at the broker as soon as an entry fills, the trailing stop moving that stop order. The broker accepts them only from the IP registered with it.</p>; })()}
+            return a && !a.connected ? <p className="dp-warn" id="dp-live-note">{dx ? <>This account is not connected: Brokers → {a.name} → Connect.</> : <>This account is not signed in today: Brokers → {a.name} → Connect (its session ends every day — SEBI's daily sign-in).</>}</p>
+              : <p className="dp-warn" id="dp-live-note">Real orders on {a ? `${a.name} ${a.client_id}` : "this account"}: entries as limit orders, the stop loss and target placed at the broker as soon as an entry fills, the trailing stop moving that stop order. {dx ? "Delta Exchange takes them only from the addresses allowed for the key." : "The broker accepts them only from the IP registered with it."}</p>; })()}
         </div>}
         {!pfEdit && <div className="dp-sec"><h4>Size</h4>
           <label className="fld inl">Name<Info label="About the name">Each Deploy is its own live copy of this quant (its own account, lots and orders) — deploy it as many times as you like. Empty = the quant's name (+ #2, #3 … for more copies).</Info>
@@ -178,8 +180,8 @@ export function LivePage({ id, tab, pf }) {
 // the Live page's slicers (owner 2026-12-11: "filter the live by NSE / MCX, the client, the broker — search, multi-select")
 const STATUS_ORDER = ["running", "paused", "stopping", "error", "stopped"];
 const LIVE_SLICERS = [
-  { key: "market", title: "Market", get: r => r.market, order: ["NSE", "MCX"] },
-  { key: "broker", title: "Broker", get: r => r.broker, order: ["Paper", "Shoonya", "Flattrade"] },
+  { key: "market", title: "Market", get: r => r.market, order: ["NSE", "MCX", "DELTA"], label: v => (v === "DELTA" ? "Delta Exchange" : v) },
+  { key: "broker", title: "Broker", get: r => r.broker, order: ["Paper", "Shoonya", "Flattrade", "Delta"] },
   { key: "client", title: "Client", get: r => r.client, order: ["Paper"] },
   { key: "idx", title: "Instrument", get: r => r.idx },
   { key: "mode", title: "Mode", get: r => r.kind, order: ["Live", "Shadow", "Paper"] },
@@ -190,7 +192,7 @@ const LIVE_SLICERS = [
 function Deployments() {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [view, setView] = useState("running");   // owner 2026-12-14: the tiles filter, Running first
   // owner 2026-12-20: "the portfolio as a single live, inside it the quants" — a live portfolio is ONE row here, opened to show its quants
-  const [lps, setLps] = useState({}), [openPf, setOpenPf] = useState(() => new Set()), [pfBusy, setPfBusy] = useState(0), [pfMsg, setPfMsg] = useState("");
+  const [lps, setLps] = useState({}), [openPf, setOpenPf] = useState(() => new Set()), [pfBusy, setPfBusy] = useState(0), [pfMsg, setPfMsg] = useState(""), [swap, setSwap] = useState(false);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let off = false;
@@ -221,7 +223,7 @@ function Deployments() {
   const depRow = (r, sub) => <tr key={r.id} data-dep={r.id} className={`dp-row${sub ? " dp-sub" : ""}`} onClick={() => go(`/live/${r.id}`)}>
         <td>{sub && <span className="dp-ind" aria-hidden="true">└</span>}<b>{r.name}</b><small className="muted"> · L{r.id} · v{r.version || 1} · from Q{r.quant_id}</small></td>
         <td>{r.mode === "paper" ? <span className="chip run">Paper</span> : <span className="chip" title={r.acc_label || ""}>{r.shadow ? "Shadow · " : ""}{r.broker || "Account"} {r.client || r.account_id}</span>}
-          <small className="muted"> · {r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
+          <small className="muted"> · {r.market === "DELTA" ? "Delta" : r.market || ""}{r.idx ? ` ${r.idx}` : ""}</small></td>
         <td><PhaseChip d={r}/>{r.error && <small className="dp-e" title={r.error}> needs a look</small>}</td>
         <td className="num">{r.lot_mult}</td>
         <td className={`num ${(r.pnl || 0) >= 0 ? "up" : "down"}`}>{r.today ? inr(r.pnl) : "—"}</td>
@@ -259,7 +261,9 @@ function Deployments() {
       {tile("open", "Open positions", on.reduce((a, r) => a + (r.open || 0), 0), "trades open now")}
       {tile("stopped", "Stopped", stopped.length, "start again or look back")}
     </div>
-    <div className="card"><div className="tw"><table className="t" id="dp-list">
+    {swap && <SwapBroker title="Change broker" onClose={() => { setSwap(false); setTick(x => x + 1); }}/>}
+    <div className="card">{all.some(r => r.mode === "live") && <div className="c-h dp-lh"><h3>{view === "stopped" ? "Stopped" : view === "open" ? "Open positions" : "Running"}</h3>
+      <button type="button" className="ghost sm" id="dp-swap" onClick={() => setSwap(true)}>Change broker</button></div>}<div className="tw"><table className="t" id="dp-list">
       <thead><tr><th>Quant</th><th>Trades on</th><th>Status</th><th className="num">Lots ×</th><th className="num">Today's P&L</th><th className="num">Trades today</th><th>Last step</th><th/></tr></thead>
       <tbody>{items.map(it => it.r ? depRow(it.r, false) : pfRows(it.g))}
         {!rows.length && <tr><td colSpan={8} className="muted" id="dp-empty">{all.length ? (view === "stopped" ? "Nothing is stopped." : view === "open" ? "No open position now." : stopped.length ? "Nothing is running — the stopped ones are under Stopped above." : "Nothing matches the filters — clear them above.") : "Nothing deployed yet — open a quant's result and press Deploy."}</td></tr>}</tbody></table></div></div>
@@ -273,12 +277,13 @@ function Term({ t, inds, ci }) {
 
 const nfmt = v => v == null ? "–" : Math.abs(v) >= 1000 ? v.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : (+v.toFixed(Math.abs(v) < 10 ? 3 : 2)).toString();
 // the two sides' values on the latest minute, beside the tick / cross (owner 2026-12-11: "the respective data in the live board … indicator values live")
-function Vals({ v, t }) {
+function Vals({ v, t, open }) {
   if (!v || !t) return null;
   const [l, r] = v, un = UNARY.includes(t.op);
   if (l == null && r == null) return null;
   const tm = o => o && ("clock" in o || "time" in o);
-  const show = (x, o) => tm(o) && x != null ? `${String(Math.floor((x + (x >= 375 ? 540 : 555)) / 60)).padStart(2, "0")}:${String(Math.round(x + (x >= 375 ? 540 : 555)) % 60).padStart(2, "0")}` : nfmt(x);
+  const at = open ?? (v.some(x => x >= 375) ? 540 : 555), hm = x => { const m = (Math.round(x) + at) % 1440; return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; };
+  const show = (x, o) => tm(o) && x != null ? hm(x) : nfmt(x);
   return <span className="ck-v" title="The values on the latest minute">{show(l, t.left)}{un ? "" : <> <i>vs</i> {show(r, t.right)}</>}</span>;
 }
 
@@ -297,20 +302,20 @@ function Checklist({ strategy: s, checklist, open }) {
           <i className="ck-ic">{v === true ? <Yes/> : v === false ? <No/> : "–"}</i>
           <em className="ck-j">{k > 0 ? (x.joins || [])[k - 1] || (c.joins || [])[k - 1] : ""}</em>
           {c.terms[k] ? <Term t={c.terms[k]} inds={inds} ci={x.case}/> : <span className="ck-t">Condition {k + 1}</span>}
-          {v == null ? <small className="muted">read inside a trade</small> : <Vals v={(x.values || [])[k]} t={c.terms[k]}/>}</div>)}</div></div>;
+          {v == null ? <small className="muted">read inside a trade</small> : <Vals v={(x.values || [])[k]} t={c.terms[k]} open={isDelta(s.index) ? 1050 : null}/>}</div>)}</div></div>;
   })}</div>;
 }
 
 const ORDER_WORD = { placed: "Placed", order: "Broker update", cancel: "Cancel sent", modify: "Stop moved", entry: "Entry done", exit: "Exit done",
   alert: "Alert", fill: "Stop / target filled", test: "Test" };
-function orderText(o) {
+function orderText(o, cur = "₹") {
   const x = o.detail || {};
-  if (o.kind === "placed") return `${x.side === "B" ? "Buy" : "Sell"} ${x.qty} ${x.tsym} · ${x.kind}${x.trigger ? ` trigger ₹${px(x.trigger)}` : ""} ₹${px(x.price)}`;
-  if (o.kind === "order") return `${x.status}${x.filled ? ` · filled ${x.filled}${x.avg ? ` at ₹${px(x.avg)}` : ""}` : ""}${x.reason ? ` — ${x.reason}` : ""}`;
-  if (o.kind === "modify") return `trigger ₹${px(x.trigger)} · limit ₹${px(x.price)}`;
-  if (o.kind === "entry") return `${x.filled} of ${x.qty} filled${x.avg ? ` at ₹${px(x.avg)}` : ""}${x.why ? ` — ${x.why}` : ""}`;
-  if (o.kind === "exit") return `${x.closed} closed${x.avg ? ` at ₹${px(x.avg)}` : ""} — ${x.why}${x.left ? ` (${x.left} still open)` : ""}`;
-  if (o.kind === "fill") return `${x.which === "sl" ? "Stop loss" : "Target"} filled ${x.qty} at ₹${px(x.avg)}`;
+  if (o.kind === "placed") return `${x.side === "B" ? "Buy" : "Sell"} ${x.qty} ${x.tsym} · ${x.kind}${x.trigger ? ` trigger ${cur}${px(x.trigger)}` : ""} ${cur}${px(x.price)}`;
+  if (o.kind === "order") return `${x.status}${x.filled ? ` · filled ${x.filled}${x.avg ? ` at ${cur}${px(x.avg)}` : ""}` : ""}${x.reason ? ` — ${x.reason}` : ""}`;
+  if (o.kind === "modify") return `trigger ${cur}${px(x.trigger)} · limit ${cur}${px(x.price)}`;
+  if (o.kind === "entry") return `${x.filled} of ${x.qty} filled${x.avg ? ` at ${cur}${px(x.avg)}` : ""}${x.why ? ` — ${x.why}` : ""}`;
+  if (o.kind === "exit") return `${x.closed} closed${x.avg ? ` at ${cur}${px(x.avg)}` : ""} — ${x.why}${x.left ? ` (${x.left} still open)` : ""}`;
+  if (o.kind === "fill") return `${x.which === "sl" ? "Stop loss" : "Target"} filled ${x.qty} at ${cur}${px(x.avg)}`;
   return x.text || x.why || "";
 }
 
@@ -419,8 +424,8 @@ function RunPage({ id }) {
       {d.today && d.prices && <div className="dp-strip" id="dp-strip">
         <span><small>Index</small><b>{d.prices.spot != null ? nfmt(d.prices.spot) : "–"}</b></span>
         <span><small>Future</small><b>{d.prices.fut != null ? nfmt(d.prices.fut) : "–"}</b></span>
-        <span title="The vendor whose prices Lens uses; the other one takes over by itself when it goes quiet"><small>Prices from</small><b>{d.prices.primary === "dhan" ? "Dhan" : "Fyers"}</b>
-          <em>{Object.entries(d.prices.feeds || {}).map(([v, st]) => <i key={v} className={`dp-dot ${st === "connected" ? "on" : "off"}`} title={`${v}: ${st || "off"}`}>{v === "fyers" ? "F" : "D"}</i>)}</em></span>
+        <span title="The vendor whose prices Lens uses; the others take over by themselves when it goes quiet"><small>Prices from</small><b>{VNAME[d.prices.primary] || (d.prices.primary === "delta" ? "Delta Exchange" : "Fyers")}</b>
+          <em>{Object.entries(d.prices.feeds || {}).map(([v, st]) => <i key={v} className={`dp-dot ${st === "connected" ? "on" : "off"}`} title={`${VNAME[v] || v}: ${st || "off"}`}>{(VNAME[v] || v)[0]}</i>)}</em></span>
         <span title="Stop loss, target and trailing stop are checked on every tick"><small>Stops watched on ticks</small><b>{d.watched || 0} {d.watched === 1 ? "leg" : "legs"}</b></span>
         {(d.unwatched || []).length > 0 && <span className="warn" title="These contracts are not streamed: their stops are checked at the minute's close only"><small>Not streamed</small><b>{d.unwatched.join(", ")}</b></span>}
       </div>}
@@ -462,7 +467,7 @@ function RunPage({ id }) {
       <div className="modal-f"><button type="button" className="ghost" onClick={() => setSq(null)}>Cancel</button>
         <button type="button" className="primary bk-danger" id="dp-sq-ok" onClick={() => square(sq)}>Square off this leg</button></div></div></div>}
     {details && <QuantDetails strategy={d.strategy} name={d.name} live={d} onClose={() => setDetails(false)}/>}
-    {editSet && <DeployDialog edit={d} positional={!!(((d.strategy || {}).options || {}).positional)} onClose={() => setEditSet(false)}
+    {editSet && <DeployDialog edit={d} idx={(d.strategy || {}).index} positional={!!(((d.strategy || {}).options || {}).positional)} onClose={() => setEditSet(false)}
       onDone={() => { setEditSet(false); setSaved(true); load(); }}/>}
     {verOpen && <Versions d={d} onClose={() => setVerOpen(false)} onChanged={() => { load(); setSaved(true); }}/>}
     {legLog && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setLegLog(null)}><div className="modal wide" role="dialog" aria-label="The leg's log" id="dp-leglog">
@@ -567,14 +572,14 @@ function LogView({ id, txn, leg, compact }) {
 
 function OrdersTab({ d }) {
   const [q, setQ] = useState("");
-  const w = q.trim().toLowerCase(), all = d.orders || [];
-  const rows = w ? all.filter(o => `${o.oid || ""} ${o.tag || ""} ${ORDER_WORD[o.kind] || o.kind} ${orderText(o)}`.toLowerCase().includes(w)) : all;
+  const w = q.trim().toLowerCase(), all = d.orders || [], cur = d.market === "DELTA" || isDelta(d.idx) ? "$" : "₹";
+  const rows = w ? all.filter(o => `${o.oid || ""} ${o.tag || ""} ${ORDER_WORD[o.kind] || o.kind} ${orderText(o, cur)}`.toLowerCase().includes(w)) : all;
   return (<div className="card c-pad" id="dp-orders"><div className="c-h"><h3>Orders at the broker</h3><span className="chip">{all.length}</span>
       <Info label="About the orders">Every order action of this deployment at the broker and every answer (the latest 300) — sent, filled, refused, cancelled, the stop moved. The Log tab has the same in sentences with the transaction numbers, and older ones.</Info>
       <input type="search" className="dp-q" placeholder="Search an order number, a contract …" value={q} onChange={e => setQ(e.target.value)} id="dp-ord-q" aria-label="Search orders"/></div>
     {rows.length ? <div className="tw dp-tall"><table className="t"><thead><tr><th>Day</th><th>Time</th><th>What</th><th>Order</th><th>Details</th></tr></thead>
       <tbody>{rows.map(o => <tr key={o.id} data-kind={o.kind}><td>{dayTxt(o.at)}</td><td className="mono">{istT(o.at)}</td><td>{ORDER_WORD[o.kind] || o.kind}</td><td className="mono">{o.oid || ""}</td>
-        <td className="dp-wrap">{orderText(o)}</td></tr>)}</tbody></table></div> : <p className="muted">{all.length ? "Nothing matches the search." : "No orders yet."}</p>}</div>);
+        <td className="dp-wrap">{orderText(o, cur)}</td></tr>)}</tbody></table></div> : <p className="muted">{all.length ? "Nothing matches the search." : "No orders yet."}</p>}</div>);
 }
 
 

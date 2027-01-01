@@ -48,7 +48,7 @@ def attach(job, rep, mk, lot, own):
     if not cur or not rep.get("top") or abs(judged - own) < 1e-9 or _of(base) != judged:
         return None
     S = O.Search({"base": base, "knobs": [], "goals": [], "target": "profit", "min_trades": 1, "oos_pct": job["oos_pct"], "recent_pct": rep.get("recent_pct"),
-                  "method": "grid", "budget": 1}, mk, lot)
+                  "method": "grid", "budget": 1, "no_unseen_fade": job.get("no_unseen_fade"), "aim": job.get("aim")}, mk, lot)
     te = rep.get("top_equity") or {}
     if te.get("days") and te["days"] != S.days or rep.get("split_day") != S.days[S.split]:
         return {"why": "other days"}
@@ -81,7 +81,8 @@ def attach(job, rep, mk, lot, own):
     t0 = time.monotonic()
     a, eq, di0, p0 = work(_slip(now, own))
     out = {"slip": own, "judged": judged, "current": a, "cur_equity": eq, "mc_now": O.monte_carlo(p0, np.random.default_rng(7))}
-    foc, ck = (rep.get("summary") or {}).get("focus"), [a["all"][k] for k in ("profit", "kelly", "max_dd", "trades")]
+    sm0 = rep.get("summary") or {}
+    foc, must, tg = sm0.get("focus"), sm0.get("must"), sm0.get("tg")
     rob = (rep.get("summary") or {}).get("robust")
     pick = rob or rep["top"][0]
     rows, seen, full = [], set(), True
@@ -100,7 +101,8 @@ def attach(job, rep, mk, lot, own):
             full = False
             continue
         x["holds"] = O.holds(x["is"], x["oos"])
-        x["beats"] = bool(O.beat(foc, *(x["all"][n] for n in ("profit", "kelly", "max_dd", "trades")), ck)) and not x["fade"]
+        x["whole"] = bool(O.wins(foc, must, lambda n, x=x: x["all"][n], lambda n: a["all"][n], tg))
+        x["beats"] = x["whole"] and not x["fade"]
         rows.append({"combo": list(c["combo"]), **x, "curve": line if k in whole else thin(line)})
         if k == tuple(pick["combo"]):
             out["mc"] = O.monte_carlo(p, np.random.default_rng(7))

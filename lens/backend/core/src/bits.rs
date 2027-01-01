@@ -463,7 +463,7 @@ impl Tab {
 pub struct Picks {
     m: usize,
     room: AtomicI64,
-    tabs: Mutex<HashMap<(u64, bool), Option<Arc<Tab>>>>,
+    tabs: Mutex<HashMap<(u64, u8), Option<Arc<Tab>>>>,
 }
 
 impl Picks {
@@ -471,7 +471,7 @@ impl Picks {
         Picks { m, room: AtomicI64::new(room), tabs: Mutex::new(HashMap::new()) }
     }
 
-    pub fn tab(&self, pk: u64, at_open: bool) -> Option<Arc<Tab>> {
+    pub fn tab(&self, pk: u64, at_open: u8) -> Option<Arc<Tab>> {
         let mut t = self.tabs.lock().unwrap();
         t.entry((pk, at_open))
             .or_insert_with(|| {
@@ -549,6 +549,7 @@ pub struct Path {
     pub stop: bool, // the day stops with it (a day limit)
     pub own: bool,  // it ran to its own end (every answer was no)
     pub adj: bool,  // its adjustments were asked at `last` too (off: until the minute before)
+    pub nt: u8,     // (2026-12-31) 1 + the step inside `out` a new entry may come at (sim.next_step), 0 at its close
     pub rd: Reads,
 }
 
@@ -721,6 +722,7 @@ impl Paths {
                 stop: (m >> 58) & 1 != 0,
                 own: (m >> 59) & 1 != 0,
                 adj: (m >> 60) & 1 != 0,
+                nt: ((m >> 61) & 3) as u8,
                 rd: Reads { x: [two(w[2]), two(w[3]), two(w[4])], e: [two(w[5]), two(w[6])],
                             nx: (w[2] != 0) as usize + (w[3] != 0) as usize + (w[4] != 0) as usize, ne: (w[5] != 0) as usize + (w[6] != 0) as usize,
                             joined: false, many: false, by_entry: false },
@@ -745,7 +747,7 @@ impl Paths {
         };
         let one = |r: (u32, u32)| r.0 as u64 | (r.1 as u64) << 32;
         let mut w = [p.pnl.to_bits(),
-                     p.last as u64 | (p.out as u64) << 28 | (p.ill as u64) << 56 | (p.over as u64) << 57 | (p.stop as u64) << 58 | (p.own as u64) << 59 | (p.adj as u64) << 60 | 1 << 63,
+                     p.last as u64 | (p.out as u64) << 28 | (p.ill as u64) << 56 | (p.over as u64) << 57 | (p.stop as u64) << 58 | (p.own as u64) << 59 | (p.adj as u64) << 60 | (p.nt as u64) << 61 | 1 << 63,
                      0, 0, 0, 0, 0];
         for j in 0..p.rd.nx {
             w[2 + j] = one(p.rd.x[j]);

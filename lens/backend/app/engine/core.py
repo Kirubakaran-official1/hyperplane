@@ -17,10 +17,10 @@ from bisect import bisect_right
 
 import numpy as np
 
-VERSION = 35                                    # 35: the indicators’ candles worked out in Rust (indv.rs), a one-interval condition answered once a candle, the mutation’s trade limit (2026-12-26) · 34: the manual grid — trades remembered across an adjustment's changing condition, conditions joined where they are read, the variants a value a candle (sweep.rs, kern.rs Case.asked, 2026-12-25) · 33: the Premium Finder's market scan + trade-leg tracking (prem.rs, 2026-12-24) · 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
+VERSION = 46                                    # 46: a closing adjustment read one step after a leg closed · adjustments opened at once (kern.rs, 2027-01-01) · 45: a premium's strike counted from the cheap end + last N candles = the N before this one (pick.rs, indv.rs, 2027-01-01) · 44: Upstox, a third live vendor (live.rs, 2027-01-01) · 43: a trade held overnight is read at the new day's first price (sim.Run.held_step, 2026-12-31) · 42: Quantman's four steps a minute (sim.Run.ticks, 2026-12-31) · 41: MFI without volume has no value (indv.rs, 2026-12-31) · 40: the non-correlated finder's correlation, day by day and week by week, on the fast engine (gm.rs corr_max, 2026-12-30) · 39: the genetic mutation of a quant whose Exit when reads a leg (minutes from entry, profit % …) on the fast engine (sweep.rs Mix, lc_gm_mix, 2026-12-30) · 38: a Signal beside a leg's number in one condition — read as a condition, so the sweep / the mutation can vary and name it (kern.rs Node::Bit, 2026-12-27) · 37: the fade on the unseen days (gm.rs Fit.nuf, lc_gm_new flag 16, 2026-12-27) · 36: the genetic mutation's ticked conditions (gm.rs Fit.must, lc_gm_must, 2026-12-27) · 35: the indicators’ candles worked out in Rust (indv.rs), a one-interval condition answered once a candle, the mutation’s trade limit (2026-12-26) · 34: the manual grid — trades remembered across an adjustment's changing condition, conditions joined where they are read, the variants a value a candle (sweep.rs, kern.rs Case.asked, 2026-12-25) · 33: the Premium Finder's market scan + trade-leg tracking (prem.rs, 2026-12-24) · 32: a touched adjustment — a leg's profit / loss / price read at the minute's low / high (kern.rs Cond kind 3, cond_touch; sim.touches, 2026-12-24) · 31: an adjustment's gate + switched-off terms (the adjustment mutation on Rust, kern.rs Adj.gate, ops 9 / 10, 2026-12-19) · 30: the profit-funded compounder with de-compounding (comp.rs FAcct, the ladder; 2026-12-18) · 29: the compound account's Kelly from its winning / losing days (scale-free, 2026-12-18) · 28: the compound strategy v2 (Math, days ago, the P&L as the source, Kelly / changes; the research's library bitsets + genomes, lc_comp_lib / lc_comp_gen, 2026-12-18) · 27: the compound strategy (comp.rs lc_comp — indicators on the account's curve, the rails; the compound research, 2026-12-18) · 26: the portfolio manager's shared capital + batch evaluation (pf.rs lc_pf_batch, 2026-12-17) · 25: the portfolio manager's lot search (pf.rs, lc_pf_eval / lc_pf_search, 2026-12-17) · 24: the genetic mutation's second-script share rule (the catalogue's pct, own, adjustments, gene + own-term flags, gmsearch.rs Br::ok, 2026-12-16) · 23: Lens Live — the delay histogram for the feeds' minute log (lc_bars_hist, 2026-12-15) · 22: Lens Live — one leg squared off by you (live event kind 5, reason 10, 2026-12-14) · 21: the genetic mutation's realistic trailing = auto's numbers, passed per pair (2026-12-14) · 20: the non-correlated finder (the genetic mutation's correlation with reference quants, lc_gm_new, 2026-12-13) · 19: Lens Live — the kernel's stops from the tick watcher's events (lc_live_events, 2026-12-11) · 18: Lens Live — the primary / backup merged stream + the tick stop watcher (live.rs, 2026-12-11) · 17: Lens Live — Dhan decode + the live bar builder (live.rs, 2026-12-10) · 16: the template maker (tpl.rs, 2026-12-10) · 15: the genetic mutation pauses and carries on (its journal, 2026-12-05) · 14: the next-gen genetic mutation (formulas, learning, validation — round 67) · 10: minutes from entry / exit are clock minutes (lc_set_days, 2026-11-29)
                                                 # 11: Quantman's minute walk (a PE low first, leg row 34) + an MCX step kept (2026-12-02)
                                                 # 12: the genetic mutation's evaluator (gm.rs, lc_gm_*; round 66)
-LF, CAP, NBY = 35, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
+LF, CAP, NBY = 36, 2048, 64                     # a leg row's numbers · legs a trade can have · leg numbers
 ABSENT, NONE = 2.0, 0.0                          # a leg's "wait": not set · None (1 / −1 as in sim.reenter)
 REASON_CODE = {"stop loss": 1.0, "trailing stop loss": 2.0, "take profit": 3.0, "squared off by you": 10.0}
 WORDS = {1: "stop loss", 2: "trailing stop loss", 3: "take profit", 5: "exit condition", 6: "transaction stop loss",
@@ -81,7 +81,7 @@ def _load():
     lib.lc_comp_gen.argtypes, lib.lc_comp_gen.restype = [p, z, z, z, p, z, p, p, p, z, z, p, p, p, p, z, p, z, p, p, p], i
     lib.lc_on_tick.argtypes, lib.lc_on_tick.restype = [d, i], d
     lib.lc_floordiv.argtypes, lib.lc_floordiv.restype = [d, d], d
-    lib.lc_manage.argtypes = [p, z, p, z, p, p, z, z, p, z, p, p, z, i64, i64, i64, d, i, i, i, d, i64, CB, p, i64]
+    lib.lc_manage.argtypes = [p, z, p, z, p, p, z, z, p, z, p, p, z, i64, i64, i64, d, i, i, i, d, i64, CB, p, i64, i64, i, i64]
     lib.lc_manage.restype = i
     lib.lc_run.argtypes = [p, z, p, p, p, p, p, p, z, CB, p, p, p, p, p, z, p]
     lib.lc_run.restype = i
@@ -486,10 +486,15 @@ _RUN_N = np.zeros(1, np.int64)
 def _callback(kind, a, b, u, v, at_open, di, ci):
     k = _CUR[0]
     try:
-        return k.opened(kind, a, b, u, v, bool(at_open), di, ci)
+        return k.opened(kind, a, b, u, v, int(at_open), di, ci)
     except BaseException as e:                     # never across the C boundary: kept and raised by manage
         k.err = e
         return -1
+
+
+def _ticks(r):
+    """kern.rs: 0 no steps inside a minute · 1 the steps · 2 the steps, an adjustment's new leg at the signal's price (sim.Run.adj_now)"""
+    return (2 if getattr(r, "adj_now", False) else 1) if getattr(r, "ticks", False) else 0
 
 
 class Kernel:
@@ -519,7 +524,7 @@ class Kernel:
     def _case(self, ci):
         r = self.r
         c = r.s["cases"][ci]
-        keep, ptrs = [], []
+        keep, ptrs, sigs = [], [], {}
         cdt = np.uint64 if getattr(r, "_bits", False) else np.bool_   # the conditions: bits (the optimizer's runs) or numpy's bool bytes
 
         def ptr(a, dt):
@@ -528,31 +533,35 @@ class Kernel:
             ptrs.append(_addr(a))
             return len(ptrs) - 1
 
-        def nodes(o):
+        def nodes(o, path):
             out = []
 
-            def walk(o):
+            def walk(o, path):
                 if "leg" in o:
                     out.extend((4, o["leg"], LEG_FIELD[o["field"]]))
                 elif "clock" in o:
                     out.extend((3, 0, 0))
                 elif "math" in o:
                     a, op, b = o["math"]
-                    walk(a)
-                    walk(b)
+                    walk(a, path + ("math", 0))
+                    walk(b, path + ("math", 2))
                     out.extend((5, MATH.get(op, 3), 0))
                 elif "num" in o:
                     out.extend((1, float(o["num"]), 0))
                 elif "time" in o:
                     out.extend((1, float(o["time"]), 0))
+                elif "cond" in o:                          # a Signal (2026-12-27): its condition array read as 1 / 0 — sigs tells the sweep which
+                    j = ptr(r.cond_b(o["cond"]) if cdt is np.uint64 else r.cond(o["cond"]), cdt)
+                    sigs[j] = (o["cond"], path + ("cond",))
+                    out.extend((6, j, 0))
                 else:
                     out.extend((2, ptr(r.operand(o), np.float64), 0))
-            walk(o)
+            walk(o, path)
             if len(out) // 3 > MAX_NODES:
                 raise Unsupported("a long formula")
             return [len(out) // 3] + out
 
-        def cond(cd, arr, arr_nc, slot, touch=False):
+        def cond(cd, arr, arr_nc, slot, path, touch=False):
             if not cd:
                 return [0, 0, -1, 0, -1, slot, 0], 0
             clock = self._has_clock(cd)
@@ -563,7 +572,7 @@ class Kernel:
                 for k, t in enumerate(cd["terms"]):
                     if t["op"] not in OPS:
                         raise Unsupported(t["op"])
-                    out += [OPS[t["op"]], 0 if k == 0 or cd["joins"][k - 1] == "AND" else 1] + nodes(t["left"]) + nodes(t["right"])
+                    out += [OPS[t["op"]], 0 if k == 0 or cd["joins"][k - 1] == "AND" else 1] + nodes(t["left"], path + ("terms", k, "left")) + nodes(t["right"], path + ("terms", k, "right"))
             return out, len(cd["terms"]) if terms else 0
 
         tg, daily = c.get("targets") or {}, r.s["options"].get("daily") or {}
@@ -575,14 +584,14 @@ class Kernel:
         out += [len(r.entry)] + [ptr(e, cdt) for e in r.entry]
         adjs = c.get("adjustments") or []
         body, maxt = [], 1
-        x, n = cond(c["exit"], r.exit[ci], r.exit_nc[ci], 0)
+        x, n = cond(c["exit"], r.exit[ci], r.exit_nc[ci], 0, ("cases", ci, "exit"))
         body += x
         maxt = max(maxt, n)
         body.append(len(adjs))
         gate_at, opn = [], []                            # (round 70: where each adjustment's gate and its terms' ops sit — adjplan.py patches them)
         for k, a in enumerate(adjs):
             at0 = len(body)
-            x, n = cond(a["when"], r.adj[ci][k], r.adj_nc[ci][k], 2 + 2 * k, touch=bool(getattr(r, "adj_touch", None) and r.adj_touch[ci][k]))     # (kern.rs: touched only while a leg it reads is open)
+            x, n = cond(a["when"], r.adj[ci][k], r.adj_nc[ci][k], 2 + 2 * k, ("cases", ci, "adjustments", k, "when"), touch=bool(getattr(r, "adj_touch", None) and r.adj_touch[ci][k]))     # (kern.rs: touched only while a leg it reads is open)
             maxt = max(maxt, n)
             body += x + [len(a["actions"])]
             for act in a["actions"]:
@@ -601,7 +610,7 @@ class Kernel:
         cd = np.array(out, np.float64)
         pt = np.array(ptrs, np.uint64) if ptrs else np.zeros(1, np.uint64)
         return {"cd": cd, "ptrs": pt, "n": len(ptrs), "keep": keep, "need": (2 + 2 * len(adjs)) * maxt * 3, "adjs": adjs, "gate_at": gate_at,
-                "cond_at": cond_at}
+                "cond_at": cond_at, "sigs": sigs}
 
     # a leg into the table (kern.rs: the leg row)
     def pack(self, row, L):
@@ -623,7 +632,8 @@ class Kernel:
                      1.0 if re_ else 0.0, {"sl": 0, "tp": 1}.get(re_["after"], 2) if re_ else 0, 0.0 if not re_ or re_["mode"] == "asap" else 1.0,
                      w, L.get("last", nan), s.strides[0] // 4, s.strides[1] // 4, self.kexp(L["exp"]) if self.pos_days >= 0 else 0.0,
                      float(L.get("tick", 0.0)),                  # (row 33: the contract's price step — 0 = 5 paise, round 58)
-                     1.0 if len(L.get("ref") or ()) > 3 and L["ref"][0] == "opt" and L["ref"][3] == "PE" else 0.0)   # (34: a PE walks low first)
+                     1.0 if len(L.get("ref") or ()) > 3 and L["ref"][0] == "opt" and L["ref"][3] == "PE" else 0.0,   # (34: a PE walks low first)
+                     -1.0 if L.get("xt") is None else L["xt"])   # (35: the step it closed at)
         _LPB[row] = _addr(s)
 
     def kexp(self, e):
@@ -638,7 +648,11 @@ class Kernel:
         if kind == 3:                                         # an entry leg (lc_run): leg 0 starts a new trade
             if a == 0:
                 legs = self._lt = []
-            L = r.open_leg(r.s["cases"][ci]["legs"][a], di, u, v, at_open=at_open)
+            r._tick = at_open - 2 if at_open >= 2 else None       # (2 + the step inside minute v it is made at)
+            try:
+                L = r.open_leg(r.s["cases"][ci]["legs"][a], di, u, v, at_open=at_open == 1)
+            finally:
+                r._tick = None
             if not L:
                 return 0
         elif kind == 4:                                       # a held leg's next day (sim.Run.roll): only its minutes change in the row
@@ -655,7 +669,7 @@ class Kernel:
             return 0
         elif kind == 1:
             adj = r.s["cases"][ci]["adjustments"][a]
-            L = r.open_leg(adj["actions"][b]["leg"], di, u, v, at_open=at_open)
+            L = r.open_leg(adj["actions"][b]["leg"], di, u, v, at_open=bool(at_open))
             if not L:
                 return 0
             L.update(adj=adj["name"])
@@ -671,7 +685,7 @@ class Kernel:
         self.pack(len(legs) - 1, L)
         return 1
 
-    def manage(self, tr, di, m0, end, day_pnl, carry, end_why, more):
+    def manage(self, tr, di, m0, end, day_pnl, carry, end_why, more, step0=0):
         r = self.r
         r._di = di
         k = self.cases[tr["ci"]]
@@ -699,7 +713,7 @@ class Kernel:
         try:
             st = LIB.lc_manage(_addr(k["cd"]), len(k["cd"]), _addr(k["ptrs"]), k["n"], _A[0], _A[1], n0, CAP, _A[2], NBY, _addr(done),
                                _addr(mem), len(mem), di, m0, end, float(day_pnl), int(bool(carry)), int(bool(more)), int(bool(r.at_signal)),
-                               float(r.slip), int(r.first), _callback, _A[3], int(getattr(r, "N", 375)))
+                               float(r.slip), int(r.first), _callback, _A[3], int(getattr(r, "N", 375)), int(step0), _ticks(r), int(r.s["options"]["start"]))
         finally:
             self.ctx, _CUR[0] = None, None
             if r.live is not None:
@@ -718,7 +732,7 @@ class Kernel:
                 L["sl"] = None if f[3] != f[3] else f[3]
                 L["trails"], L["best"] = int(f[18]), f[19]
                 if not f[6]:
-                    L.update(open=False, exit=f[7], exit_m=int(f[8]), xg=int(f[9]), reason=self.word(f[10], k, end_why), pnl=f[11])
+                    L.update(open=False, exit=f[7], exit_m=int(f[8]), xg=int(f[9]), reason=self.word(f[10], k, end_why), pnl=f[11], **({"xt": int(f[35])} if f[35] >= 0 else {}))
             w = f[28]
             if w == ABSENT:
                 L.pop("wait", None)
@@ -741,7 +755,7 @@ class Kernel:
         nd = getattr(r, "N", 375)
         bits = bool(getattr(r, "_bits", False))                   # (round 66: the conditions are bitsets — kern.rs Head.bits)
         return np.array([4, r.mk.first, r.D, o["start"], min(o["end"], nd - 1), o["max_trades_per_day"], r.first, int(bool(r.at_signal)),
-                         float(r.slip), self.pos_days, len(self.cases)] + ([nd, 1] if bits else [nd] if nd != 375 else []), np.float64)
+                         float(r.slip), self.pos_days, len(self.cases)] + [nd, int(bits), _ticks(r)], np.float64)
 
     def run_lean(self):
         """sim.Run.run for the optimizer (Run(lean=True)) on the kernel: the trades as record_lean makes them, the same numbers"""
@@ -798,7 +812,7 @@ class Kernel:
 LEG_FIELD = {}                                    # strategy.LEG_FIELDS → its number (filled on the first Kernel: strategy imports indicators)
 
 
-# ── Lens Live (core/src/live.rs, 2026-12-10): Dhan's binary feed and the two-vendor minute bars ──
+# ── Lens Live (core/src/live.rs, 2026-12-10): Dhan's and Upstox's binary feeds and the vendors' minute bars ──
 _LIVE = False
 DHAN_ROW, BAR_ROW = 8, 10
 WATCH_IN, WATCH_EV = 15, 10                     # live.rs LW_IN / LW_EV
@@ -810,6 +824,8 @@ def live_sigs():
         return
     p, i64, i = C.c_void_p, C.c_int64, C.c_int
     LIB.lc_dhan_decode.argtypes, LIB.lc_dhan_decode.restype = [p, i64, p, i64], i64
+    LIB.lc_upstox_decode.argtypes, LIB.lc_upstox_decode.restype = [p, i64, p, i64], i64
+    LIB.lc_bars_cover.argtypes, LIB.lc_bars_cover.restype = [p, i, i64, p], i64
     LIB.lc_bars_new.argtypes, LIB.lc_bars_new.restype = [i64], p
     LIB.lc_bars_free.argtypes, LIB.lc_bars_free.restype = [p], None
     LIB.lc_bars_tick.argtypes, LIB.lc_bars_tick.restype = [p, i, i64, p, p, p, p, p, p, p], i64
@@ -837,8 +853,22 @@ def dhan_decode(buf):
     return out[:max(0, n)]
 
 
+def upstox_decode(buf):
+    """one message of Upstox's feed → (head, rows): head = (type 0 first / 1 live / 2 market info, its time ms, instruments); rows (n, 8) float64:
+    the key's place and length in the message, ltp, last trade ms, volume today, oi, kind (0 price only, 1 market, 2 index, 3 with Greeks) —
+    None when the message is broken"""
+    live_sigs()
+    b = np.frombuffer(bytes(buf), dtype=np.uint8)
+    if not len(b):
+        return (0.0, 0.0, 0.0), np.empty((0, 8))
+    cap = len(b) // 8 + 2                                       # (an instrument takes at least a key and its two tags)
+    out = np.empty((cap, 8), dtype=np.float64)
+    n = LIB.lc_upstox_decode(_addr(b), len(b), _addr(out), cap)
+    return None if n < 1 else (tuple(float(x) for x in out[0, :3]), out[1:n])
+
+
 class LiveBars:
-    """the running minute bars of every subscribed instrument, per source (0 Fyers, 1 Dhan, 2 merged)"""
+    """the running minute bars of every subscribed instrument, per source (0 Fyers, 1 Dhan, 2 merged, 3 Upstox)"""
 
     def __init__(self, n):
         live_sigs()
@@ -886,8 +916,13 @@ class LiveBars:
         return out
 
     def set(self, key, val):
-        """0 = the primary vendor (0 Fyers, 1 Dhan), 1 = the failover time in ms → the value now (−1 = unknown key)"""
+        """0 = the primary vendor (0 Fyers, 1 Dhan, 3 Upstox), 1 = the failover time in ms → the value now (−1 = unknown key)"""
         return LIB.lc_bars_set(self.h, int(key), int(val))
+
+    def cover(self, src, on):
+        """which instruments a vendor follows (a flag each): one it does not follow never counts as silent"""
+        a = np.ascontiguousarray(on, dtype=np.uint8)
+        return LIB.lc_bars_cover(self.h, int(src), len(a), _addr(a))
 
     def set_first(self, mins):
         """each instrument's session open today (IST minute numbers): its first minute's volume counts from 0"""

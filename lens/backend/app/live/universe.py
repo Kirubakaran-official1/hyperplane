@@ -1,6 +1,7 @@
 """Lens Live — what the feeds stream (Phase 1, 2026-12-10). Each instrument is one row: Lens's own number (its place in the bar builder),
 the canonical contract (exchange + exchange token), Fyers' symbol and Dhan's (segment, security id). Dhan's security id IS the exchange token
-(checked 10 Dec: NIFTY 15 Dec 25650 PE = 52794 at Dhan, Angel and NSE).
+(checked 10 Dec: NIFTY 15 Dec 25650 PE = 52794 at Dhan, Angel and NSE). Upstox's key of a contract = its segment | the same token (all
+58,852 contracts of its lists, 1 Jan 2027); a stock's key is NSE_EQ|its ISIN, read from Upstox's public list.
 
   · the indices (Fyers "-INDEX" symbols, Dhan IDX_I ids);
   · each index's near future (today's instrument map);
@@ -15,6 +16,8 @@ import urllib.request
 from datetime import datetime
 
 from .. import fyers as fy
+from .. import upstox as up
+from . import hours
 
 WIDTH = 20
 STOCK_WIDTH, MCX_WIDTH = 3, 5
@@ -78,7 +81,9 @@ def held_contracts(c):
 
 
 def build(c, day=None):
-    """→ list of instruments [{i, key, label, under, kind, expiry, strike, cp, fyers, dhan_seg, dhan_id}]"""
+    """→ list of instruments [{i, key, label, under, kind, expiry, strike, cp, fyers, dhan_seg, dhan_id, upstox}]"""
+    if hours.DELTA:
+        return build_delta(c, day or hours.day())
     day = day or datetime.now(fy.IST).date()
     mday = c.execute("SELECT max(day) AS d FROM live_instruments WHERE day <= %s", (day,)).fetchone()["d"]
     out = []
@@ -90,7 +95,19 @@ def build(c, day=None):
             return
         have.add(key)
         out.append({"i": len(out), "key": key, "label": label, "under": under, "kind": kind, "expiry": expiry.isoformat() if expiry else None,
-                    "strike": strike, "cp": cp, "fyers": fyers, "dhan_seg": seg, "dhan_id": sid})
+                    "strike": strike, "cp": cp, "fyers": fyers, "dhan_seg": seg, "dhan_id": sid, "upstox": upstox_key(key, label, kind)})
+
+    isin = {}
+
+    def upstox_key(key, label, kind):
+        ex, tok = key.split(":", 1)
+        if kind == "INDEX":
+            return up.INDEX_KEYS.get(label)
+        if kind != "STOCK":
+            return f"{up.SEG[ex]}|{tok}"
+        if not isin:                                             # (the list is read once, when the first stock comes; {"": None} = not reachable)
+            isin.update({x["token"]: x["key"] for x in up.contracts("NSE") if x["seg"] == "NSE_EQ"} or {"": None})
+        return isin.get(tok)
 
     for k, sid in INDEX_DHAN.items():
         meta = fy.INDICES.get(k)
@@ -183,6 +200,50 @@ def build(c, day=None):
                 break
             near_opts(k, STOCK_WIDTH, "NFO")
     return out[:CAP]
+
+
+OPT_ROOM = 0.10                 # Delta: the strikes this far above and below the money are followed (it lists new ones in the day, as the price moves)
+
+
+def build_delta(c, day):
+    """Delta Exchange's list for the day: each stored script's index price and perpetual, and today's daily options of BTC / ETH — the strikes
+    of the stored data (delta.OPT_STEP), also those Delta lists only later in the day. symbol = Delta's own name of it"""
+    from .. import delta
+    out = []
+    have = {r["idx"] for r in c.execute("SELECT DISTINCT idx FROM fyers_manifest WHERE source = 'delta' AND kind = 'spot' AND status = 'done'").fetchall()}
+
+    def add(key, label, under, kind, symbol, **x):
+        m = fy.INDICES[under]
+        i = m.get("info") or {}
+        out.append({"i": len(out), "key": key, "label": label, "under": under, "kind": kind, "mkt": "DELTA", "symbol": symbol, "unit": m.get("unit"),
+                    "cv": i.get("cv"), "fyers": None, "dhan_id": None, "upstox": None, "expiry": None, "strike": None, "cp": None, **x})
+    for s in sorted(have & set(fy.INDICES)):
+        m = fy.INDICES[s]
+        i = m.get("info") or {}
+        if m.get("grp") != "delta" or not m.get("unit"):
+            continue
+        add(f"DX:{s}", s, s, "INDEX", i.get("index") or s)        # (without an index of its own: the perpetual's price, as in the stored days)
+        add(f"DF:{s}", f"{s} perpetual", s, "FUT", s, expiry=delta.PERP.isoformat(), tick=m.get("tick_fut") or 0.01, max=i.get("max_size"), id=i.get("id"))
+    for s, step in delta.OPT_STEP.items():
+        if s not in have or not any(x["under"] == s for x in out):
+            continue
+        r = c.execute("SELECT info FROM lens_scripts WHERE symbol = %s", (s,)).fetchone()
+        try:
+            px = delta.candles((r["info"] or {}).get("index") or s, int(_now()) - 900, int(_now()) + 60)[-1][4]
+        except Exception as e:                                   # noqa: BLE001 — Delta away: the service starts again and asks again
+            raise RuntimeError(f"Delta Exchange's price of {s} could not be read ({e})") from e
+        lo, hi = int(px * (1 - OPT_ROOM) // step), int(px * (1 + OPT_ROOM) // step) + 1
+        for k in range(lo, hi + 1):
+            for cp in ("CE", "PE"):
+                sym = delta.option_symbol(s, cp, k * step, day)
+                add(f"DO:{sym}", f"{s[:-3]} {day:%d %b} {k * step:g} {cp}", s, "OPT", sym, expiry=day.isoformat(), strike=float(k * step), cp=cp,
+                    tick=fy.INDICES[s].get("tick_opt") or 0.1, max=None)
+    return out
+
+
+def _now():
+    import time
+    return time.time()
 
 
 def _eq_tokens():

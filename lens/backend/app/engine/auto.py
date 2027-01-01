@@ -27,7 +27,8 @@ import time
 
 import numpy as np
 
-from . import metrics as M, optimise as O
+from . import lines as LN, metrics as M, optimise as O, volsrc
+from .cores import shut as shut_cores
 from .indicators import DAILY, TIMEFRAMES
 from .sim import Cancelled, Paused, Run
 from .strategy import Invalid, normalize
@@ -89,6 +90,10 @@ def _refs(o, out):
     for t in (o.get("cond") or {}).get("terms", []):
         _refs(t.get("left"), out)
         _refs(t.get("right"), out)
+
+
+# (2026-12-27, O3289: a search that had to run on Python only looked stuck — the page says so)
+SLOW_TXT = " · on the slower engine: this quant uses a rule the fast one cannot run"
 
 
 def used_ids(s):
@@ -283,10 +288,10 @@ def direction(s):
     return ds.pop() if len(ds) == 1 else 0
 
 
-def _filters(s):
+def _filters(s, src=None):
     """[(name, indicators to add, terms)] — each read on the quant's own source (spot / futures) at a 1-minute candle; a one-sided quant
     gets trend filters in its own direction, a two-sided one (straddle, strangle, iron condor) range-market filters"""
-    src = next((x.get("source") for x in s.get("indicators") or [] if x.get("source") in ("spot", "fut")), "spot")
+    src = src or LN.own(s)
     ids = {x["id"] for x in s.get("indicators") or []}
 
     def iid(b):
@@ -319,8 +324,10 @@ def _filters(s):
         out.append((f"Price is {w} the Super Trend (10, 3)", [P, {"id": st, "name": "Super Trend 10 3", "type": "supertrend", "tf": 1, "source": src,
                                                                   "params": {"period": 10, "multiplier": 3}}],
                     [{"left": close, "op": op, "right": {"ind": st, "out": "value"}}]))
-        out.append((f"Price is {w} the VWAP", [P, {"id": vw, "name": "VWAP", "type": "vwap", "tf": 1, "source": src, "params": {"price": "typical"}}],
-                    [{"left": close, "op": op, "right": {"ind": vw, "out": "value"}}]))
+        vs = volsrc.line_source(s.get("index"), src)               # (an index has no volume: the VWAP and its price on the future, 2026-12-31)
+        PV = P if vs == src else {**P, "id": iid("a_pxf"), "name": "Future price (1 min)", "source": vs}
+        out.append((f"Price is {w} the VWAP", [PV, {"id": vw, "name": "VWAP", "type": "vwap", "tf": 1, "source": vs, "params": {"price": "typical"}}],
+                    [{"left": {"ind": PV["id"], "out": "close"}, "op": op, "right": {"ind": vw, "out": "value"}}]))
         out.append((f"Price is {w} the CPR", [P, CPR], [{"left": close, "op": op, "right": {"ind": cpr, "out": "tc" if op == "above" else "bc"}}]))
     for lv in ((40, 50, 60) if d > 0 else (60, 50, 40)):
         op = "above" if d > 0 else "below"
@@ -328,10 +335,10 @@ def _filters(s):
     return out
 
 
-def _exits(s):
+def _exits(s, src=None):
     """[(name, indicators to add, terms)] — exits in the trade's own direction (an exit when momentum or the trend turns against it); a
     two-sided quant (straddle, strangle, iron condor) exits when a trend starts. Each is added to Exit when with OR (exit when any is true)."""
-    src = next((x.get("source") for x in s.get("indicators") or [] if x.get("source") in ("spot", "fut")), "spot")
+    src = src or LN.own(s)
     ids = {x["id"] for x in s.get("indicators") or []}
 
     def iid(b):
@@ -396,12 +403,12 @@ def kind_of(s):
     return "mixed"
 
 
-def _setups(s, kind):
+def _setups(s, kind, src=None):
     """[(family, name, indicators to add, entry terms)] — common, well-known confirmations for this kind of quant, read on the quant's own
     source (spot / futures). One-sided quants get trend / momentum checks in their own direction (buys: stronger momentum and breakouts;
     sells: steadier ones); two-sided sells get quiet-market checks, two-sided buys trend-day checks. Each is tried and kept only when it
     helps (Smart._build)."""
-    src = next((x.get("source") for x in s.get("indicators") or [] if x.get("source") in ("spot", "fut")), "spot")
+    src = src or LN.own(s)
     ids = {x["id"] for x in s.get("indicators") or []}
 
     def iid(b):
@@ -422,6 +429,9 @@ def _setups(s, kind):
     E9, E21 = ind("b_e9", "EMA 9 (5 min)", "ema", 5, {"period": 9}), ind("b_e21", "EMA 21 (5 min)", "ema", 5, {"period": 21})
     E50 = ind("b_e50", "EMA 50 (5 min)", "ema", 5, {"period": 50})
     VW = ind("b_vwap", "VWAP", "vwap", 1, {"price": "typical"})
+    PV, vs = P1, volsrc.line_source(s.get("index"), src)
+    if vs != src:                                                         # (an index has no volume: the VWAP and its price on the future, 2026-12-31)
+        VW["source"], PV = vs, {**ind("b_pxf", "Future price (1 min)", "candle", 1, {"shift": 0}), "source": vs}
     ADX = ind("b_adx", "ADX 14 (5 min)", "adx", 5, {"di_length": 14, "adx_smoothing": 14})
     RSI = ind("b_rsi", "RSI 14 (5 min)", "rsi", 5, {"period": 14})
     MACD = ind("b_macd", "MACD 12 26 9 (5 min)", "macd", 5, {"fast": 12, "slow": 26, "signal": 9})
@@ -459,7 +469,7 @@ def _setups(s, kind):
             ("trend", f"Price {w} the Super Trend (10, 2) on 3-minute candles", [P3, ST3], [T(c3, up, o(ST3, "value"))]),
             ("ema", f"EMA 9 {w} EMA 21 (5 min) — the short trend agrees", [E9, E21], [T(o(E9, "value"), up, o(E21, "value"))]),
             ("ema", f"Price {w} EMA 50 (5 min) — the bigger trend agrees", [P5, E50], [T(c5, up, o(E50, "value"))]),
-            ("vwap", f"Price {w} the VWAP", [P1, VW], [T(c1, up, o(VW, "value"))]),
+            ("vwap", f"Price {w} the VWAP", [PV, VW], [T(o(PV, "close"), up, o(VW, "value"))]),
             ("macd", f"MACD line {w} its signal line (5 min)", [MACD], [T(o(MACD, "macd"), up, o(MACD, "signal"))]),
             ("cpr", f"Price {w} today's CPR", [P1, CPR], [T(c1, up, o(CPR, "tc" if d > 0 else "bc"))])]
     di, dj = ("plus_di", "minus_di") if d > 0 else ("minus_di", "plus_di")
@@ -778,19 +788,92 @@ def cap_of(k):
 FOCUS_SAY = {"trades": "fewer trades, profit · Kelly · worst fall kept", "drawdown": "a smaller worst fall, profit · Kelly kept",
              "profit": "more profit, Kelly · worst fall kept", "kelly": "a higher Kelly, profit · worst fall kept"}
 
+def corr_part(a):
+    """a series' exactly rounded sum and its squares about the mean (0 = flat)"""
+    s, q = math.fsum(a), math.fsum(a * a)
+    v = q - s * s / len(a)
+    return s, (v if v > 1e-12 * q else 0.0)
+
+
 def corr_exact(a, b):
-    """Pearson correlation of two daily P&L series with exactly rounded sums (math.fsum) — the Rust core (gm.rs corr_exact) works it out the
+    """Pearson correlation of two P&L series with exactly rounded sums (math.fsum) — the Rust core (gm.rs corr_exact) works it out the
     same way, so the search's numbers are the same everywhere (the non-correlated finder, 2026-12-13). 0 when either series is flat."""
     n = len(a)
     if n < 3:
         return 0.0
-    ma, mb = math.fsum(a) / n, math.fsum(b) / n
-    da, db = a - ma, b - mb
-    saa, sbb, sab = math.fsum(da * da), math.fsum(db * db), math.fsum(da * db)
-    if not (saa > 0.0 and sbb > 0.0):
+    (sa, va), (sb, vb) = corr_part(a), corr_part(b)
+    if not (va > 0.0 and vb > 0.0):
         return 0.0
-    r = sab / math.sqrt(saa) / math.sqrt(sbb)
+    r = (math.fsum(a * b) - sa * sb / n) / math.sqrt(va) / math.sqrt(vb)
     return 1.0 if r > 1.0 else -1.0 if r < -1.0 else float(r)
+
+
+WEEK, WEEKS_MIN = 5, 20                                            # (fewer weeks than this: only day by day)
+
+
+def weekly(a):
+    """every five trading days added up (the last ones may be fewer)"""
+    x = np.concatenate([a, np.zeros(-len(a) % WEEK)]).reshape(-1, WEEK)
+    out = np.zeros(len(x))
+    for j in range(WEEK):                                          # (one after the other, as the Rust core adds them)
+        out = out + x[:, j]
+    return out
+
+
+def corr_two(a, b):
+    """how much two quants move together: day by day or week by week, the higher one (2026-12-30: two quants that never trade on the same day can
+    still lose in the same weeks — day by day alone called those different). = gm.rs corr_max"""
+    d = corr_exact(a, b)
+    return max(d, corr_exact(weekly(a), weekly(b))) if len(a) >= WEEK * WEEKS_MIN else d
+
+
+def refs_of(job, S, mk, lot):
+    """the reference quants' daily P&L on a search's days (each a plain backtest on the same market, at the search's own slippage) — and
+    (2026-12-17, the portfolio manager's "Build a quant for this portfolio") a given day series: the whole portfolio's daily P&L at its lots, any
+    instruments, by date (0 on days it has none)"""
+    b, out = job["base"], []
+    ser = job["corr"].get("series")
+    if ser:
+        by = dict(zip(ser["days"], ser["pnl"]))
+        out.append(np.array([float(by.get(d, 0.0)) for d in S.days], np.float64))
+    slip = (b.get("options") or {}).get("slippage_pct")
+    for st in job["corr"].get("refs") or []:
+        q = {**st, "from": b["from"], "to": b["to"], "options": {**(st.get("options") or {}), **({"slippage_pct": slip} if slip is not None else {})}}
+        t = S.counted(Run(normalize(q), mk, lot, cache=S.cache, lean=True).run())
+        out.append(np.bincount(t[0], weights=t[1], minlength=len(S.days)).astype(np.float64))
+    return out
+
+
+def corr_report(dn, refd, days, sp, names, target, curve=True):
+    """one quant's days (dn) read beside the reference quants': how much they move together, what happens in the weeks yours lost, and the two in
+    one account → the page's "beside your quant" """
+    refd = [np.asarray(x, np.float64) for x in refd]
+    rf = np.sum(refd, axis=0)
+
+    def stats(d):
+        cum = np.cumsum(d)
+        dd = float((cum - np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]).min()) if len(d) else 0.0
+        sd = float(d.std())
+        by = {}
+        for x, v in zip(days, d):
+            by[str(x)[:7]] = by.get(str(x)[:7], 0.0) + float(v)
+        return {"profit": round(float(d.sum()), 2), "max_dd": round(dd, 2), "sharpe": round(float(d.mean()) / sd * math.sqrt(252), 2) if sd > 0 else 0.0,
+                "days": int((d != 0).sum()), "bad_months": sum(1 for v in by.values() if v < 0), "months": len(by), "worst_month": round(min(by.values()), 2) if by else 0.0}
+    wr, wn = weekly(rf), weekly(dn)
+    lost = wr < 0
+    two = lambda d, x: round(corr_two(d, x), 3)                                             # noqa: E731
+    out = {"target": target, "names": names, "picked": max((two(dn[:sp], x[:sp]) for x in refd), default=0.0), "whole": max((two(dn, x) for x in refd), default=0.0),
+           "per": [{"name": names[i] if i < len(names) else f"Quant {i + 1}", "ranked": two(dn[:sp], x[:sp]), "whole": two(dn, x), "day": round(corr_exact(dn, x), 3),
+                    "week": round(corr_exact(weekly(dn), weekly(x)), 3)} for i, x in enumerate(refd)],
+           "both_days": int(((dn != 0) & (rf != 0)).sum()),
+           # the weeks (five trading days) your quant(s) lost: what the new one did in them
+           "weeks": {"lost": int(lost.sum()), "earned": int((lost & (wn > 0)).sum()), "also": int((lost & (wn < 0)).sum()), "idle": int((lost & (wn == 0)).sum())},
+           "refs": stats(rf), "pick": stats(dn), "together": stats(rf + dn)}
+    if curve:
+        k = max(1, len(days) // 400)
+        out["curve"] = {"step": k, "days": [str(x) for x in days[::k]], "refs": np.cumsum(rf)[::k].round(2).tolist(), "pick": np.cumsum(dn)[::k].round(2).tolist(),
+                        "together": np.cumsum(rf + dn)[::k].round(2).tolist()}
+    return out
 
 
 class Smart:
@@ -840,6 +923,10 @@ class Smart:
         self._tried_add = self._tried_tp = False
         ev_job = {**job, "knobs": [], "method": "grid", "budget": 1, "target": "score", "goals": self.goals}
         self.S = O.Search(ev_job, market, lot, seconds=seconds)
+        self.tg, self.must = self.S.jtg, self.S.must               # ("trades around N": its share of the ranked days · the ticked conditions)
+        # "remove the fade on the unseen days" (owner 2026-12-27, optimise.Search.nuf): the numbers a quant is judged by are the whole
+        # period's (jp = where they start in a row) and a fade is the unseen days' — core gm.rs Fit does the same
+        self.nuf, self.jp = self.S.nuf, self.S.jp
         self._ready()
         self.cur_t = self.S.counted(Run(normalize(job["base"]), market, lot, cache=self.S.cache, lean=True).run())
         plain = self.S.row(*self.cur_t)
@@ -856,6 +943,7 @@ class Smart:
         self.thin = None                                            # (kind, indicators read) when the quant is thin
         # a second script (owner 2026-12-16): up to job["second"]["pct"] % of the conditions on it, each kept only when it helps (_add_second)
         self.second = job.get("second") or None
+        self.lines = list(job.get("lines") or []) or None        # the price lines this search reads (engine/lines.py; None = a search from before 31 Dec 2026)
         self.S.cache.pin()
         self.pool, self.pool_n, self.shrink, self.ok_n = None, 0, 0, 0
         self._fork()
@@ -873,22 +961,10 @@ class Smart:
             return out
         if self.refd is None:
             self.refd = self._refs()
-        return np.concatenate([out, [max(corr_exact(daily[:sp], rd[:sp]) for rd in self.refd)]])
+        return np.concatenate([out, [max(corr_two(daily[:sp], rd[:sp]) for rd in self.refd)]])
 
     def _refs(self):
-        """the reference quants' daily P&L on this search's days (each a plain backtest on the same market) — and (2026-12-17, the portfolio
-        manager's "Build a quant for this portfolio") a given day series: the whole portfolio's daily P&L at its lots, any instruments, by
-        date (0 on days it has none)"""
-        b, out = self.job["base"], []
-        ser = self.job["corr"].get("series")
-        if ser:
-            by = dict(zip(ser["days"], ser["pnl"]))
-            out.append(np.array([float(by.get(d, 0.0)) for d in self.S.days], np.float64))
-        for st in self.job["corr"].get("refs") or []:
-            q = {**st, "from": b["from"], "to": b["to"]}
-            t = self.S.counted(Run(normalize(q), self.mk, self.lot, cache=self.S.cache, lean=True).run())
-            out.append(np.bincount(t[0], weights=t[1], minlength=len(self.S.days)).astype(np.float64))
-        return out
+        return refs_of(self.job, self.S, self.mk, self.lot)
 
     def corr_of(self, r):
         return float(r[self.W + 2]) if self.corr_on else None
@@ -919,27 +995,7 @@ class Smart:
         """the non-correlated finder: the pick against the references (each one and together) — rep["corr"]"""
         t = self.S.counted(Run(normalize(pick), self.mk, self.lot, cache=self.S.cache, lean=True).run())
         dn = np.bincount(t[0], weights=t[1], minlength=len(self.S.days)).astype(np.float64)
-        refd = np.atleast_2d(np.asarray(self.refd, dtype=np.float64))
-        rf = np.sum(refd, axis=0)
-        sp = self.S.split
-
-        def stats(d):
-            cum = np.cumsum(d)
-            dd = float((cum - np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]).min()) if len(d) else 0.0
-            sd = float(d.std())
-            return {"profit": round(float(d.sum()), 2), "max_dd": round(dd, 2), "sharpe": round(float(d.mean()) / sd * math.sqrt(252), 2) if sd > 0 else 0.0,
-                    "days": int((d != 0).sum())}
-        rp = self.row(pick)
-        names = self.job["corr"].get("names") or []
-        k = max(1, len(self.S.days) // 400)
-        rep["corr"] = {"target": self.corr_t, "names": names, "base": round(self.corr_of(self.cur), 3),
-                       "picked": round(self.corr_of(rp), 3) if rp is not None else None, "whole": round(corr_exact(dn, rf), 3),
-                       "per": [{"name": names[i] if i < len(names) else f"Quant {i + 1}", "ranked": round(corr_exact(dn[:sp], refd[i][:sp]), 3),
-                                "whole": round(corr_exact(dn, refd[i]), 3)} for i in range(len(refd))],
-                       "both_days": int(((dn != 0) & (rf != 0)).sum()),
-                       "refs": stats(rf), "pick": stats(dn), "together": stats(rf + dn),
-                       "curve": {"days": [str(x) for x in self.S.days[::k]], "refs": np.cumsum(rf)[::k].round(2).tolist(),
-                                 "pick": np.cumsum(dn)[::k].round(2).tolist(), "together": np.cumsum(rf + dn)[::k].round(2).tolist()}}
+        rep["corr"] = {**corr_report(dn, self.refd, self.S.days, self.S.split, self.job["corr"].get("names") or [], self.corr_t), "base": round(self.corr_of(self.cur), 3)}
         return rep["corr"]
 
     def corr_ok(self, r, ref):
@@ -982,7 +1038,7 @@ class Smart:
 
     def knobs(self, s, with_tp=False):
         """the numbers it may tune: knobs_of, within the focus (in_focus)"""
-        ks = knobs_of(s, with_tp=with_tp)
+        ks = LN.tunable(knobs_of(s, with_tp=with_tp), s, self.lines)
         if self.focus == "both":
             return ks
         r = side_reads(s)
@@ -990,7 +1046,7 @@ class Smart:
 
     def say(self, text):
         """the step on the screen — and Stop pressed: the job ends here"""
-        r = self._say(text, self.used + self.tested, self.budget)          # the step + how far through the budget
+        r = self._say(text + getattr(self, "slow_txt", ""), self.used + self.tested, self.budget)          # the step + how far through the budget
         if r is False:
             raise Cancelled()
         if r == "pause":                                           # owner 2026-12-05: paused — the job saves its place and ends
@@ -1284,8 +1340,7 @@ class Smart:
 
     def close(self, keep=False):
         if self.pool is not None:
-            self.pool.terminate()
-            self.pool.join()
+            shut_cores(self.pool)
             self.pool = None
         if not keep:
             _SM.clear()
@@ -1324,9 +1379,10 @@ class Smart:
             return min(self.steady(r) - self.steady(ref), self.rel_all(r, ref, "profit"), self.rel_all(r, ref, "max_dd", -1))
         return min(self.rel(r, ref).values())
 
-    def rel(self, r, ref, part=0):
-        """per goal: how much better r is than ref on a part (0 ranked days · 1 unseen days), as a share, −1 … +1"""
+    def rel(self, r, ref, part=None):
+        """per goal: how much better r is than ref on a part (0 ranked days · 1 unseen days · None: the one it is judged by), as a share, −1 … +1"""
         out = {}
+        part = self.jp // O.NF if part is None else part
         tn = self.tg.get("trades")
         for g in self.goals:
             f, sign = O.GOALS[g]
@@ -1337,10 +1393,31 @@ class Smart:
                 out[g] = max(-1.0, min(1.0, sign * (a - b) / max(abs(b), 1e-6)))
         return out
 
+    def missed(self, r):
+        """the ticked conditions (optimise.musts) on the ranked days → (how much worse than now the ones that profit, Kelly and the worst fall do
+        not cover are, how many are not met) — the same steps as core gm.rs Fit::missed"""
+        short, n = 0.0, 0
+        for g in self.must:
+            f, sign = O.GOALS[g]
+            a, b = float(r[self.jp + O.FIELDS.index(f)]), float(self.cur[self.jp + O.FIELDS.index(f)])
+            tn, k = self.tg.get("trades") if g == "trades" else None, self.tg.get("kelly") if g == "kelly" else None
+            if tn:
+                da, db = abs(a - tn), abs(b - tn)
+                ok, worse = da <= 0.1 * tn or da < db, (da - db) / tn
+            elif k is not None:
+                ok, worse = a >= k, 0.0
+            else:
+                ok, worse = sign * a > sign * b, sign * (b - a) / max(abs(b), 1e-6)
+            if not ok:
+                n += 1
+                if f not in ("profit", "kelly", "max_dd") and worse > 0:
+                    short += min(1.0, worse)
+        return short, n
+
     def under_k(self, r):
         """below "Kelly at least K" on the ranked days: never chosen"""
         k = self.tg.get("kelly")
-        return k is not None and not r[O.FIELDS.index("kelly")] >= k
+        return k is not None and not r[self.jp + O.FIELDS.index("kelly")] >= k
 
     def J(self, r, ref):
         """one number: the goals (in their order) — and Kelly, which "better than now in every way" also asks for. Aiming to remove the fade:
@@ -1355,20 +1432,24 @@ class Smart:
             j += w * x                                             # at ±1 (a plain float) moved the last digit (2026-12-14: O1195's Rust
                                                                    # check failed on it and the search ran on Python)
         if "kelly" not in self.goals:
-            k = O.FIELDS.index("kelly")
+            k = self.jp + O.FIELDS.index("kelly")
             if self.steady_fit:
                 j = 0.9 * j + 0.1 * max(-1.0, min(1.0, (r[k] - ref[k]) / max(abs(ref[k]), 1e-6)))
             else:
                 j = 0.8 * j + 0.2 * max(-1.0, min(1.0, (r[k] - ref[k]) / max(abs(ref[k]), 1e-6)))
         if self.steady_fit:                                        # a steady daily edge: 25 % of the number is the Sharpe gained
-            sh = O.FIELDS.index("sharpe")
+            sh = self.jp + O.FIELDS.index("sharpe")
             j = 0.75 * j + 0.25 * max(-1.0, min(1.0, (r[sh] - ref[sh]) / max(abs(ref[sh]), 1e-6)))
         else:
             a, b = self.recency(r), self.recency(ref)
             if a is not None:                                      # lately counts more: 25 % of the number is the recency-weighted profit
                 j = 0.75 * j + 0.25 * max(-1.0, min(1.0, (a - b) / max(abs(b), 1e-6)))
-        cr, cb = r[self.W], ref[self.W]                            # fewer drawdown cycles on the ranked days: 10 %
-        return 0.9 * j + 0.1 * max(-1.0, min(1.0, (cb - cr) / max(cb, 1.0)))
+        y = self.W + (1 if self.nuf else 0)
+        cr, cb = r[y], ref[y]                                      # fewer drawdown cycles on the ranked days (nuf: the whole period): 10 %
+        j = 0.9 * j + 0.1 * max(-1.0, min(1.0, (cb - cr) / max(cb, 1.0)))
+        if self.nuf:                                               # … and the unseen fade getting shallower, up to half a point
+            j += 0.5 * (self.S.unseen_depth(ref) - self.S.unseen_depth(r))
+        return j
 
     def recency(self, r):
         """the ranked days' profit with the later stretches weighing more (stretch k of 8 weighs k): what works lately counts more"""
@@ -1381,6 +1462,8 @@ class Smart:
 
     def fades_in(self, r):
         """a fade inside the ranked days: its last quarter earned under half the pace of the rest (or lost money)"""
+        if self.nuf:                                               # (the option: the fade on the unseen days instead)
+            return bool(self.S.unseen_fades(r))
         S = self.S.S
         if not S:
             return False
@@ -1403,7 +1486,13 @@ class Smart:
         w = 2 * O.NF
         if self.fade_aim:                                          # aiming to remove the fade: never a deeper worst fall over the whole period
             return r[w + d] <= ref0[w + d] + 1e-9
-        if O.HONEST:                                               # (round 68: the ranked days only)
+        for g in self.must:                                        # … nor worse on a ticked condition (2026-12-27)
+            f, sign = O.GOALS[g]
+            i, tn = self.jp + O.FIELDS.index(f), self.tg.get("trades") if g == "trades" else None
+            if (abs(r[i] - tn) > max(0.1 * tn, abs(ref0[i] - tn)) + 1e-9) if tn else sign * r[i] < sign * ref0[i] - 1e-9:
+                return False
+        k, d = self.jp + k, self.jp + d
+        if O.HONEST or self.nuf:                                   # (round 68: the ranked days only)
             return r[k] >= ref0[k] - 1e-9 and r[d] <= ref0[d] + 1e-9
         w = 2 * O.NF                                               # … on the ranked days and over the whole period ("better than now" is judged there)
         return r[k] >= ref0[k] - 1e-9 and r[d] <= ref0[d] + 1e-9 and r[w + k] >= ref0[w + k] - 1e-9 and r[w + d] <= ref0[w + d] + 1e-9
@@ -1412,7 +1501,7 @@ class Smart:
         """a change holds: HONEST (round 68) — on the ranked days' latest quarter (their last 2 of 8 stretches), the profit not below ref's
         by more than tol (the unseen days are never used to choose); else the unseen days' profit"""
         S = self.S.S
-        if O.HONEST and S and not self.fade_aim:
+        if O.HONEST and S and not self.fade_aim and not self.nuf:
             q = max(1, S // 4)
             a = float(np.asarray(r[self.W - S - q:self.W - S], float).sum())
             b = float(np.asarray(ref[self.W - S - q:self.W - S], float).sum())
@@ -1435,7 +1524,7 @@ class Smart:
         conds = sum(len(c["entry"]["terms"]) + len((c.get("exit") or {}).get("terms") or []) for c in s["cases"])
         self.journey.append({"label": label, "conds": conds, "inds": len(used_ids(s)), "is_profit": f(0, "profit"), "oos_profit": f(1, "profit"),
                              "profit": f(2, "profit"), "max_dd": f(2, "max_dd"), "kelly": f(2, "kelly"), "trades": int(r[2 * O.NF + 1]),
-                             "cycles": int(r[self.W + 1]) if len(r) > self.W + 1 else None, "beats": bool(self.S.tags(r)[1]),
+                             "cycles": int(r[self.W + 1]) if len(r) > self.W + 1 else None, "beats": bool(self.S.tags(r)[1]), "whole": self.S.whole(r),
                              "steady": round(100 * self.steady(r)), "pace": self.pace(r), "fade_gone": self.fade_gone(r)})
 
     @staticmethod
@@ -1538,7 +1627,7 @@ class Smart:
                **({"tf_rule": self.tf_rule} if getattr(self, "tf_rule", None) else {}),
                **({"no_fade": False} if self.fade_aim else {}),
                "_keep_chains": True,
-               **({"year_test": True, "year_now": self.job["base"]} if final else {"lean_report": True, "check_n": 12}),
+               **({"year_test": True, "year_now": self.job["base"]} if final else {"lean_report": True, "check_n": 12, "on_the_way": True}),
                **({"_refd": self.refd} if self.corr_on and self.refd is not None else {})}
         self._ready()
         self.say(f"{label} · ")
@@ -1647,7 +1736,7 @@ class Smart:
     def _add_exit(self, s, ref, tag):
         """a better exit (RSI / Super Trend / MACD histogram turning against the trade; a trend starting for a two-sided quant) added with
         OR — kept only when it lifts the goals GAIN_ADD on the ranked days, keeps the unseen days' profit and adds no fade"""
-        best, cands = None, [c for c in _exits(s) if c[0] not in self.exits_done]
+        best, cands = None, [c for c in LN.each(_exits, s, self.lines) if c[0] not in self.exits_done]
         self.say(f"{tag} · trying {len(cands)} better exits")
         qs = [with_exit(s, inds, terms) for name, inds, terms in cands]
         for (name, inds, terms), s2, r in zip(cands, qs, self.rows(qs)):
@@ -1668,7 +1757,7 @@ class Smart:
         one is kept when it lifts the goals GAIN_ADD on the ranked days, keeps the unseen days' profit, adds no fade and leaves Kelly and the
         worst fall no worse than the quant now — up to MAX_BUILD, one per family (one trend check, one momentum check …)"""
         kind, added, fams = kind_of(s), [], set()
-        cands = _setups(s, kind)
+        cands = LN.each(_setups, s, self.lines, kind)
         while cands and len(added) < MAX_BUILD and self.left() > 240:
             todo = [c for c in cands if c[0] not in fams]
             if not todo:
@@ -1693,8 +1782,31 @@ class Smart:
             added.append(name)
             for t in terms:                                         # a setup it chose is not removed again straight away
                 self.tabu.add(self.tkey(s, 0, "entry", t))
-            cands = _setups(s, kind)                                # (new ids: the indicators it added are in the quant now)
+            cands = LN.each(_setups, s, self.lines, kind)           # (new ids: the indicators it added are in the quant now)
         return s, ref, added
+
+    def _move_lines(self, s, ref):
+        """the quant's own indicators on the other price line (owner 2026-12-31: "you can also use the future and combined, whichever brings the
+        better output"): all of them, the entry's, the exit's, each alone — the best one kept when it lifts the goals GAIN_ADD on the ranked
+        days, keeps the unseen days' profit, adds no fade and leaves Kelly and the worst fall no worse; up to 3 steps"""
+        done = []
+        while len(done) < 3 and self.lines and len(self.lines) > 1 and self.SECOND_STEP and self.left() > 120:
+            cands = LN.moves(s, self.lines, self.focus)
+            if not cands:
+                break
+            self.say(f"Trying your indicators on the index and on its future · {len(cands)} ways")
+            best = None
+            for (w, q), r in zip(cands, self.rows([q for _, q in cands])):
+                if r is None or not self.oos_ok(r, ref, 0.0) or not self.keeps_better(r, self.cur) or self.new_fade(r, ref):
+                    continue
+                j = self.J(r, ref)
+                if j >= GAIN_ADD and (best is None or j > best[0]):
+                    best = (j, q, r, w)
+            if best is None:
+                break
+            _, s, ref, w = best
+            done.append(w)
+        return s, ref, done
 
     SECOND_STEP = True                                             # (the Adjustment Research's own paths never touch the entry / exit)
 
@@ -1741,7 +1853,7 @@ class Smart:
         """one filter from the short list, each at its levels — kept only when it lifts the goals GAIN_ADD on the ranked days and does not
         lower the unseen days' profit"""
         self._tried_add = True
-        best, cands = None, _filters(s)
+        best, cands = None, LN.each(_filters, s, self.lines)
         self.say(f"Your indicators alone were not enough — trying {len(cands)} filters")
         qs = [with_filter(s, inds, term) for name, inds, term in cands]
         for (name, inds, term), s2, r in zip(cands, qs, self.rows(qs)):
@@ -1871,6 +1983,12 @@ class Smart:
                     self.snap(f"Round 1 · built up ({len(built)} added)", s, ref)
                 else:
                     self.note("build", f"{head} — tried the proven setups for it; none helped on both the ranked and the unseen days")
+            if rnd == 1 and self.lines and len(self.lines) > 1 and self.SECOND_STEP:
+                s, ref, moved = self._move_lines(s, ref)
+                if moved:
+                    changed = True
+                    self.note("lines", f"Round 1: read on the better price line — {'; '.join(moved)}", items=moved)
+                    self.snap("Round 1 · better price line", s, ref)
             if rnd == 1 and self.second and self.SECOND_STEP and self.left() > 200:   # the second script (2026-12-16): a few conditions on it
                 s, ref, sec_added = self._add_second(s, ref, tag)
                 sc = self.second["script"]
@@ -1923,7 +2041,7 @@ class Smart:
         if not ends:
             raise Invalid("Too little budget or time for the genetic optimization — give it more settings")
         if O.STRICT and not self.fade_aim and len(ends) > 1:        # (owner 2026-12-05: the goals in strict order between the paths' ends)
-            for e_, sv in zip(ends, O.score(np.array([e_["ref"][:O.NF] for e_ in ends]), self.goals, self.tg)):
+            for e_, sv in zip(ends, O.score(np.array([self.S.judged(e_["ref"]) for e_ in ends]), self.goals, self.tg)):
                 e_["_strict"] = float(sv)
         win = max(ends, key=self._better_end)
         s, ref, imp = win["s"], win["ref"], win["imp"]
@@ -1968,7 +2086,7 @@ class Smart:
         for k in last["knobs"]:
             k["orig"] = _orig_of(base0, last["base"], k["path"])
         removed_final = [x["text"] for x in removed_all if x not in back_all]
-        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "steps": self.steps, "removed": removed_final, "dropped": dropped,
+        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "nuf": bool(self.nuf), "steps": self.steps, "removed": removed_final, "dropped": dropped,
                        "added": added, "exits": self.exits_added, "target": tp, "budget": self.budget, "tested": self.used, "tested_alone": self.tested, "rounds": rnd,
                        "journey": self.journey, "verified": ver, "changes": _changes(base0, last["base"], last["knobs"]),
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
@@ -1983,7 +2101,7 @@ class Smart:
         rep["auto"]["kind"], rep["auto"]["kind_text"], rep["auto"]["built"] = kind, KIND_TXT.get(kind, kind), built
         rep["auto"]["second_added"] = win.get("second_added") or []
         rep["auto"]["aim"] = "fade" if self.fade_aim else "better"
-        rep["auto"]["focus"] = self.job.get("focus")
+        rep["auto"]["focus"], rep["auto"]["must"] = self.job.get("focus"), self.must
         rep["auto"]["tf_rule"] = self.tf_rule
         rep["summary"]["auto_phases"] = {"load": round(self.load_s, 1), "total": round(time.monotonic() - self.t0, 1), "budget": self.budget,
                                          **{k: round(v, 1) for k, v in self.tm.items()}, "quick_n": self.tested}

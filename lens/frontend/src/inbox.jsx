@@ -25,7 +25,7 @@ const ORDER = ["live", "paper", "safety", "broker", "data", "research", "system"
 // without me — once I review it, then it moves to Reviewed". Trades (Live / Paper fills) have their own tab.
 const TABS = [["action", "Action"], ["trades", "Trades"], ["info", "Updates"], ["done", "Reviewed"]];
 const TAB_WORD = { action: "Action", trades: "Trade", info: "Update", done: "Reviewed" };
-const KIND = { entry: "TRADE ENTRY", exit: "TRADE EXIT", day: "DAY SUMMARY", status: "DEPLOYMENT", not_placed: "NOT PLACED", by_hand: "CLOSED BY HAND",
+const KIND = { entry: "TRADE ENTRY", exit: "TRADE EXIT", day: "DAY SUMMARY", status: "DEPLOYMENT", not_placed: "NOT PLACED", by_hand: "CLOSED BY HAND", swap: "CLOSE BY HAND",
   alert: "ALERT", halted: "ORDERS STOPPED", step: "STEP FAILED", exit_stopped: "EXIT WAITING", login: "SIGN-IN NEEDED", login_stop: "SIGN-IN NEEDED",
   fyers_15d: "SIGN-IN ENDING", optimise: "OPTIMIZATION", tpl: "TEMPLATES", agent: "LENS AGENT", portfolio: "PORTFOLIO ANALYSIS", compres: "COMPOUND RESEARCH", backtest: "BACKTEST",
   feeds: "LIVE PRICES", disk: "DISK SPACE", test: "TEST", test_ring: "TEST RING" };
@@ -199,7 +199,7 @@ function Detail({ x, go, onChange, onBack, onPrev, onNext, pos }) {
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const help = x.cat === "broker" ? ["The broker's session ends every day (SEBI's daily sign-in). Sign in on the Brokers page; Lens also tries by itself.", "/brokers", "Open Brokers"]
-    : x.cat === "data" ? ["Fyers and Dhan are connected in Hyperplane ⚙ Admin → Lens admin → Fyers login / Dhan login.", null, null]
+    : x.cat === "data" ? ["The market-data vendors are signed in, and switched on or off, on the Data login page.", "/datalogin", "Open Data login"]
     : x.cat === "safety" && /^pf_/.test(x.kind || "") ? ["The portfolio's page shows every quant at its lots; the Live page each deployment's own trades.",
       (x.ref || {}).pm ? `/pm/${x.ref.pm}` : "/pm", "Open the portfolio"]
     : x.cat === "safety" ? ["The run page shows its orders, positions and the broker's own words.", (x.ref || {}).dep ? `/live/${x.ref.dep}` : "/live", "Open Live"]

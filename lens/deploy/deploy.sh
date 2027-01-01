@@ -13,8 +13,18 @@ INSESSION=0
 if [ "$DOW" -le 5 ] && [ "$NOW" -ge 0900 ] && [ "$NOW" -lt 2359 ]; then INSESSION=1; fi
 echo "▶ Building Lens…"
 docker compose build lens-api lens-web
+# 2026-12-31: a broker's Live test / Complete test buys and sells for real inside lens-api — never cut one off half way (it ends within minutes)
+for i in $(seq 1 60); do
+  n=$(docker compose exec -T lens-db psql -U lens -d lens -tAc "SELECT count(*) FROM live_checks WHERE status = 'running' AND updated_at > now() - interval '3 minutes'" 2>/dev/null </dev/null || echo 0)
+  [ "${n:-0}" = "0" ] && break
+  [ "$i" = 1 ] && echo "⏳ A real broker test is running — the update goes on when it has ended (at most 10 minutes)…"
+  sleep 10
+done
 echo "▶ Restarting Lens except the live service…"
 docker compose up -d --no-deps lens-db lens-api lens-web lens-worker lens-engine lens-backup
+# 2027-01-01: Delta Exchange's live service never has a close — it is restarted at once unless a real position is held there (then only with --live)
+held=$(docker compose exec -T lens-db psql -U lens -d lens -tAc "SELECT count(*) FROM live_deployments d JOIN live_accounts a ON a.id = d.account_id WHERE a.broker = 'delta' AND d.mode = 'live' AND d.status IN ('running', 'paused', 'stopping') AND jsonb_array_length(coalesce(d.held->'legs', '[]'::jsonb)) > 0" 2>/dev/null </dev/null || echo 0)
+if [ "${held:-0}" = "0" ] || [ "$LIVE" = 1 ]; then docker compose up -d --no-deps lens-delta; else echo "⏸ Delta Exchange holds a live position: its live service keeps running on its current version. Run 'bash lens/deploy/deploy.sh --live' to restart it."; fi
 if [ "$INSESSION" = 1 ] && [ "$LIVE" = 0 ]; then
   echo "⏸ Market hours: the live service keeps running on its current version. Run 'bash lens/deploy/deploy.sh --live' after the close."
 elif [ "$INSESSION" = 1 ]; then

@@ -17,6 +17,7 @@ from datetime import date, datetime
 import numpy as np
 
 from .. import inbox as ib
+from .. import session
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_dep_days (
@@ -96,7 +97,7 @@ def check_portfolio(c, pid, market, today, rng=None):
     deps = c.execute(f"SELECT {ib.DEP_COLS} FROM live_deployments d WHERE d.portfolio_id = %s AND d.status IN ('running', 'paused')", (pid,)).fetchall()
     n, by_day = 0, {}
     for d in deps:
-        mk = "MCX" if (ib.fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE"
+        mk = session.market(d["idx"])
         rows = _days(c, d, mk, today) if mk == market else [(r["day"], float(r["pnl"]), int(r["trades"])) for r in c.execute(
             "SELECT day, pnl, trades FROM live_dep_days WHERE dep_id = %s ORDER BY day", (d["dep"],)).fetchall()]
         for day, v, _t in rows:
@@ -193,8 +194,8 @@ def compound(c, p, deps, market, today):
         deps = [d for d in deps if d.get("live_pf_id") == lp]
         if not deps:
             return 0
-    mks = {"MCX" if (ib.fy.INDICES.get(d["idx"]) or {}).get("grp") == "commodity" else "NSE" for d in deps}
-    if market != ("MCX" if "MCX" in mks else "NSE"):              # once a day, after the last of its markets has closed
+    mks = {session.market(d["idx"]) for d in deps}
+    if market != next(m for m in ("MCX", "NSE", "DELTA") if m in mks):              # once a day, after the last of its markets has closed
         return 0
     prm = cmp_["params"]
     last = cmp_.get("last_day")

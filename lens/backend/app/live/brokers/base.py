@@ -2,6 +2,7 @@
 (live/orders.py) talks only to this; a broker is one adapter file (noren.py: Shoonya + Flattrade; sim.py: the simulated exchange for Paper
 and the tests). Everything is normalized here: sides B / S, kinds LMT / SL-LMT, product M (NRML) / I (MIS), statuses open / complete /
 rejected / cancelled, and the errors below."""
+import re
 from dataclasses import dataclass, field
 
 
@@ -35,6 +36,19 @@ class Contract:
     inst: int | None = None   # the hub's instrument number (its live price)
     label: str = ""
     mult: float = 1.0         # broker quantity per engine quantity (MCX: the broker's lot ÷ Lens's lot — GOLD 1 ÷ 100, GOLDM 100 ÷ 10)
+
+
+OPT_NAME = re.compile(r"^([A-Z&-]+?)(?:\d.*)?([CP])E?(?:\d+(?:\.\d+)?)?$")      # NIFTY29DEC26C25000 · SENSEX26DEC85000CE → (NIFTY, C)
+
+
+def covers(bought, sold):
+    """does a bought contract lower the margin of a sold one? (owner 2026-12-31: "buy after selling to reduce the margin") — the same underlying and both
+    calls or both puts; a future on either side counts too"""
+    a, b = OPT_NAME.match(bought or ""), OPT_NAME.match(sold or "")
+    if a and b:
+        return a.group(1) == b.group(1) and a.group(2) == b.group(2)
+    u = [m.group(1) if m else re.match(r"[A-Z&-]*", x or "").group(0) for m, x in ((a, bought), (b, sold))]
+    return bool(u[0]) and u[0] == u[1]
 
 
 @dataclass
@@ -105,4 +119,4 @@ def round_tick(p, tick, up):
     t = tick or 0.05
     q = round(p / t, 6)
     k = math.ceil(q) if up else math.floor(q)
-    return round(k * t, 2)
+    return round(k * t, 2 if t >= 0.01 and round(t, 2) == t else 9)        # (Delta Exchange: a coin's step may be 0.000001)

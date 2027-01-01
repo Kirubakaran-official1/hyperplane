@@ -36,6 +36,13 @@ FORMS = {
             ("totp_secret", "TOTP key (automatic sign-in)", True, False, "The text key under the QR code", "Optional: the key shown under the QR code when you switch on TOTP at the broker — Lens makes the 6-digit code from it."),
             ("algo_id", "Algo ID", False, False, "e.g. given by Shoonya", "Optional. Only for an algo registered with the exchange (above SEBI's 10 orders a second); Lens stays at 8 a second, so leave it empty unless Shoonya gives you one."),
         ]},
+    "delta": {
+        "name": "Delta Exchange (India)", "role": "orders", "about": "Crypto, US stocks and metals around the clock. Signed in once with its API key — no daily sign-in.",
+        "fields": [
+            ("client_id", "A name for this account", False, True, "e.g. My-Delta", "Any short name without spaces, to tell your accounts apart."),
+            ("api_key", "API key", True, True, "Paste the API key", "Delta Exchange → Account → API Management → Create new key, with Trading switched on and the address of this Lens in its allowed list."),
+            ("api_secret", "API secret", True, True, "Paste the API secret", "Shown once, when the key is created."),
+        ]},
 }
 
 SCHEMA = """
@@ -94,6 +101,9 @@ CREATE INDEX IF NOT EXISTS live_checks_acc ON live_checks (account_id, id DESC);
 def broker_of(row, base=None):
     """a saved account → its signed (or not yet signed) broker client; the session token, when one is kept, comes with it"""
     from .brokers.noren import Noren
+    if row["broker"] == "delta":
+        from .brokers.delta import Delta
+        return Delta(row["client_id"], {k: unseal(k, v) for k, v in (row["sealed"] or {}).items() if k != "session"}, row["public"], base=base)
     sec = {k: unseal(k, v) for k, v in (row["sealed"] or {}).items() if k != "session"}
     tok = unseal("session", row["sealed"]["session"]) if (row["sealed"] or {}).get("session") else None
     pub = row["public"] or {}
@@ -101,12 +111,19 @@ def broker_of(row, base=None):
                  token=tok, actid=pub.get("actid"))
 
 
+def row_is_key(n):
+    """Delta Exchange: the saved key is the sign-in, there is no session to keep"""
+    return getattr(n, "broker", "") == "delta"
+
+
 def keep_session(c, aid, n, who=None, note=""):
     """the signed-in session (sealed) and who it is → the account row"""
     from datetime import datetime, timezone
     row = c.execute("SELECT sealed, public FROM live_accounts WHERE id = %s", (aid,)).fetchone()
     sealed, public = dict(row["sealed"]), dict(row["public"])
-    if n.token:
+    if row_is_key(n):
+        pass
+    elif n.token:
         sealed["session"] = seal("session", n.token)
     else:
         sealed.pop("session", None)
@@ -144,6 +161,8 @@ def signed_today(row):
     — an account counts as signed in only with a session made today (IST)"""
     from datetime import datetime
     from .. import fyers as fy
+    if row.get("broker") == "delta":                              # (its key works until it is deleted at Delta Exchange)
+        return row.get("status") == "connected"
     if "session" not in (row.get("sealed") or {}) or row.get("status") != "connected":
         return False
     at = (row.get("public") or {}).get("session_at")
@@ -174,7 +193,7 @@ def check(broker, values, old=None):
     """→ (client_id, public, sealed) after the checks. old = the stored row on an edit (an empty secret keeps the saved one)"""
     spec = FORMS.get(broker)
     if not spec:
-        raise Bad("Choose Flattrade or Shoonya")
+        raise Bad("Choose Flattrade, Shoonya or Delta Exchange")
     known = {f[0] for f in spec["fields"]}
     extra = set(values) - known
     if extra:

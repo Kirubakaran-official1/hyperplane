@@ -80,6 +80,25 @@ export function SecondPick({ index, quantId, from, to, value, onChange, onBad, n
   </div>;
 }
 
+// Which price line a search reads (owner 2026-12-31: "you always use only the spot … you can also use the future and combined, whichever brings the
+// better output"): the index and its future together (the default) or one of them. A script with one line, or a future not stored for the whole
+// period, shows why. value: "both" | "spot" | "fut" (backend engine/lines.py)
+export function LinePick({ index, from, to, value, onChange, disabled, id = "ln" }) {
+  const [r, setR] = useState(null);
+  useEffect(() => { let live = true; setR(null); if (!index || !from || !to) return undefined;
+    api(`/api/lines?index=${encodeURIComponent(index)}&from=${from}&to=${to}`).then(x => live && setR(x)).catch(() => live && setR(null)); return () => { live = false; }; }, [index, from, to]);
+  const two = !r || r.lines.length > 1, nm = r && r.kind === "stock" ? "Stock" : "Index";
+  useEffect(() => { if (r && r.lines.length < 2 && value !== "both") onChange("both"); }, [r]);
+  return <div className="row ln-pick" id={`${id}-card`}><span className="muted small">Read prices from</span>
+    {two ? <span className="seg">{[["both", `${nm} + future`], ["spot", `${nm} only`], ["fut", "Future only"]].map(([k, l]) =>
+      <button key={k} type="button" id={`${id}-${k}`} disabled={disabled} className={value === k ? "on" : ""} onClick={() => onChange(k)}>{l}</button>)}</span>
+      : <b className="small" id={`${id}-one`}>{r.kind === "commodity" ? "Its near-month future" : `${nm} only`}</b>}
+    <Info label="Read prices from">With both, every indicator the search tries is tried on the {nm.toLowerCase()} and on its future, and your own indicators are tried on the other one too. The one
+      that gives the better result on the ranked and the unseen days stays. Volume (VWAP, MFI) is always read from the future, because an index has none. Only indicators that
+      Quantman also has, with the same settings, are used.</Info>
+    {r && r.why && <small className="muted" id={`${id}-why`}>{r.why}.</small>}</div>;
+}
+
 export function SecondCard({ s }) {
   if (!s) return null;
   const own = s.own || 0, conds = s.conds || [], added = conds.filter(c => !c.own), mine = conds.filter(c => c.own);
@@ -103,6 +122,7 @@ export function SecondCard({ s }) {
 export const SEC_CSS = `
 .sec-card .c-h h3 small{font-weight:500;font-size:12px;margin-left:6px}
 .sec-empty{gap:10px;align-items:center;flex-wrap:wrap}.sec-empty .fchip em{font-style:normal;color:var(--t3);margin-left:4px;font-size:11.5px}
+.ln-pick{gap:10px;align-items:center;flex-wrap:wrap}
 .sec-pick{display:flex;flex-direction:column;gap:8px;margin-top:6px}.sec-pick input{max-width:420px}
 .sec-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;max-height:260px;overflow:auto;padding:2px}
 .sec-opt{display:flex;flex-wrap:wrap;align-items:center;gap:6px;text-align:left;padding:8px 10px;border:1px solid var(--b1);border-radius:8px;background:var(--s1);color:var(--t1);cursor:pointer;font:inherit}

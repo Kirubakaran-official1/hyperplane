@@ -7,6 +7,7 @@
 import React, { useContext, useEffect, useState } from "react";
 import { api, copyText, Pick, quantText, readQuantText } from "./ui.jsx";
 import { go } from "./app.jsx";
+import { QuantmanBadge } from "./quantman.jsx";
 import { TemplateCard, SuggestPop, addBlock, agentTabOwned, agentTabRid, claimAgentTab } from "./tpl.jsx";
 
 // a pair quant (owner 2026-11-25, "BN 3N - 1 live": BANKNIFTY traded, NIFTY read): every script with data and the quant's own index, for
@@ -18,12 +19,29 @@ const MAIN = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY", "BANKEX"
 export const SES = {
   nse: { open: "09:15", next: "09:16", close: "15:30", last: "15:29", lastEntry: "15:28", start: "09:20", end: "15:15", line: "Spot (index)" },
   mcx: { open: "09:00", next: "09:01", close: "23:55", last: "23:54", lastEntry: "23:53", start: "09:05", end: "23:15", line: "Price line (near future)" },
+  // Delta Exchange (owner 2027-01-01): open day and night, every day; its day runs 17:30 → 17:30, when the daily options expire
+  delta: { open: "17:30", next: "17:31", close: "17:30", last: "17:29", lastEntry: "17:24", start: "17:30", end: "17:25", line: "Spot (index price)" },
 };
+// the tab a market's quants live in, and the groups of the Delta scripts (never mixed with the MCX commodities — owner)
+export const MKT_TAB = { nse: "/quants", mcx: "/commodity", delta: "/delta" };
+export const DELTA_SUB = [["crypto", "Crypto"], ["us", "US stocks"], ["metal", "Metals & oil"]];
+export const isDelta = idx => /^[A-Z0-9]{2,20}USD$/.test(idx || "");
+export const mktName = x => x.delta ? "delta" : x.commodity ? "mcx" : "nse";
 // (MCX's commodities — for a page that has only a quant's instrument name; the data's own market wins where it is known)
 export const COMMODITY_HINT = new Set(["GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI", "COPPER", "ZINC", "ZINCMINI",
   "ALUMINIUM", "ALUMINI", "LEAD", "LEADMINI", "NICKEL", "SILVERMIC", "SILVER100", "GOLDPETAL", "GOLDGUINEA", "GOLDTEN", "MENTHAOIL", "COTTON", "COTTONOIL",
   "CARDAMOM", "KAPAS", "STEELREBAR", "SUNOIL", "ELECDMBL"]);
-export const mktOf = (all, idx) => ((all || {})[idx] || {}).market || (COMMODITY_HINT.has(idx) ? "mcx" : "nse");
+export const mktOf = (all, idx) => ((all || {})[idx] || {}).market || (COMMODITY_HINT.has(idx) ? "mcx" : isDelta(idx) ? "delta" : "nse");
+// an index has no volume of its own (owner 2026-12-31, Q1888): VWAP, MFI and OBV on it read the future — the server does the same (engine/volsrc.py)
+export const VOL_T = ["vwap", "mfi", "obv"];
+// not in Quantman's list: no longer offered for a new indicator (2026-12-31; a quant that has one keeps it)
+export const NOT_QM = ["momentum", "obv"];
+export const noVol = (all, idx) => { const d = (all || {})[idx]; return d && "index" in d ? !!d.index : INDEX_HINT.has(idx); };
+export const INDEX_HINT = new Set(["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "BANKEX"]);
+export const onFuture = (s, all) => {
+  const bad = x => VOL_T.includes(x.type) && (x.source || "spot") === "spot" && noVol(all, x.script || s.index);
+  return (s.indicators || []).some(bad) ? { ...s, indicators: s.indicators.map(x => bad(x) ? { ...x, source: "fut" } : x) } : s;
+};
 export const sesOf = (all, idx) => SES[mktOf(all, idx)] || SES.nse;
 const scriptList = pc => [pc.index, ...MAIN.filter(k => k !== pc.index && pc.all[k]), ...Object.keys(pc.all).filter(k => k !== pc.index && !MAIN.includes(k)).sort()]
   .filter(k => mktOf(pc.all, k) === mktOf(pc.all, pc.index));       // a pair reads only scripts of its own market
@@ -142,7 +160,7 @@ const UNITS = [["pct", "%"], ["pts", "Pts"], ["rs", "₹"]];
 // the most candles back a Previous value reads of it
 const warmBars = (x, cat) => { const p = { ...((cat[x.type] || {}).params || {}), ...(x.params || {}) }, n = +p.period || 0, g = k => +p[k] || 0;
   return ({ rsi: 5 * n, atr: 5 * n, supertrend: 5 * n, ema: 3 * n, macd: 3 * (+p.slow || 26) + 3 * (+p.signal || 9), sma: n, wma: n,
-            hma: n + Math.floor(Math.sqrt(Math.max(n, 1))), bollinger: n, cci: n, donchian: n + 1, candle: g("shift") + 1, lastn: n,
+            hma: n + Math.floor(Math.sqrt(Math.max(n, 1))), bollinger: n, cci: n, donchian: n + 1, candle: g("shift") + 1, lastn: n + 1,
             adx: 5 * (g("di_length") + g("adx_smoothing")), aroon: n + 1, williams_r: n, fisher: n + 20, keltner: Math.max(3 * g("length"), 5 * g("atr_length")),
             ichimoku: g("span") + g("displacement"), halftrend: 500, chandelier: 5 * n, psar: 50, stochastic: g("k_period") + g("k_smooth") + g("d_period"),
             stoch_rsi: 5 * g("rsi_period") + g("stoch_period") + g("k_smooth") + g("d_period"), roc: n + 1, momentum: n + 1, mfi: n + 1,
@@ -210,16 +228,17 @@ const withPeriod = (s, p, d, cat) => {
 };
 export const STRIKE_TXT = st => !st ? "ATM" : st.by === "atm" ? "ATM" : st.by === "premium" ? `premium ${{ nearest: "nearest", below: "at or below", above: "at or above" }[st.side]} ₹${st.premium}` : `${st.by.toUpperCase()} ${st.n}`;
 export const EXP_TXT = Object.fromEntries([["current_week", "Current week"], ["next_week", "Next week"], ["current_month", "Current month"], ["next_month", "Next month"]]);
-const newLeg = d => {
+const newLeg = (d, opt = false) => {
   const a = avail(d);
-  if (!a.option && a.future) return { segment: "future", expiry: "current_month", lots: 1, action: "buy", sl: { unit: "pct", value: 1 }, tp: { unit: "pct", value: 2 } };
+  if ((!a.option || (d && d.market === "delta" && !opt)) && a.future) return { segment: "future", expiry: "current_month", lots: 1, action: "buy", sl: { unit: "pct", value: 1 }, tp: { unit: "pct", value: 2 } };
   return { segment: "option", expiry: a.weekly || !a.monthly ? "current_week" : "current_month", cp: "CE", strike: { by: "atm" }, lots: 1, action: "buy",
            sl: { unit: "pct", value: 20 }, tp: { unit: "pct", value: 40 } };
 };
-const starter = (idx, from, to, d, ses = SES.nse) => ({
+// a Delta quant starts on the perpetual (the price it trades, with volume), not on the index price
+const starter = (idx, from, to, d, ses = SES.nse, src = ses === SES.delta ? "fut" : "spot") => ({
   index: idx, from, to,
-  indicators: [{ id: "RSI_14", name: "RSI 14", type: "rsi", source: "spot", tf: 5, chart: "candle", params: { period: 14 } },
-               { id: "Candle_1m", name: "Candle 1m", type: "candle", source: "spot", tf: 1, chart: "candle", params: { shift: 0 } }],
+  indicators: [{ id: "RSI_14", name: "RSI 14", type: "rsi", source: src, tf: 5, chart: "candle", params: { period: 14 } },
+               { id: "Candle_1m", name: "Candle 1m", type: "candle", source: src, tf: 1, chart: "candle", params: { shift: 0 } }],
   cases: [{ name: "Case 1", entry: { terms: [{ left: { ind: "RSI_14", out: "value" }, op: "crosses_above", right: { num: 60 } }], joins: [] },
             exit: { terms: [{ left: { ind: "RSI_14", out: "value" }, op: "below", right: { num: 45 } }], joins: [] }, legs: [newLeg(d)] }],
   options: { start: ses.start, end: ses.end, max_trades_per_day: 3, slippage_pct: 0 },
@@ -243,7 +262,7 @@ function Operand({ value, onChange, inds, cat, side, legs, timeOnly }) {
   if (timeOnly)
     return (
       <span className="opnd">
-        <input type="time" className={`op-time${value && "time" in value ? "" : " need"}`} min={ses.open} max={ses.close} required aria-label="Time"
+        <input type="time" className={`op-time${value && "time" in value ? "" : " need"}`} {...(ses === SES.delta ? {} : { min: ses.open, max: ses.close })} required aria-label="Time"
           title="Time of day is compared with a time" value={(value && value.time) || ""} onChange={e => e.target.value && onChange({ time: e.target.value })}/>
       </span>);
   const set = v => {
@@ -349,8 +368,8 @@ function OptionPick({ o, data, onChange }) {
   const a = avail(data), st = o.strike || { by: "atm" };
   return (
     <div className="g2" id="ind-option">
-      <label className="fld">Expiry<select id="ind-exp" value={o.expiry} onChange={e => onChange({ ...o, expiry: e.target.value })}>
-        {EXP.filter(([v]) => a.some(v) || v === o.expiry).map(([v, t]) => <option key={v} value={v}>{t}{kindTxt(data, v)}</option>)}</select></label>
+      {data && data.market === "delta" ? <label className="fld">Expiry<span className="muted">The day's option, ends at 17:30</span></label> : <label className="fld">Expiry<select id="ind-exp" value={o.expiry} onChange={e => onChange({ ...o, expiry: e.target.value })}>
+        {EXP.filter(([v]) => a.some(v) || v === o.expiry).map(([v, t]) => <option key={v} value={v}>{t}{kindTxt(data, v)}</option>)}</select></label>}
       <label className="fld">Type<span className="seg">{["CE", "PE"].map(c => <button key={c} type="button" className={o.cp === c ? "on" : ""} onClick={() => onChange({ ...o, cp: c })}>{c}</button>)}</span></label>
       <label className="fld" style={{ gridColumn: "1 / -1" }}>Strike<span className="opnd">
         <select id="ind-strike" value={st.by === "premium" ? "premium" : st.by} onChange={e => { const v = e.target.value;
@@ -421,7 +440,7 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
   // owner 2026-11-29: hundreds of ready-made formulas (engine/formulas.py) — picking one adds its indicators and its Math item
   const [fx, setFx] = useState(null), [fxBusy, setFxBusy] = useState(false);
   const fxOf = fx && (formulas || []).find(f => f.key === fx);
-  const [x, setX] = useState(init || { type: "rsi", name: "RSI 14", source: "spot", tf: 5, chart: "candle", params: { ...cat.rsi.params } });
+  const [x, setX] = useState(init || { type: "rsi", name: "RSI 14", source: pses === SES.delta ? "fut" : "spot", tf: 5, chart: "candle", params: { ...cat.rsi.params } });
   const [err, setErr] = useState("");
   useEffect(() => setErr(""), [x]);                                       // a change clears the last message
   const a = avail(data);
@@ -436,10 +455,11 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
     if (t === "prev") { const f = earlier.filter(i => !DERIVED.includes(i.type)).slice(-1)[0];
       setX({ type: "prev", name: nextName("Previous"), of: f ? f.id : "", out: f ? outsOf(f, cat)[0] : "value", n: 1 }); return; }
     const was = DERIVED.includes(x.type) ? { chart: "candle" } : x;          // leaving Math / Previous value: none of its fields come along
-    setX({ chart: "candle", ...was, type: t, params: { ...cat[t].params }, source: t === "vwap" || t === "mfi" || t === "obv" ? "fut" : (was.source || "spot"),
+    setX({ chart: "candle", ...was, type: t, params: { ...cat[t].params }, source: t === "vwap" || t === "mfi" || t === "obv" ? "fut" : (was.source || (pses === SES.delta ? "fut" : "spot")),
       tf: DAILY.includes(t) ? 1 : (was.tf || 5), name: `${KINDS[t][0].split(" (")[0]}${cat[t].params.period ? ` ${cat[t].params.period}` : ""}` });
   };
   const derived = DERIVED.includes(x.type), daily = DAILY.includes(x.type);
+  const volFut = VOL_T.includes(x.type) && noVol(pc.all, x.script || pc.index);      // an index: its volume is the future's
   const save = async () => {
     if (fxOf) {
       setFxBusy(true);
@@ -455,13 +475,14 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
     if (x.type === "signal" && !((x.cond || {}).terms || []).length) { setErr("Add the signal's condition"); return; }
     const clean = derived ? (({ source, tf, chart, params, option, script, ...r }) => r)(x)
       : x.source === "opt" || !x.script || x.script === pc.index ? (({ script, ...r }) => r)(x) : x;
+    if (volFut && clean.source === "spot") clean.source = "fut";
     onSave({ ...clean, id, name: x.name.trim() });
   };
   const setting = (p, l) => {
     const ch = ((cat[x.type] || {}).choices || {})[p];
     const upd = v => setX({ ...x, params: { ...x.params, [p]: v } });
     if (ch) return <label key={p} className="fld">{l}<select id={`ind-p-${p}`} value={x.params[p]} onChange={e => upd(e.target.value)}>{ch.map(v => <option key={v} value={v}>{CHOICE_L[v] || v}</option>)}</select></label>;
-    if (x.type === "candle_at") return <label key={p} className="fld">{l}<input id={`ind-p-${p}`} type="time" min={pses.open} max={pses.close} value={x.params[p]} onChange={e => upd(e.target.value)}/></label>;
+    if (x.type === "candle_at") return <label key={p} className="fld">{l}<input id={`ind-p-${p}`} type="time" {...(pses === SES.delta ? {} : { min: pses.open, max: pses.close })} value={x.params[p]} onChange={e => upd(e.target.value)}/></label>;
     return <label key={p} className="fld">{l}<input id={`ind-p-${p}`} type="number" step="any" min="0" value={x.params[p]} onChange={e => upd(e.target.value === "" ? "" : +e.target.value)}/></label>;
   };
   return (
@@ -471,19 +492,19 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
         <div className="modal-b">
           <div className="g2">
             <label className="fld">Indicator type<Pick id="ind-type" className="full" value={fxOf ? `fx:${fxOf.key}` : x.type} onChange={setType} label="Indicator type"
-              options={[...GROUPS.flatMap(g => Object.keys(KINDS).filter(k => KINDS[k][1] === g && (cat[k] || DERIVED.includes(k))).map(k => ({ v: k, label: KINDS[k][0], group: g }))),
+              options={[...GROUPS.flatMap(g => Object.keys(KINDS).filter(k => KINDS[k][1] === g && (cat[k] || DERIVED.includes(k)) && (!NOT_QM.includes(k) || x.type === k)).map(k => ({ v: k, label: `${KINDS[k][0]}${NOT_QM.includes(k) ? " (not in Quantman)" : ""}`, group: g }))),
                 ...(init ? [] : (formulas || []).map(f => ({ v: `fx:${f.key}`, label: f.name, group: `Ready-made formula · ${f.group}` })))]}/></label>
             {!fxOf && <label className="fld">Name<input id="ind-name" value={x.name} onChange={e => setX({ ...x, name: e.target.value })} maxLength={30}/></label>}
           </div>
           {fxOf ? <div id="ind-fx"><p><b>{fxOf.name}</b> <span className="muted small">· {fxOf.group} · {fxOf.unit === "%" ? "in %" : fxOf.unit === "0-1" ? "0 to 1" : fxOf.unit === "×" ? "a ratio" : "points"}</span></p>
             <p className="note" style={{ fontWeight: 400 }}>{fxOf.about}</p>
             <p className="muted small">Adds its indicators and one Math item named "{fxOf.name}" — use it in Entry when or Exit when like any value; every part can be edited
-              afterwards.{fxOf.vol && pses !== SES.mcx ? " It needs volume: on an index it reads the futures." : ""}</p></div>
+              afterwards.{fxOf.vol && pses === SES.nse ? " It needs volume: on an index it reads the futures." : ""}</p></div>
           : derived ? <DerivedFields x={x} setX={setX} earlier={earlier} cat={cat}/> : <>
           <div className="g2">
             <label className="fld">Chart type<span className="seg">{[["candle", "Candle"], ["heikin_ashi", "Heikin Ashi"]].map(([v, l]) => <button key={v} type="button" className={x.chart === v ? "on" : ""} onClick={() => setX({ ...x, chart: v })}>{l}</button>)}</span></label>
-            <label className="fld">Field<span className="seg" id="ind-field">{[["spot", pses.line], ["fut", "Futures"], ["opt", "Option"]].filter(([v]) => v !== "opt" || a.option || x.source === "opt")
-              .map(([v, l]) => <button key={v} type="button" className={x.source === v ? "on" : ""} onClick={() => setSource(v)}>{l}</button>)}</span></label>
+            <label className="fld">Field<span className="seg" id="ind-field">{(pses === SES.delta ? [["fut", "Futures (perpetual)"], ["spot", pses.line], ["opt", "Option"]] : [["spot", pses.line], ["fut", "Futures"], ["opt", "Option"]]).filter(([v]) => (v !== "opt" || a.option || x.source === "opt") && !(v === "spot" && volFut))
+              .map(([v, l]) => <button key={v} type="button" className={x.source === v || (volFut && v === "fut" && x.source === "spot") ? "on" : ""} onClick={() => setSource(v)}>{l}</button>)}</span></label>
             {x.source !== "opt" && Object.keys(pc.all).length > 1 && <label className="fld" title="A pair quant reads another script too (Quantman's Item 2) — for example NIFTY while trading BANKNIFTY">Script
               <select id="ind-script" value={x.script || pc.index} onChange={e => setX({ ...x, script: e.target.value === pc.index ? undefined : e.target.value })}>
                 {scriptList(pc).map(k => <option key={k} value={k}>{k === pc.index ? `${k} (this quant)` : k}</option>)}</select></label>}
@@ -501,7 +522,7 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
             moderate in between. Add another CPR for another time frame or category (for example a weekly Fibonacci CPR next to the daily classic one).</p>}
           {x.type === "candle_at" && <p className="note">The candle from the first time up to the second (not included) each day — 09:15 to 09:16 is the 09:15 minute's
             candle. It is known from the end of its last minute; before that it has no value.</p>}
-          {["vwap", "mfi", "obv"].includes(x.type) && x.source === "spot" && <p className="note">The index has no volume — this needs the futures or an option.</p>}
+          {volFut && <p className="note" id="ind-volfut">An index is not traded itself, so it has no volume: this reads the futures{a.option ? " (or an option)" : ""}.</p>}
           </>}
           {err && <div className="err-box" role="alert">{err}</div>}
         </div>
@@ -513,7 +534,7 @@ function IndicatorModal({ init, cat, onSave, onClose, taken, data, earlier, form
 // a straddle / strangle (owner 2026-11-24: "the builder should support the strangle or straddle pair in a better UI"): a CE and a PE leg
 // linked by `pair` — a change to one is made to both (all but CE / PE); Unlink makes them two plain legs. The engine sees two legs.
 const newPair = (d, kind) => {
-  const base = newLeg(d);
+  const base = newLeg(d, true);
   if (base.segment !== "option") return null;
   const l = { ...base, strike: kind === "strangle" ? { by: "otm", n: 2 } : { by: "atm" }, action: "sell", tp: null, pair: `p${Date.now().toString(36)}` };
   return [{ ...l, cp: "CE" }, { ...l, cp: "PE" }];
@@ -578,9 +599,9 @@ function Legs({ legs, onChange, data, inds, numbers, single }) {
               onChange={e => { const v = e.target.value === pc.index ? undefined : e.target.value, n = { ...l, script: v };
                 if (!v) delete n.script; if (st.by === "ind" && v) n.strike = { by: "atm" }; set(i, n); }}>
               {legScripts.map(k => <option key={k} value={k}>{k}</option>)}</select>}
-            <select value={l.segment} onChange={e => set(i, e.target.value === "option" ? { ...newLeg(ld), lots: l.lots, action: l.action, ...(l.script ? { script: l.script } : {}) } : { ...l, segment: "future", expiry: "current_month" })}>
+            <select value={l.segment} onChange={e => set(i, e.target.value === "option" ? { ...newLeg(ld, true), lots: l.lots, action: l.action, ...(l.script ? { script: l.script } : {}) } : { ...l, segment: "future", expiry: "current_month" })}>
             {(la.option || opt) && <option value="option">Option{la.option ? "" : " (no data)"}</option>}{(la.future || !opt) && <option value="future">Future{la.future ? "" : " (no data)"}</option>}</select></td>
-          <td>{viaInd ? <span className="muted">{EXP_TXT[viaInd.option.expiry]}</span>
+          <td>{ld && ld.market === "delta" ? <span className="muted">{opt ? "Today's, 17:30" : "Perpetual"}</span> : viaInd ? <span className="muted">{EXP_TXT[viaInd.option.expiry]}</span>
             : <select value={l.expiry} onChange={e => set(i, { ...l, expiry: e.target.value })}>{EXP.filter(([v]) => (opt ? la.some(v) : v.endsWith("month")) || v === l.expiry)
               .map(([v, t]) => <option key={v} value={v}>{t}{opt ? kindTxt(ld, v) : ""}</option>)}</select>}</td>
           <td>{opt ? <span className="opnd">
@@ -675,23 +696,23 @@ export function Builder({ from, market, live, fromLive }) {
       if (ld) {                                                  // a live quant's version → a new backtest quant, up to the latest data
         const st = (lvv || ld).strategy, dd = i.data[st.index];
         if (!dd) { setErr(`This Lens has no ${st.index} data — the live quant's strategy can't be shown in the builder`); return; }
-        setS(fit({ ...st, to: dd.last }, dd, i.catalogue)); setName(`L${ld.id} v${(lvv && lvv.version) || ld.version || 1} · ${ld.name}`.slice(0, 80));
+        setS(fit(onFuture({ ...st, to: dd.last }, i.data), dd, i.catalogue)); setName(`L${ld.id} v${(lvv && lvv.version) || ld.version || 1} · ${ld.name}`.slice(0, 80));
       } else if (d) {
         setLv(d); setPeriod(null);
         if (!i.data[d.strategy.index]) { setErr(`This Lens has no ${d.strategy.index} data — the live quant's strategy can't be shown in the builder`); return; }
         setS(fit(d.strategy, i.data[d.strategy.index], i.catalogue)); setName(d.name);
-      } else if (q) { setS(fit(q.strategy, i.data[q.strategy.index], i.catalogue)); setName(`${q.name} (copy)`.slice(0, 80)); setFolder(q.folder_id ? String(q.folder_id) : ""); }
+      } else if (q) { setS(fit(onFuture(q.strategy, i.data), i.data[q.strategy.index], i.catalogue)); setName(`${q.name} (copy)`.slice(0, 80)); setFolder(q.folder_id ? String(q.folder_id) : ""); }
       else {
         // a new quant of the tab it was started from: an index / stock quant, or a commodity quant (the Quant – Commodity tab)
-        const want = market === "mcx" ? "mcx" : "nse";
-        const pickOrder = want === "mcx" ? ["CRUDEOIL", "GOLD", "SILVER", "CRUDEOILM", "GOLDM", "SILVERM"] : ["NIFTY", "BANKNIFTY", "SENSEX"];
+        const want = market === "mcx" || market === "delta" ? market : "nse";
+        const pickOrder = want === "delta" ? ["BTCUSD", "ETHUSD", "SOLUSD"] : want === "mcx" ? ["CRUDEOIL", "GOLD", "SILVER", "CRUDEOILM", "GOLDM", "SILVERM"] : ["NIFTY", "BANKNIFTY", "SENSEX"];
         const mine = Object.entries(i.data).filter(([k]) => mktOf(i.data, k) === want);
         const hit = pickOrder.map(k => mine.find(([x]) => x === k)).find(Boolean) || mine[0];
-        if (!hit) { setErr(want === "mcx" ? "No commodity data yet — load Gold, Silver or Crude Oil first (Hyperplane ⚙ Admin → Lens admin → Data console → Commodities)."
+        if (!hit) { setErr(want === "delta" ? "No Delta Exchange data yet — load it first (Hyperplane ⚙ Admin → Lens admin → Data console → Delta Exchange)." : want === "mcx" ? "No commodity data yet — load Gold, Silver or Crude Oil first (Hyperplane ⚙ Admin → Lens admin → Data console → Commodities)."
           : "No index data yet — load it first (Hyperplane ⚙ Admin → Lens admin → Data console)."); return; }
         const [idx, d] = hit;
         const from = new Date(new Date(d.last).getTime() - 180 * 864e5).toISOString().slice(0, 10);
-        setS(withPeriod(fit(starter(idx, from < d.first ? d.first : from, d.last, d, sesOf(i.data, idx)), d, i.catalogue), 1, d, i.catalogue)); setName(want === "mcx" ? "My commodity quant" : "My first quant");
+        setS(withPeriod(fit(starter(idx, from < d.first ? d.first : from, d.last, d, sesOf(i.data, idx)), d, i.catalogue), 1, d, i.catalogue)); setName(want === "delta" ? "My Delta quant" : want === "mcx" ? "My commodity quant" : "My first quant");
       }
     }).catch(e => setErr(e.message));
   }, [from, market, live, fromLive && fromLive.id, fromLive && fromLive.v]);
@@ -746,6 +767,7 @@ export function Builder({ from, market, live, fromLive }) {
       go(`/quants/${r.id}`);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
+  const dOpt = s.cases.some(x => [...x.legs, ...(x.adjustments || []).flatMap(a => (a.actions || []).filter(y => y.do === "open").map(y => y.leg))].some(l => l && l.segment === "option"));
   const usedSet = usedIds(s), unused = s.indicators.filter(x => !usedSet.has(x.id));
   const pos = s.options.positional;
   const c = s.cases[Math.min(ci, s.cases.length - 1)], cix = Math.min(ci, s.cases.length - 1);
@@ -795,11 +817,14 @@ export function Builder({ from, market, live, fromLive }) {
             try { const r = await api("/api/folders", { method: "POST", json: { name: n.trim() } }); setFs(await api("/api/folders")); setFolder(String(r.id)); } catch (x) { setErr(x.message); }
           } else setFolder(e.target.value); }}>
           <option value="">No folder</option>{fs.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}<option value="__new">+ New folder…</option></select></label>}
-        <label className="fld">{mkt === "mcx" ? "Commodity" : "Instrument"}<select id="b-index" value={s.index} onChange={e => {
+        <label className="fld">{mkt === "mcx" ? "Commodity" : mkt === "delta" ? "Delta Exchange" : "Instrument"}<select id="b-index" value={s.index} onChange={e => {
             const v = e.target.value, ns = sesOf(info.data, v);           // (the trading hours follow the instrument's market)
             set({ index: v, ...(mktOf(info.data, v) !== mkt ? { options: { ...s.options, start: ns.start, end: ns.end } } : {}) }); }}>
-          {(mkt === "mcx" ? Object.keys(info.data).filter(k => mktOf(info.data, k) === "mcx").sort()
-            : [...new Set(["NIFTY", "BANKNIFTY", "SENSEX", ...Object.keys(info.data).filter(k => mktOf(info.data, k) !== "mcx").sort()])]).map(i =>
+          {mkt === "delta" ? DELTA_SUB.map(([g, l]) => { const ks = Object.keys(info.data).filter(k => mktOf(info.data, k) === "delta" && info.data[k].sub === g)
+              .sort((x, y) => (info.data[y].turnover || 0) - (info.data[x].turnover || 0)); return !!ks.length && <optgroup key={g} label={l}>{ks.map(k =>
+            <option key={k} value={k}>{info.data[k].name && info.data[k].name !== k ? `${info.data[k].name} (${k})` : k}</option>)}</optgroup>; })
+          : (mkt === "mcx" ? Object.keys(info.data).filter(k => mktOf(info.data, k) === "mcx").sort()
+            : [...new Set(["NIFTY", "BANKNIFTY", "SENSEX", ...Object.keys(info.data).filter(k => mktOf(info.data, k) === "nse").sort()])]).map(i =>
           <option key={i} value={i} disabled={!info.data[i]}>{info.data[i] && info.data[i].name && info.data[i].name !== i ? `${info.data[i].name} (${i})` : i}{info.data[i] ? "" : " (no data yet)"}</option>)}</select></label>
         <label className="fld">From<input id="b-from" type="date" value={s.from} min={rg && rg[0]} max={rg && rg[1]} onChange={e => { if (e.target.value) { setPeriod(null); set({ from: e.target.value }); } }}/></label>
         <label className="fld">To<input id="b-to" type="date" value={s.to} min={rg && rg[0]} max={rg && rg[1]} onChange={e => { if (e.target.value) { setPeriod(null); set({ to: e.target.value }); } }}/></label>
@@ -807,10 +832,12 @@ export function Builder({ from, market, live, fromLive }) {
       <div className="row b-period"><span className="muted small">Period</span><span className="seg" id="b-period">{PERIODS.map(([k, l]) =>
         <button key={k} type="button" data-p={k} className={period === k ? "on" : ""} onClick={() => { setPeriod(k); setS(fit(withPeriod(s, k, data, cat), data, cat)); }}>{l}</button>)}</span>
         <small className="muted">{period ? `${s.from} → ${s.to}` : "custom dates"}</small></div>
-      <small className="muted" id="b-span">{data ? <>{s.index} data: {data.first} → {data.last} · {[avail(data).weekly && "weekly options", avail(data).monthly && "monthly options", avail(data).future && "futures"].filter(Boolean).join(", ") || "index only"}
+      <small className="muted" id="b-span">{data ? <>{s.index} data: {data.first} → {data.last} · {[avail(data).weekly && (mkt === "delta" ? "daily options" : "weekly options"), avail(data).monthly && "monthly options", avail(data).future && "futures"].filter(Boolean).join(", ") || "index only"}
         {rg && <> · <b>dates you can use: {rg[0]} → {rg[1]}</b> ({usedKinds(s).length ? `${usedKinds(s).map(k => EXP_TXT[k].toLowerCase()).join(", ")} options stored from ${rg[2]}` : `data from ${rg[2]}`})</>}
         {rg && (s.from > rg[0] || s.to < rg[1]) && <> · <button type="button" className="ghost sm" id="b-all-dates" onClick={() => { setPeriod("all"); set({ from: rg[0], to: rg[1] }, false); }}>Use all stored dates ({rg[0]} → {rg[1]})</button></>}</>
-        : "No data for this index yet."} · quantity = lots × today's lot size ({(info.lots.find(l => l.idx === s.index) || {}).lot || "—"}).
+        : "No data for this index yet."} · {mkt === "delta" ? <span id="b-delta-lot">1 lot = {(data && data.unit) || "1 contract"} · every entry and exit pays Delta's fee and the price gap
+          (at least {data ? data.cost : "—"}% on futures{avail(data).option ? `, ${data.cost_opt}% on options` : ""}). Funding, paid every 8 hours on an open future, is not counted.</span>
+        : <>quantity = lots × today's lot size ({(info.lots.find(l => l.idx === s.index) || {}).lot || "—"}).</>}
         {data && data.built_at && <span id="b-sync" className={data.behind ? "down" : ""}> Backtest data as of {data.built_at.slice(0, 16)}{data.behind
           ? (data.refreshing ? " — newer downloads are being added now (a few minutes)" : " — newer downloads are added within 30 minutes") : " · in step with the downloads"}.</span>}</small>
     </div>
@@ -863,12 +890,19 @@ export function Builder({ from, market, live, fromLive }) {
     </div>
 
     <div className="card c-pad"><h3>Trading</h3>
+      {mkt === "delta" && <p className="note" id="b-delta-note">{dOpt ? <>Delta Exchange is open day and night. A day runs from 17:30 to 17:30, when the daily options expire, so this quant closes
+        everything by {s.options.end > "17:25" && s.options.end < "17:30" ? "17:25" : s.options.end} and starts again at 17:30.</> : <>Delta Exchange is open day and night and a perpetual future never expires: a trade stays open until its stop loss, target or Exit when closes it.
+        Nothing is closed at a time of day. CPR, yesterday and the week are worked out on days that run from 17:30 to 17:30.</>}</p>}
       <div className="g2">
-        <label className="fld" title={s.options.signal_0915 !== false ? `As Quantman: the first entry at this time, on the candle that closed just before it (${ses.next} → the ${ses.open} candle, closed at ${ses.open}:59)` : `The first signal is read at the ${ses.next} candle's close — never on the ${ses.open} close`}>Trade from<input id="b-start" type="time" min={s.options.signal_0915 !== false ? ses.open : ses.next} max={ses.lastEntry} value={s.options.start} onChange={e => set({ options: { ...s.options, start: e.target.value } })}/></label>
-        <label className="fld">{pos ? "Close on the last day at" : "Close everything at"}<input id="b-end" type="time" min={ses.next} max={ses.last} value={s.options.end} onChange={e => set({ options: { ...s.options, end: e.target.value } })}/></label>
+        {!(mkt === "delta" && !dOpt) && <label className="fld" title={s.options.signal_0915 !== false ? `As Quantman: the first entry at this time, on the candle that closed just before it (${ses.next} → the ${ses.open} candle, closed at ${ses.open}:59)` : `The first signal is read at the ${ses.next} candle's close — never on the ${ses.open} close`}>Trade from<input id="b-start" type="time" {...(mkt === "delta" ? {} : { min: s.options.signal_0915 !== false ? ses.open : ses.next, max: ses.lastEntry })} value={s.options.start} onChange={e => set({ options: { ...s.options, start: e.target.value } })}/></label>}
+        {!(mkt === "delta" && !dOpt) && <label className="fld">{pos ? "Close on the last day at" : "Close everything at"}<input id="b-end" type="time" {...(mkt === "delta" ? {} : { min: ses.next, max: ses.last })} value={s.options.end} onChange={e => set({ options: { ...s.options, end: e.target.value } })}/></label>}
         <label className="fld" title="At the signal: the last traded price when the signal's candle closes (as Quantman), a stop loss exactly at its level. Next minute's open: stricter — and a stop loss at the open when the price jumped past it">Fills
           <select id="b-fill" value={s.options.fill || "signal"} onChange={e => set({ options: { ...s.options, fill: e.target.value } })}>
             <option value="signal">At the signal price</option><option value="next_open">At the next minute's open (stricter)</option></select></label>
+        {(s.cases || []).some(c => (c.adjustments || []).some(a => (a.actions || []).some(x => x.do === "open"))) &&
+          <label className="fld" title="When an adjustment opens a new leg (Qubit: Advanced Options). Next minute start: at the next minute's first price. Immediately: at the signal's price">Adjustments open
+            <select id="b-adjat" value={s.options.adjust_at || "next"} onChange={e => set({ options: { ...s.options, adjust_at: e.target.value } })}>
+              <option value="next">At the next minute's start</option><option value="immediate">Immediately</option></select></label>}
         <label className="fld">Max trades per day<input id="b-max" type="number" min="1" max="100" value={s.options.max_trades_per_day} onChange={e => set({ options: { ...s.options, max_trades_per_day: e.target.value === "" ? "" : Math.round(+e.target.value) } })}/></label>
         {/* owner 2026-12-20: how the cases trade — in sequence (default: one trade at a time, Case 1 first) or in parallel (each case on its own) */}
         {(s.cases || []).length > 1 && <label className="fld" title={s.options.cases === "parallel"
@@ -880,12 +914,12 @@ export function Builder({ from, market, live, fromLive }) {
       <div className="tx-tg"><b>Daily targets</b><small className="muted">the day's closed trades + the open one, in ₹ — when reached, everything closes and no more trades that day</small>
         <TargetPair id="b-daily" units={[["rs", "₹"]]} v={Object.fromEntries(Object.entries(s.options.daily || {}).map(([k, x]) => [k, x == null ? null : { unit: "rs", value: x }]))}
           onChange={t => set({ options: { ...s.options, daily: Object.fromEntries(Object.entries(t).filter(([, x]) => x && x.value !== "").map(([k, x]) => [k, x.value])) } })}/></div>
-      <div className="tx-tg" id="b-pos"><label className="chk"><input type="checkbox" id="b-pos-on" checked={!!pos}
+      {mkt !== "delta" && <div className="tx-tg" id="b-pos"><label className="chk"><input type="checkbox" id="b-pos-on" checked={!!pos}
           onChange={e => set({ options: { ...s.options, positional: e.target.checked ? { days_before: 0 } : null } })}/><b>Positional — hold overnight</b></label>
         {pos ? <label className="fld inl">Close<input id="b-pos-n" type="number" min="0" max="20" value={pos.days_before}
             onChange={e => set({ options: { ...s.options, positional: { days_before: e.target.value === "" ? "" : Math.round(+e.target.value) } } })}/>
             trading days before the expiry <small className="muted">(0 = on the expiry day) — the nearest expiry of the open legs; held to the last day of the test at most</small></label>
-          : <small className="muted">Off: intraday — every position is closed at the end time each day.</small>}</div>
+          : <small className="muted">Off: intraday — every position is closed at the end time each day.</small>}</div>}
       <label className="chk" id="b-0915"><input type="checkbox" checked={s.options.signal_0915 !== false}
           onChange={e => set({ options: { ...s.options, signal_0915: e.target.checked, ...(e.target.checked ? { start: ses.open } : {}) } })}/>
         <b>Act on the {ses.open} candle, as Quantman</b><small className="muted"> — its 1-minute quants enter at {ses.next}:00 on the {ses.open} candle's close</small></label>
@@ -904,6 +938,7 @@ export function Builder({ from, market, live, fromLive }) {
     : <div className="row bld-foot"><button type="button" className="ghost" onClick={() => window.history.length > 1 ? window.history.back() : go("/quants")}>Cancel</button>
       <span style={{ flex: 1 }}/>
       <small className="muted">Runs as a new quant with its own id.</small>
+      <QuantmanBadge strategy={s} id="b-qmok" onFix={n => setS(n)}/>
       <button type="button" className="primary" id="b-run" disabled={busy || !data} onClick={save}>Run backtest</button></div>}
     {toast && <div key={toast.k} className="b-toast" id="b-moved" role="status" aria-live="polite">{toast.text}</div>}
     {sg && <SuggestPop s={s} side={sg} ci={cix} onClose={() => setSg(null)} onAdd={b => { const n = addBlock(s, cix, sg, b), d0 = info.data[s.index], f = fit(period ? withPeriod(n, period, d0, cat) : n, d0, cat); note(s, f); setS(f); }}/>}

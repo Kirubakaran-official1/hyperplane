@@ -44,7 +44,7 @@ pub struct Native {
     pub fail: bool,
     pub memo: Option<std::collections::HashMap<(u64, u64), Result<(Ser, Contract, f64), Skip>>>, // the sweep's exact picks (per thread)
     pub picks: *const crate::bits::Picks, // 2026-12-25: the search's picks, one table for all its threads (null: the memo above)
-    pub tabs: std::collections::HashMap<(u64, bool), Option<std::sync::Arc<crate::bits::Tab>>>, // … the tables this thread has met
+    pub tabs: std::collections::HashMap<(u64, u8), Option<std::sync::Arc<crate::bits::Tab>>>, // … the tables this thread has met
 }
 
 /// Skip as its number and back (bits.rs Tab keeps the number)
@@ -92,7 +92,7 @@ impl Native {
 
     /// sim.Run.open_leg: the pick, then the fill with slippage, the quantity, the stop loss / take profit on the tick
     #[allow(clippy::too_many_arguments)]
-    pub fn open(&mut self, leg: usize, di: usize, t: usize, em: usize, same: Option<(Ser, Contract)>, at_open: bool, at_signal: bool,
+    pub fn open(&mut self, leg: usize, di: usize, t: usize, em: usize, same: Option<(Ser, Contract)>, at_open: u8, at_signal: bool,
                 slip: f64) -> Option<(Opened, Contract)> {
         let mk = unsafe { &*self.mk }; // (the shared tables, not part of self)
         let sp = unsafe { &*(&self.legs[leg] as *const LegSpec) }; // legs never change while a run opens them
@@ -129,7 +129,7 @@ impl Native {
         } else {
             match (&mut self.memo, same.is_none()) {
             (Some(m), true) => {
-                let key = (sp.pk, ((di as u64) << 24) | ((t as u64) << 13) | ((em as u64) << 2) | ((at_open as u64) << 1) | at_signal as u64);
+                let key = (sp.pk, ((di as u64) << 26) | ((t as u64) << 15) | ((em as u64) << 4) | ((at_open as u64) << 1) | at_signal as u64);
                 *m.entry(key).or_insert_with(|| pick_contract(&mk.m, &sp.ps, di, t, em, None, at_open, at_signal).map(|p| (p.ser, p.con, p.raw)))
             }
             _ => pick_contract(&mk.m, &sp.ps, di, t, em, same, at_open, at_signal).map(|p| (p.ser, p.con, p.raw)),
@@ -372,7 +372,7 @@ pub unsafe extern "C" fn lc_pick(h: *mut Native, leg: usize, di: usize, t: usize
     let n = &*h;
     let mk = &*n.mk;
     let sp = &n.legs[leg];
-    match pick_contract(&mk.m, &sp.ps, di, t, em, None, at_open != 0, at_signal != 0) {
+    match pick_contract(&mk.m, &sp.ps, di, t, em, None, at_open as u8, at_signal != 0) {
         Ok(p) => {
             *out = p.con.eid as f64;
             *out.add(1) = p.con.strike;

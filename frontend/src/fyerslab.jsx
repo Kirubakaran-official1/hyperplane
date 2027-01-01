@@ -6,6 +6,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { exportRows } from "./access.jsx";
 
 const CSS = `
+.dx-bar{height:8px;border-radius:999px;background:var(--b1);overflow:hidden}.dx-bar i{display:block;height:100%;border-radius:999px;background:var(--acc);transition:width .4s}@media (prefers-reduced-motion:reduce){.dx-bar i{transition:none}}
 .fl{display:flex;flex-direction:column;gap:12px}
 .fl-sub{display:flex;gap:4px;flex-wrap:wrap}
 .fl-card{background:var(--s1);border:1px solid var(--b1);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
@@ -32,6 +33,9 @@ const CSS = `
 .fl-note{font-size:12px;color:var(--t2);background:var(--s2);border-radius:8px;padding:8px 10px}
 .fl-f>.fl-pill{align-self:flex-start;height:20px;font-size:11px}
 .fl label.hp-switch{display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-size:13px;font-weight:600;color:var(--t1);cursor:pointer}
+.vb{display:flex;flex-wrap:wrap;gap:10px}.vb-i{flex:1 1 300px;display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--b1);border-radius:12px;background:var(--s1)}.vb-i>span{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.vb-i b{font-size:13.5px;color:var(--t1)}.vb-i small{font-size:12px;color:var(--t2)}
+.vb-sw{position:relative;flex:none;width:42px;height:24px;padding:0;border:0;border-radius:999px;background:var(--b2);cursor:pointer;transition:background .18s}.vb-sw i{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .18s}.vb-sw[aria-checked=true]{background:var(--acc)}.vb-sw[aria-checked=true] i{transform:translateX(18px)}.vb-sw:disabled{opacity:.45;cursor:not-allowed}
+@media (prefers-reduced-motion:reduce){.vb-sw,.vb-sw i{transition:none}}
 .dh-strip b{font-size:18px}.dh-strip .dh-ok{color:var(--long)}.dh-strip .dh-bad{color:var(--short)}
 #dh{display:flex;flex-direction:column;gap:10px}.dh-two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px}
 @media (max-width:900px){.dh-two{grid-template-columns:1fr}}.dh-fields{align-items:flex-end}.dh-fields .fl-f>span{display:flex;align-items:center;gap:6px;min-height:22px}.dh-fields .fl-f{justify-content:flex-end}
@@ -89,7 +93,7 @@ const CSS = `
 const FYERS_PAGE = "https://trade.fyers.in/api-login/redirect-uri/index.html";     // a Fyers app's default Redirect URL
 const fmtDT = s => s ? new Date(s).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 const n = v => v == null ? "—" : Number(v).toLocaleString("en-IN");
-const KIND = { gap_scan: "Gap check", fut_fill: "Futures fill", dhan_scan: "Gap check (options)", dhan_check: "Compare with Fyers", dhan_fill: "Dhan fill", depth: "History depth", coverage: "Coverage", speed: "Speed test", bulk: "Load", quality: "Data check", nightly: "Evening update", update: "Update",
+const KIND = { gap_scan: "Gap check", fut_fill: "Futures fill", dhan_scan: "Gap check (options)", dhan_check: "Compare with Fyers", dhan_fill: "Dhan fill", upstox_check: "Compare Upstox", upstox_fill: "Upstox fill", depth: "History depth", coverage: "Coverage", speed: "Speed test", bulk: "Load", quality: "Data check", nightly: "Evening update", update: "Update",
   delete: "Delete" };
 const STATUS = { queued: ["wait", "Queued"], running: ["on", "Running"], waiting: ["wait", "Waiting"], paused: ["wait", "Paused"], done: ["on", "Done"],
   failed: ["off", "Failed"], cancelled: ["off", "Cancelled"] };
@@ -941,9 +945,10 @@ export function DhanAdmin({ api, notify }) {
   return (
     <div className="fl" id="dh">
       <style>{CSS}</style>
+      <VendorBar api={api} notify={notify} only="dhan" onChange={load}/>
       <VendorStrip id="dh-strip" tiles={[
         ["Connection", stateTxt, (d.client_id ? `Client ${d.client_id}` : "Add the account") + (d.checked_at ? ` · checked ${fmtDT(d.checked_at)}` : ""), ok ? "dh-ok" : "dh-bad"],
-        ["Sign-in ends", d.token_exp ? fmtDT(d.token_exp) : "—", mode === "auto" ? (renewAt ? `Lens renews it ≈ ${fmtDT(renewAt)}` : "renewed by Lens") : mode === "manual" ? "you paste a new one" : "paused"],
+        ["Sign-in ends", d.token_exp ? fmtDT(d.token_exp) : "—", mode === "auto" ? (renewAt ? `Lens renews it ≈ ${fmtDT(renewAt)}` : "renewed by Lens") : mode === "manual" ? "you paste a new one" : "switched off"],
         ["Plan", p.dataPlan ? `Data API · ${p.dataPlan}` : "Data API", p.dataValidity ? `until ${String(p.dataValidity).slice(0, 10)}` : "₹499 a month"],
         ["Requests today", inr(d.used_today), `of ${inr(d.per_day)} · ${d.per_sec} a second`]]}/>
       <VendorTabs id="dh-tab" tab={tab} setTab={setTab} tabs={VTABS}/>
@@ -990,6 +995,163 @@ export function DhanAdmin({ api, notify }) {
     </div>);
 }
 
+// the switch of every data vendor (owner 2027-01-01: "I need the switch for every data vendor … once the Dhan subscription is closed I can turn off Dhan"),
+// main or backup; the same as Lens → Data login. Lens asks back (`confirm`) when nothing would be left to give live prices
+export const VNAME = { fyers: "Fyers", dhan: "Dhan", upstox: "Upstox" };
+export function VendorBar({ api, notify, only, onChange, main }) {      // main = the main vendor as the page knows it: changed there → asked again at once
+  const [vs, setVs] = useState(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState(null);
+  const load = () => api("/api/admin/lens/vendors").then(r => setVs(r.vendors)).catch(() => {});
+  useEffect(() => { load(); const h = setInterval(load, 15000); return () => clearInterval(h); }, [main]);
+  if (!vs) return null;
+  const send = async (v, json) => {
+    setBusy(true); setAsk(null);
+    try { const r = await api(`/api/admin/lens/vendors/${v.key}`, { method: "POST", json });
+      if (r.confirm) setAsk({ title: `Switch ${v.name} off?`, text: r.confirm, yes: `Switch ${v.name} off`, go: () => send(v, { ...json, sure: true }) });
+      else { setVs(r.vendors); notify(r.said); onChange && onChange(); } }
+    catch (e) { notify(e.message, "err"); } finally { setBusy(false); }
+  };
+  const flip = v => { const next = v.on && v.main && vs.find(x => x !== v && x.on && x.signed_in);
+    if (next) setAsk({ title: `Switch ${v.name} off?`, text: `${v.name} is the main vendor. ${next.name} takes its place from the next minute, for every live quant.`, yes: `Switch ${v.name} off`, go: () => send(v, { on: false }) });
+    else send(v, { on: !v.on }); };
+  return <div className="vb" id={`vb${only ? `-${only}` : ""}`}>{vs.filter(v => !only || v.key === only).map(v => <div key={v.key} className="vb-i" data-vendor={v.key} data-on={String(v.on)}>
+    <button type="button" className="vb-sw" role="switch" aria-checked={v.on} aria-label={`${v.name} on or off`} id={`vb-sw-${v.key}`} disabled={busy || !v.set_up} title={v.set_up ? "" : `Set up ${v.name} first`} onClick={() => flip(v)}><i/></button>
+    <span><b>{v.name} is {v.on ? "on" : v.set_up ? "off" : "not set up"}</b><small>{!v.on ? (v.set_up ? "No live prices and no reminders. What is stored stays, and past data can still be loaded." : "Sign in first.")
+      : !v.signed_in ? "Sign-in needed: no prices come from it now." : v.main ? "Main vendor: its prices are used." : "Backup: takes over when the main vendor goes quiet."}</small></span>
+    {v.on && v.signed_in && !v.main && <button type="button" className="ln-btn" id={`vb-main-${v.key}`} disabled={busy} onClick={() => setAsk({ title: `Use ${v.name}'s prices?`, yes: `Make ${v.name} the main vendor`,
+      text: `From the next minute every live quant uses ${v.name}'s prices. The others stay as the backup.`, go: () => send(v, { main: true }) })}>Make main</button>}</div>)}
+    {ask && <Modal id="vb-ask" title={ask.title} onClose={() => setAsk(null)} foot={<div className="fl-row" style={{ justifyContent: "flex-end" }}>
+      <button type="button" className="ln-btn" id="vb-ask-no" onClick={() => setAsk(null)}>Cancel</button><button type="button" className="ln-btn go" id="vb-ask-yes" disabled={busy} onClick={ask.go}>{ask.yes}</button></div>}><p>{ask.text}</p></Modal>}
+  </div>;
+}
+
+// Upstox, the third data vendor (owner 2027-01-01): free live prices + the minutes of contracts that still trade
+const UP_KIND = { upstox_check: "Compare the prices", upstox_fill: "Load the missing days" };
+export function UpstoxAdmin({ api, notify }) {
+  const [d, setD] = useState(null), [f, setF] = useState({ token: "", api_key: "", api_secret: "", redirect_uri: "", link: "" }), [busy, setBusy] = useState(false), [tab, setTab] = useState("connect"), [ask, setAsk] = useState(null), [n, setN] = useState(0);
+  const load = () => api("/api/admin/lens/upstox").then(r => { setD(r); setF(x => ({ ...x, api_key: x.api_key || r.api_key, redirect_uri: x.redirect_uri || r.redirect_uri })); }).catch(e => notify(e.message, "err"));
+  useEffect(() => { load(); }, []);
+  const busyJob = d && (d.jobs || []).some(j => ["queued", "running", "waiting"].includes(j.status));
+  useEffect(() => { const h = setInterval(load, busyJob ? 3000 : 15000); return () => clearInterval(h); }, [busyJob]);
+  const post = async (path, json, ok) => {
+    setBusy(true); setAsk(null);
+    try { const r = await api(`/api/admin/lens/upstox/${path}`, { method: "POST", json });
+      if (r.confirm) { setAsk({ title: "Remove Upstox?", text: r.confirm, yes: "Remove Upstox", go: () => post(path, { ...json, sure: true }, ok) }); return null; }
+      if (r.set) setD(r); setN(x => x + 1); if (ok) notify(ok); return r; }
+    catch (e) { notify(e.message, "err"); return null; } finally { setBusy(false); }
+  };
+  const signed = r => { if (r) notify(r.check_ok ? "Upstox is signed in and answers" : r.check_note || "Saved, but Upstox did not answer as expected", r.check_ok ? undefined : "err"); return r; };
+  if (!d) return <div className="ln-empty">Loading…</div>;
+  const any = d.api_key || Object.values(d.set).some(Boolean), year = d.using === "year", ok = d.using && d.check_ok, u = d.usage || {}, ov = d.overlap;
+  const stateTxt = !d.using ? (any ? "Not signed in" : "Not set up") : d.check_ok == null ? "Saved · not checked" : d.check_ok ? "Working" : "Not working";
+  const inp = (k, id, l, type, ph, saved) => <label className="fl-f"><span style={{ display: "flex", alignItems: "center", gap: 6 }}>{l}{saved && <span className="fl-pill on">saved</span>}</span>
+    <input id={id} type={type} value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} autoComplete={type === "password" ? "new-password" : "off"} placeholder={ph}/></label>;
+  return (<div className="fl" id="up">
+    <style>{CSS}</style>
+    <VendorBar key={n} api={api} notify={notify} only="upstox" onChange={load}/>
+    <VendorStrip id="up-strip" tiles={[
+      ["Connection", stateTxt, d.checked_at ? `checked ${fmtDT(d.checked_at)}` : "Sign in below", ok ? "dh-ok" : "dh-bad"],
+      ["Sign-in ends", d.until ? (year ? fmtD : fmtDT)(d.until) : "—", year ? "the 1-year token" : d.using === "day" ? "sign in again each day" : "—"],
+      ["Plan", "Free", "with an Upstox account"],
+      ["Requests today", inr(u.calls), `${d.limits.per_sec} a second · ${d.limits.per_min} a minute`]]}/>
+    <VendorTabs id="up-tab" tab={tab} setTab={setTab} tabs={VTABS}/>
+    {d.check_note && <div className="fl-warn" id="up-note">{d.check_note}</div>}
+    {tab === "connect" && <div className="fl-grid3">
+      <div className="fl-card" id="up-year"><h3>1-year sign-in (recommended)</h3>
+        <p>On <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noreferrer">Upstox's developer page</a> open the Analytics tab, press Generate Token, copy it and paste it here. It can only read prices; it cannot place orders.</p>
+        {inp("token", "up-token", "1-year token", "password", d.set.year_token ? "Saved — paste a new one to replace it" : "Paste the token", d.set.year_token)}
+        <div className="fl-row"><button type="button" className="ln-btn go" id="up-save" disabled={busy || !f.token.trim()} onClick={async () => { if (signed(await post("token", { year_token: f.token.trim() }))) setF(x => ({ ...x, token: "" })); }}>Save and check</button>
+          {d.set.year_token && <button type="button" className="ln-btn" disabled={busy} onClick={() => post("token-remove", {}, "1-year token removed")}>Remove token</button>}</div></div>
+      <div className="fl-card" id="up-conn"><h3>What works</h3>
+        {(d.checks || []).length ? <table className="ln-t" id="up-checks"><tbody>{d.checks.map(([k, y, t]) => <tr key={k}><td>{y ? "✓" : k === "Upstox Plus" ? "–" : "✗"} {k}</td><td style={{ whiteSpace: "normal" }}>{t}</td></tr>)}</tbody></table> : <p>Nothing checked yet.</p>}
+        <div className="fl-row"><button type="button" className="ln-btn go" id="up-check" disabled={busy || (!d.using && !Object.keys(d.bad).length)} onClick={async () => signed(await post("check", {}))}>Check with Upstox</button>
+          {any && <button type="button" className="ln-btn" id="up-remove" disabled={busy} onClick={() => setAsk({ title: "Remove Upstox?", text: "The saved token and keys are deleted from Lens. To stop using it for a while, switch it off instead.", yes: "Remove Upstox", go: () => post("remove", {}, "Upstox removed") })}>Remove Upstox</button>}</div></div>
+      <div className="fl-card" id="up-day"><h3>Daily sign-in</h3><p>Only when the 1-year token does not work for live prices. It ends every night at 3:30 am.</p>
+        {inp("api_key", "up-key", "API key", "text", "")}{inp("api_secret", "up-secret", "API secret", "password", d.set.api_secret ? "Leave empty to keep the saved one" : "Paste the secret", d.set.api_secret)}{inp("redirect_uri", "up-redirect", "Redirect address (the same as in your Upstox app)", "text", "")}
+        <div className="fl-row"><button type="button" className="ln-btn" id="up-app-save" disabled={busy || !f.api_key} onClick={async () => { if (await post("settings", { api_key: f.api_key.trim(), redirect_uri: f.redirect_uri.trim() || null, ...(f.api_secret ? { api_secret: f.api_secret } : {}) }, "Saved")) setF(x => ({ ...x, api_secret: "" })); }}>Save</button>
+          <button type="button" className="ln-btn go" id="up-connect" disabled={busy || !d.api_key || !d.set.api_secret} onClick={async () => { const w = window.open("", "_blank"); setF(x => ({ ...x, link: "" })); const r = await post("connect", {}); if (r && r.url) { if (w) w.location = r.url; else window.location.href = r.url; } else if (w) w.close(); }}>Connect Upstox</button></div>
+        {inp("link", "up-link", "Address from the Upstox tab after the sign-in", "text", "https://127.0.0.1/upstox?code=…&state=…")}
+        <div className="fl-row"><button type="button" className="ln-btn go" id="up-finish" disabled={busy || !f.link.trim()} onClick={async () => { if (signed(await post("link", { link: f.link.trim() }))) setF(x => ({ ...x, link: "" })); }}>Finish</button></div></div>
+    </div>}
+    {tab === "usage" && <UsageTiles id="up-usage" tiles={[["Requests today", inr(u.calls), "the history and the checks; live prices are not counted"], ["Per second", d.limits.per_sec, "Upstox allows 50"], ["Per minute", d.limits.per_min, "Upstox allows 500"],
+      ["Per 30 minutes", inr(d.limits.per_30min), "Upstox allows 2,000"], ["Limit hits", inr(u.limited), "a hit waits, then goes on slower"], ["Failed requests", inr(u.failed), `today · ${u.avg_ms || 0} ms an answer`]]}/>}
+    {tab === "gaps" && <div className="fl-card" id="up-fill"><h3>Load the missing days from Upstox</h3>
+      <p>Upstox keeps the minutes of contracts that still trade. A script is loaded only when Upstox can complete every missing day; days whose contracts have ended stay open for Fyers. A minute already stored is never replaced.</p>
+      <div className="fl-row"><button type="button" className="ln-btn" id="up-verify" disabled={busy || busyJob || !d.using} onClick={() => post("verify", {}, "Comparing…")}>1 · Compare with the stored prices</button>
+        <button type="button" className="ln-btn go" id="up-go" disabled={busy || busyJob || !d.using || !ov} title={ov ? "" : "Compare first"} onClick={() => ov.ok ? post("fill", {}, "Loading…") : setAsk({ title: "The prices were not the same", text: "The comparison did not pass. Loading anyway puts prices into the backtest data that differ from Fyers'.", yes: "Load anyway", go: () => post("fill", { force: true }, "Loading…") })}>2 · Load the missing days</button></div>
+      <label className="fl-row" style={{ fontSize: 13 }}><input type="checkbox" id="up-auto" checked={!!d.fill_on} disabled={busy} onChange={e => post("settings", { fill_on: e.target.checked }, "Saved")}/>Every evening by itself when Fyers is not signed in (after the comparison passed)</label>
+      {ov && <table className="ln-t" id="up-ov"><thead><tr><th>Script</th><th>Day</th><th>Result</th><th>Same prices</th></tr></thead><tbody>{Object.entries(ov.scripts || {}).map(([k, v]) => <tr key={k}><td><b>{k}</b></td><td>{v.day || "—"}</td>
+        <td><span className={`fl-pill ${v.ok ? "on" : "warn"}`}>{v.ok ? "✓ the same" : "⚠ not the same"}</span> {v.note}</td><td>{(v.parts || []).map(x => `${x[0]} ${x[2]}%`).join(" · ")}</td></tr>)}</tbody></table>}
+      {(d.jobs || []).length > 0 && <table className="ln-t" id="up-jobs"><thead><tr><th>Job</th><th>Status</th><th>Now / result</th><th>Started</th></tr></thead><tbody>{d.jobs.map(j => <tr key={j.id}><td>{UP_KIND[j.kind] || j.kind}</td><td>{j.status}</td>
+        <td>{(j.progress || {}).summary || (j.status === "running" ? (j.progress || {}).step : "") || j.message}</td><td>{fmtDT(j.created_at)}</td></tr>)}</tbody></table>}</div>}
+    {ask && <Modal id="up-ask" title={ask.title} onClose={() => setAsk(null)} foot={<div className="fl-row" style={{ justifyContent: "flex-end" }}><button type="button" className="ln-btn" id="up-ask-no" onClick={() => setAsk(null)}>Cancel</button>
+      <button type="button" className="ln-btn go" id="up-ask-yes" disabled={busy} onClick={ask.go}>{ask.yes}</button></div>}><p>{ask.text}</p></Modal>}
+  </div>);
+}
+
+// Delta Exchange (owner 2027-01-01): its own console — crypto, US stocks, metals and oil as perpetual futures with their index price, and the daily
+// options of Bitcoin and Ether. Prices need no sign-in; the key is only checked here (it trades from the Brokers page in Lens).
+const DX_SUB = [["all", "All"], ["crypto", "Crypto"], ["us", "US stocks"], ["metal", "Metals & oil"]];
+const DX_ACT = ["queued", "running", "waiting", "paused"];
+const usd = v => v == null ? "—" : v >= 1e9 ? `$${(v / 1e9).toFixed(1)} bn` : v >= 1e6 ? `$${(v / 1e6).toFixed(1)} m` : `$${Math.round(v / 1e3)} k`;
+export function DeltaAdmin({ api, notify }) {
+  const [d, setD] = useState(null), [busy, setBusy] = useState(false), [sub, setSub] = useState("all"), [q, setQ] = useState(""), [rate, setRate] = useState(""), [dlg, setDlg] = useState(null), [err, setErr] = useState("");
+  const load = () => api("/api/admin/lens/delta").then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const run = d && d.jobs.find(j => DX_ACT.includes(j.status));
+  useEffect(() => { const h = setInterval(load, run ? 3000 : 20000); return () => clearInterval(h); }, [!!run]);
+  const post = async (a, json, ok) => { setBusy(true); try { const r = await api(`/api/admin/lens/delta/${a}`, { method: "POST", json }); setD(r); if (ok) notify(ok); return r; } catch (e) { notify(e.message, "err"); return null; } finally { setBusy(false); } };
+  const job = async (id, action) => { try { await api(`/api/admin/lens/fyers/jobs/${id}`, { method: "POST", json: { action } }); load(); } catch (e) { notify(e.message, "err"); } };
+  if (!d) return <div className="ln-empty">{err || "Loading…"}</div>;
+  const s = d.settings, k = s.checked.key || {}, have = d.scripts.filter(x => x.sets.fut), Q = q.trim().toUpperCase();
+  const bytes = d.scripts.reduce((a, x) => a + Object.values(x.sets).reduce((b, v) => b + v.bytes, 0), 0);
+  const list = d.scripts.filter(x => (sub === "all" || x.sub === sub) && (!Q || x.k.includes(Q) || x.name.toUpperCase().includes(Q)));
+  const cell = v => v ? <span><b>{fmtD(v.from)}</b> → {fmtD(v.to)}<small style={{ display: "block", color: "var(--t3)" }}>{n(v.rows)} candles</small></span> : <span style={{ color: "var(--t3)" }}>not loaded</span>;
+  const p = (run && run.progress) || {}, pct = p.total ? Math.round(100 * (p.done || 0) / p.total) : 0;
+  return (<div className="fl" id="dx">
+    <style>{CSS}</style>
+    <VendorStrip id="dx-strip" tiles={[
+      ["Prices", s.checked.prices ? (s.checked.prices_ok ? "Working" : "Not working") : "Not checked", s.checked.prices_ok === false ? s.checked.prices : "no sign-in needed", s.checked.prices_ok ? "dh-ok" : s.checked.prices ? "dh-bad" : ""],
+      ["Your key", !s.key_set ? "Not set" : k.ok ? "Working" : k.ok === false ? "Refused here" : "Not checked", k.ok ? `free money ₹${inr(k.wallet)}` : s.checked_at ? `checked ${fmtDT(s.checked_at)}` : "only needed for trading", k.ok ? "dh-ok" : k.ok === false ? "dh-bad" : ""],
+      ["Stored", `${have.length} of ${d.scripts.length} scripts`, size(bytes)],
+      ["Up to", have.length ? fmtD(have.map(x => x.sets.fut.to).sort().pop()) : "—", `last finished day ${fmtD(d.last_day)}`]]}/>
+    {s.key_set && k.ok === false && <div className="fl-warn" id="dx-note">{k.note}</div>}
+    {run && <div className="fl-card" id="dx-run"><div className="fl-row"><h3 style={{ flex: 1 }}>{run.status === "paused" ? "Paused" : run.status === "queued" ? "Waiting to start" : "Loading"}</h3>
+        {run.status === "paused" ? <button type="button" className="ln-btn go" onClick={() => job(run.id, "resume")}>Resume</button> : <button type="button" className="ln-btn" id="dx-pause" onClick={() => job(run.id, "pause")}>Pause</button>}
+        <button type="button" className="ln-btn" onClick={() => job(run.id, "cancel")}>Cancel</button></div>
+      <div className="dx-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.max(2, pct)}%` }}/></div>
+      <small style={{ color: "var(--t2)" }}>{p.step || run.message || "Starting"}{p.total ? ` · ${p.done || 0} of ${p.total} parts done` : ""}{p.rows ? ` · ${n(p.rows)} candles` : ""}</small></div>}
+    <div className="fl-grid3">
+      <div className="fl-card"><h3>Load</h3><p>Every script from its first day on Delta Exchange. Days already stored are skipped, so this also brings everything up to date.</p>
+        <div className="fl-row"><button type="button" className="ln-btn go" id="dx-load" disabled={busy || !!run} onClick={() => setDlg({ subs: { crypto: true, us: true, metal: true }, fut: true, opt: true })}>Load or update…</button></div>
+        <label className="fl-row" style={{ fontSize: 13 }}><input type="checkbox" id="dx-daily" checked={s.daily_on} disabled={busy} onChange={e => post("settings", { daily_on: e.target.checked }, "Saved")}/>Every evening by itself, after 17:30</label></div>
+      <div className="fl-card"><h3>Your key</h3><p>Checks the prices and the key. Nothing is ordered. To trade with it, add Delta Exchange on the Brokers page in Lens.</p>
+        <div className="fl-row"><button type="button" className="ln-btn" id="dx-check" disabled={busy} onClick={() => post("check", {}, "Checked")}>Check now</button>
+          <button type="button" className={`ln-btn${s.on ? "" : " go"}`} id="dx-switch" disabled={busy} onClick={() => post("settings", { on: !s.on }, s.on ? "Delta Exchange is off" : "Delta Exchange is on")}>{s.on ? "Switch off" : "Switch on"}</button></div></div>
+      <div className="fl-card"><h3>Rupees for one dollar</h3><p>Profits are shown in rupees at this rate. Use the rate on your Delta Exchange statement.</p>
+        <div className="fl-row"><input id="dx-rate" className="dc-q" style={{ maxWidth: 110 }} inputMode="decimal" value={rate} placeholder={String(s.usd_inr)} onChange={e => setRate(e.target.value.replace(/[^0-9.]/g, ""))} aria-label="Rupees for one dollar"/>
+          <button type="button" className="ln-btn" id="dx-rate-save" disabled={busy || !+rate} onClick={async () => { if (await post("settings", { usd_inr: +rate }, "Saved")) setRate(""); }}>Save</button></div></div>
+    </div>
+    <div className="dc-bar"><input className="dc-q" id="dx-q" placeholder="Search: Bitcoin, Tesla, Gold…" value={q} onChange={e => setQ(e.target.value)} aria-label="Search the scripts"/>
+      <div className="dc-seg" id="dx-subs">{DX_SUB.map(([g, l]) => <button key={g} type="button" className={sub === g ? "on" : ""} onClick={() => setSub(g)}>{l} <em>{g === "all" ? d.scripts.length : d.scripts.filter(x => x.sub === g).length}</em></button>)}</div></div>
+    <div className="ln-tw"><table className="ln-t" id="dx-list"><thead><tr><th>Script</th><th>Futures (perpetual)</th><th>Index price</th><th>Daily options</th><th className="num">Traded a day</th><th className="num">Fee each side</th><th/></tr></thead>
+      <tbody>{list.map(x => <tr key={x.k} data-script={x.k}><td><b>{x.name}</b><small style={{ display: "block", color: "var(--t3)" }}>{x.k}</small></td><td>{cell(x.sets.fut)}</td><td>{cell(x.sets.spot)}</td>
+        <td>{x.options ? x.sets.opt ? <span><b>{fmtD(x.sets.opt.from)}</b> → {fmtD(x.sets.opt.to)}<small style={{ display: "block", color: "var(--t3)" }}>{n(x.sets.opt.days)} days</small></span> : <span style={{ color: "var(--t3)" }}>not loaded</span> : "—"}</td>
+        <td className="num">{usd(x.turnover)}</td><td className="num">{x.fee} %</td>
+        <td><button type="button" className="ln-btn sm" disabled={busy || !!run} onClick={() => post("load", { symbols: [x.k] }, `${x.name}: loading`)}>{x.sets.fut ? "Update" : "Load"}</button></td></tr>)}
+        {!list.length && <tr><td colSpan={7} className="ln-empty">{d.scripts.length ? "No script matches." : "Nothing here yet. Press Load or update: Lens reads Delta Exchange's list first."}</td></tr>}</tbody></table></div>
+    {d.jobs.length > 0 && <div className="fl-card"><h3>Activity</h3><div className="ln-tw"><table className="ln-t" id="dx-jobs"><thead><tr><th>When</th><th>What</th><th>Result</th><th>Status</th></tr></thead><tbody>{d.jobs.map(j => <tr key={j.id}><td>{fmtDT(j.created_at)}</td>
+      <td>{j.kind === "delta_daily" ? "Evening update" : `Load${j.params.symbols ? ` ${j.params.symbols.slice(0, 4).join(", ")}${j.params.symbols.length > 4 ? "…" : ""}` : ""}`}</td><td style={{ whiteSpace: "normal" }}>{(j.progress || {}).rows ? `${n(j.progress.rows)} candles` : j.message || "—"}</td>
+      <td><span className={`fl-pill ${(STATUS[j.status] || ["wait"])[0]}`}>{(STATUS[j.status] || [0, j.status])[1]}</span></td></tr>)}</tbody></table></div></div>}
+    {dlg && <Modal id="dx-dlg" title="Load or update" onClose={() => setDlg(null)} foot={<div className="fl-row" style={{ justifyContent: "flex-end" }}><button type="button" className="ln-btn" onClick={() => setDlg(null)}>Cancel</button>
+      <button type="button" className="ln-btn go" id="dx-go" disabled={busy || !(dlg.fut || dlg.opt) || !Object.values(dlg.subs).some(Boolean)} onClick={async () => {
+        if (await post("load", { subs: Object.keys(dlg.subs).filter(g => dlg.subs[g]), data: [...(dlg.fut ? ["futures"] : []), ...(dlg.opt ? ["options"] : [])] }, "Loading started")) setDlg(null); }}>Start</button></div>}>
+      <p>Futures take a few minutes a group. The daily options of Bitcoin and Ether take about two to three hours the first time.</p>
+      <div className="fl-row">{DX_SUB.slice(1).map(([g, l]) => <label key={g} className="fl-row" style={{ fontSize: 14 }}><input type="checkbox" checked={dlg.subs[g]} onChange={e => setDlg({ ...dlg, subs: { ...dlg.subs, [g]: e.target.checked } })}/>{l}</label>)}</div>
+      <div className="fl-row"><label className="fl-row" style={{ fontSize: 14 }}><input type="checkbox" checked={dlg.fut} onChange={e => setDlg({ ...dlg, fut: e.target.checked })}/>Futures and index price</label>
+        <label className="fl-row" style={{ fontSize: 14 }}><input type="checkbox" checked={dlg.opt} onChange={e => setDlg({ ...dlg, opt: e.target.checked })}/>Daily options (Bitcoin, Ether)</label></div></Modal>}
+  </div>);
+}
+
 // Dhan fills the gaps Fyers has (2026-12-10): 1 find the gaps · 2 compare Dhan with Fyers on a recent day (the gate) · 3 fill
 const KIND_TXT = { dhan_scan: "Find the gaps", dhan_check: "Compare with Fyers", dhan_fill: "Fill the gaps" };
 function DhanFill({ d, busy, post }) {
@@ -1033,9 +1195,10 @@ function DhanFill({ d, busy, post }) {
 
 
 // the daily sign-in by itself (2026-12-10: "both automatic, with the option to turn it to manual — sometimes I take a break and don't pay")
-const MODES = [["auto", "Automatic"], ["manual", "Manual"], ["paused", "Paused"]];
-const MODE_TXT = { auto: "Lens signs in by itself every day.", manual: "You sign in yourself every day.", paused: "Nothing is renewed and nothing warns you — for a month without the subscription." };
+const MODES = [["auto", "Automatic"], ["manual", "Manual"]];      // (on / off = the vendor's switch, VendorBar)
+const MODE_TXT = { auto: "Lens signs in by itself every day.", manual: "You sign in yourself every day.", paused: "Switched off: no live prices, no renewals, no reminders. The sign-in and what is stored stay." };
 function ModeSeg({ id, mode, busy, onPick, off = [] }) {
+  if (mode === "paused") return null;
   return <span className="ln-chips fl-seg" id={id} role="radiogroup">{MODES.map(([k, l]) =>
     <button key={k} type="button" data-mode={k} className={(mode || "auto") === k ? "on" : ""} disabled={busy || off.includes(k)}
       title={off.includes(k) ? "Not possible for this vendor" : ""} onClick={() => onPick(k)}>{l}</button>)}</span>;
@@ -1105,7 +1268,7 @@ function FyersFill({ st, busy, run }) {
 }
 
 
-// Lens Live — the two vendors' live feeds side by side (2026-12-10, owner: "two data sources is most trustable … compare the reliability,
+// Lens Live — the vendors' live feeds side by side (2026-12-10, owner: "two data sources is most trustable … compare the reliability,
 // trust and speed"): today's state of each feed and the last 30 days, with a plain verdict.
 // owner 2026-12-22: "the 1,000 lots could be a setting in the admin app — 1,000 by default, I can extend it": the most lots ONE live quant may hold
 // (× the quant's own lots in each leg), checked on deploy / edit and by live auto-compound. Not per portfolio, not per broker.
@@ -1133,7 +1296,7 @@ function LiveLimits({ api, notify }) {
 export function LiveFeeds({ api, notify }) {
   const [d, setD] = useState(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [ask, setAsk] = useState(null);
   const setPrim = async v => { setAsk(null); setBusy(true); try { await api("/api/admin/lens/live/primary", { method: "POST", json: { primary: v } });
-    notify && notify(`Prices now from ${v === "fyers" ? "Fyers" : "Dhan"} (within a minute)`); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+    notify && notify(`Prices now from ${VNAME[v]} (within a minute)`); await load(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   const load = () => api("/api/admin/lens/live/health").then(r => { setD(r); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { load(); const h = setInterval(load, 5000); return () => clearInterval(h); }, []);
   if (err && !d) return <div className="fl"><style>{CSS}</style><div className="ln-empty" id="lf-err">{err}</div>
@@ -1141,38 +1304,39 @@ export function LiveFeeds({ api, notify }) {
   if (!d) return <div className="ln-empty">Loading…</div>;
   const f = d.feeds || {}, ms = v => v == null ? "—" : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`;
   const tile = v => { const s = f[v] || {}; const ok = s.status === "connected";
-    return [v === "fyers" ? "Fyers" : "Dhan", ok ? "Connected" : (s.status || "off"), `${inr(s.subscribed)} subscribed · ${inr(s.seen)} ticking · delay ${ms(s.delay_p50)}`, ok ? "dh-ok" : "dh-bad"]; };
+    return [VNAME[v], ok ? "Connected" : (s.status || "off"), `${inr(s.subscribed)} subscribed · ${inr(s.seen)} ticking · delay ${ms(s.delay_p50)}`, ok ? "dh-ok" : "dh-bad"]; };
   const days = d.days || [], byDay = {};
   days.forEach(r => { (byDay[r.day] = byDay[r.day] || {})[r.vendor] = r; });
-  const verdict = (a, b) => {
-    if (!a || !b) return "—";
-    const words = [];
-    if (a.delay_p50 != null && b.delay_p50 != null && Math.abs(a.delay_p50 - b.delay_p50) >= 50) words.push(`${a.delay_p50 < b.delay_p50 ? "Fyers" : "Dhan"} was faster`);
-    if (a.silent_max !== b.silent_max) words.push(`${a.silent_max < b.silent_max ? "Fyers" : "Dhan"} had fewer gaps`);
-    if (a.reconnects !== b.reconnects) words.push(`${a.reconnects < b.reconnects ? "Fyers" : "Dhan"} dropped less`);
+  const use = Object.keys(VNAME).filter(v => f[v] && !f[v].resting), had = Object.keys(VNAME).filter(v => days.some(r => r.vendor === v));   // in use now · had a day
+  const ready = (d.vendors || []).filter(v => v.on && v.signed_in).map(v => v.key), prim = d.primary_set || "fyers", picks = Object.keys(VNAME).filter(v => v === prim || ready.includes(v));
+  const verdict = o => {                                         // the day's best of each measure, when it is clearly the best
+    const vs = Object.entries(o); if (vs.length < 2) return "—";
+    const words = [], best = (k, gap, say) => { const xs = vs.filter(([, r]) => r[k] != null).sort((a, b) => a[1][k] - b[1][k]); if (xs.length > 1 && xs[1][1][k] - xs[0][1][k] >= gap) words.push(`${VNAME[xs[0][0]]} ${say}`); };
+    best("delay_p50", 50, "was the fastest"); best("silent_max", 1, "had the fewest gaps"); best("reconnects", 1, "dropped the least");
     return words.join(" · ") || "About the same";
   };
   return (<div className="fl" id="lf">
     <style>{CSS}</style>
-    <VendorStrip id="lf-strip" tiles={[tile("fyers"), tile("dhan"), ["Instruments", inr(d.instruments), Object.entries(d.kinds || {}).map(([k, v]) => `${k} ${v}`).join(" · ")],
+    <VendorBar api={api} notify={notify} onChange={load} main={d.primary_set}/>
+    <VendorStrip id="lf-strip" tiles={[...use.map(tile), ["Instruments", inr(d.instruments), Object.entries(d.kinds || {}).map(([k, v]) => `${k} ${v}`).join(" · ")],
       ["Today", d.day || "—", "values refresh every 5 s"]]}/>
     {err && <div className="fl-warn">{err}</div>}
-    <div className="fl-grid3">{["fyers", "dhan"].map(v => { const s = f[v] || {}; return <div key={v} className="fl-card" id={`lf-${v}`}><h3>{v === "fyers" ? "Fyers" : "Dhan"} — now</h3>
+    <div className="fl-grid3">{use.map(v => { const s = f[v] || {}; return <div key={v} className="fl-card" id={`lf-${v}`}><h3>{VNAME[v]} now</h3>
       <table className="ln-t"><tbody>
         <tr><td>Status</td><td>{s.status || "off"}{s.since ? ` · since ${s.since.slice(11, 16)}` : ""}</td></tr>
         <tr><td>Ticks · trades</td><td>{inr(s.ticks)} · {inr(s.trades)}</td></tr>
         <tr><td>Delay (half / worst 1%)</td><td>{ms(s.delay_p50)} / {ms(s.delay_p99)}</td></tr>
-        <tr><td>Silent while the other ticked</td><td>{inr(s.silent)}</td></tr>
+        <tr><td>Silent while another ticked</td><td>{inr(s.silent)}</td></tr>
         <tr><td>Reconnects today</td><td>{inr(s.reconnects)}</td></tr>
         {s.error && <tr><td>Last message</td><td style={{ color: "var(--t3)" }}>{s.error}</td></tr>}</tbody></table></div>; })}
       <div className="fl-card" id="lf-primary"><h3>Prices from</h3>
-        <span className="ln-chips fl-seg" role="radiogroup" aria-label="The vendor whose prices Lens uses">{["fyers", "dhan"].map(v =>
-          <button key={v} type="button" id={`lf-prim-${v}`} className={(d.primary_set || "fyers") === v ? "on" : ""} disabled={busy}
-            onClick={() => v !== (d.primary_set || "fyers") && setAsk(v)}>{v === "fyers" ? "Fyers" : "Dhan"}</button>)}</span>
-        <p>Lens uses this vendor's prices for every bar, indicator and stop. The other one is the backup: if this one goes quiet on an
-          instrument for 3 seconds, the backup's prices carry on for it until this one is back. With only one connected, Lens still works.
+        <span className="ln-chips fl-seg" role="radiogroup" aria-label="The vendor whose prices Lens uses">{picks.map(v =>
+          <button key={v} type="button" id={`lf-prim-${v}`} className={prim === v ? "on" : ""} disabled={busy}
+            onClick={() => v !== prim && setAsk(v)}>{VNAME[v]}</button>)}</span>
+        <p>Lens uses this vendor's prices for every bar, indicator and stop. The others are the backup: if this one goes quiet on an
+          instrument for 3 seconds, a backup's prices carry on for it until this one is back. With only one connected, Lens still works.
           {d.primary && d.primary !== (d.primary_set || "fyers") ? " (Switching — the live service picks it up within a minute.)" : ""}</p></div></div>
-    {ask && (() => { const nm = x => x === "fyers" ? "Fyers" : "Dhan", from = d.primary_set || "fyers", to = ask, st = (f[to] || {}).status;
+    {ask && (() => { const nm = x => VNAME[x], from = d.primary_set || "fyers", to = ask, st = (f[to] || {}).status;
       const up = st === "connected", other = (f[from] || {}).status === "connected";
       return <Modal id="lf-prim-pop" title={`Switch prices to ${nm(to)}?`} onClose={() => setAsk(null)}
         foot={<div className="fl-row" style={{ justifyContent: "flex-end" }}>
@@ -1189,10 +1353,10 @@ export function LiveFeeds({ api, notify }) {
     <LiveLimits api={api} notify={notify}/>
     <FeedReliability api={api}/>
     <div className="fl-card" id="lf-days"><h3>Reliability by day</h3>
-      <table className="ln-t"><thead><tr><th>Day</th><th>Fyers delay</th><th>Dhan delay</th><th>Fyers gaps</th><th>Dhan gaps</th><th>Reconnects F · D</th><th>Verdict</th></tr></thead><tbody>
-        {Object.keys(byDay).length ? Object.entries(byDay).map(([day, v]) => <tr key={day}><td>{day}</td><td>{ms((v.fyers || {}).delay_p50)}</td><td>{ms((v.dhan || {}).delay_p50)}</td>
-          <td>{(v.fyers || {}).silent_max ?? "—"}</td><td>{(v.dhan || {}).silent_max ?? "—"}</td><td>{(v.fyers || {}).reconnects ?? "—"} · {(v.dhan || {}).reconnects ?? "—"}</td>
-          <td>{verdict(v.fyers, v.dhan)}</td></tr>) : <tr><td colSpan={7}>The first day is written after a minute of live data.</td></tr>}</tbody></table></div>
+      <table className="ln-t"><thead><tr><th>Day</th>{had.map(v => <th key={v}>{VNAME[v]} delay</th>)}{had.map(v => <th key={v}>{VNAME[v]} gaps</th>)}<th>Reconnects {had.map(v => VNAME[v][0]).join(" · ")}</th><th>Verdict</th></tr></thead><tbody>
+        {Object.keys(byDay).length ? Object.entries(byDay).map(([day, v]) => <tr key={day}><td>{day}</td>{had.map(x => <td key={x}>{ms((v[x] || {}).delay_p50)}</td>)}
+          {had.map(x => <td key={x}>{(v[x] || {}).silent_max ?? "—"}</td>)}<td>{had.map(x => (v[x] || {}).reconnects ?? "—").join(" · ")}</td>
+          <td>{verdict(v)}</td></tr>) : <tr><td colSpan={3 + 2 * had.length}>The first day is written after a minute of live data.</td></tr>}</tbody></table></div>
   </div>);
 }
 
@@ -1202,8 +1366,8 @@ export function LiveFeeds({ api, notify }) {
 // The 30-day line = the share of recorded market minutes that streamed without trouble; the day view = every minute of each vendor + its
 // delay, and the list of the stretches that were not fine. Colours: the feeds = --lf-f / --lf-d (validated, dataviz); states = the status set.
 const LF_CSS = `
-.app-shell.theme-dark .lfr{--lf-f:#0e93ad;--lf-d:#a259ff}.app-shell.theme-light .lfr{--lf-f:#0891b2;--lf-d:#7c3aed}
-.lfr{--lf-f:#0891b2;--lf-d:#7c3aed}
+.app-shell.theme-dark .lfr{--lf-f:#0e93ad;--lf-d:#a259ff;--lf-u:#c2410c}.app-shell.theme-light .lfr{--lf-f:#0891b2;--lf-d:#7c3aed;--lf-u:#c2410c}
+.lfr{--lf-f:#0891b2;--lf-d:#7c3aed;--lf-u:#c2410c}
 .lfr .lfr-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.lfr .lfr-h h3{margin-right:auto}
 .lfr .lfr-i{width:20px;height:20px;border-radius:50%;border:1px solid var(--b2);background:transparent;color:var(--t2);font-size:11px;cursor:pointer;padding:0}
 .lfr .lfr-day{display:flex;align-items:center;gap:4px}.lfr .lfr-day select{height:30px;border-radius:6px;border:1px solid var(--b1);background:var(--s2);color:var(--t1);padding:0 8px}
@@ -1224,7 +1388,7 @@ const LF_CSS = `
 .lfr .lfr-out{max-height:220px;overflow:auto}
 .lfr .lfr-empty{font-size:12.5px;color:var(--t2)}
 `;
-const LF_V = { fyers: ["Fyers", "var(--lf-f)"], dhan: ["Dhan", "var(--lf-d)"] };
+const LF_V = { fyers: ["Fyers", "var(--lf-f)"], dhan: ["Dhan", "var(--lf-d)"], upstox: ["Upstox", "var(--lf-u)"] };
 const LF_ST = { ok: ["Streaming", "var(--long)", "✓"], gaps: ["Gaps — some prices missing", "var(--mixed)", "!"], down: ["Down", "var(--short)", "✕"],
   none: ["No record — the live service was off", "var(--b2)", "–"] };
 const hm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
@@ -1241,7 +1405,7 @@ function useWidth() {
 // the last 30 days: one line a vendor, share of the recorded market minutes that streamed fine (click a day = open it)
 function LfTrend({ trend, day, onPick }) {
   const [ref, W] = useWidth(), [hov, setHov] = useState(null);
-  const days = [...new Set(trend.map(r => r.day))].sort(), vs = ["fyers", "dhan"].filter(v => trend.some(r => r.vendor === v));
+  const days = [...new Set(trend.map(r => r.day))].sort(), vs = Object.keys(LF_V).filter(v => trend.some(r => r.vendor === v));
   if (!days.length) return null;
   const H = 170, L = 40, R = 56, T = 10, B = 24, iw = W - L - R, ih = H - T - B;
   const lo = Math.min(90, Math.floor(Math.min(...trend.map(r => r.pct ?? 100)) / 10) * 10), x = i => L + (days.length === 1 ? iw / 2 : i * iw / (days.length - 1));
@@ -1258,10 +1422,14 @@ function LfTrend({ trend, day, onPick }) {
       {hov != null && <line x1={x(hov)} x2={x(hov)} y1={T} y2={T + ih} stroke="var(--b2)"/>}
       {vs.map(v => { const pts = days.map((d, i) => [i, at(d, v)]).filter(([, r]) => r && r.pct != null);
         const last = pts[pts.length - 1];
+        // the names at the lines' ends, 12 px apart when the lines end together
+        const ends = vs.map(k => [k, at(days[days.length - 1], k)]).filter(([, r]) => r && r.pct != null).map(([k, r]) => [k, y(r.pct)]).sort((a, b) => a[1] - b[1]);
+        ends.forEach((e, i) => { if (i && e[1] - ends[i - 1][1] < 12) e[1] = ends[i - 1][1] + 12; });
+        const ly = last && last[0] === days.length - 1 ? (ends.find(e => e[0] === v) || [0, y(last[1].pct)])[1] : last && y(last[1].pct);
         return <g key={v}>
           <polyline fill="none" stroke={LF_V[v][1]} strokeWidth="2" strokeLinejoin="round" points={pts.map(([i, r]) => `${x(i)},${y(r.pct)}`).join(" ")}/>
           {pts.map(([i, r]) => <circle key={i} cx={x(i)} cy={y(r.pct)} r={hov === i ? 5 : 4} fill={LF_V[v][1]} stroke="var(--s1)" strokeWidth="2"/>)}
-          {last && <text x={x(last[0]) + 8} y={y(last[1].pct) + (v === "dhan" && vs.length > 1 && Math.abs(y(at(days[last[0]], "fyers")?.pct ?? -99) - y(last[1].pct)) < 12 ? 12 : 3.5)}
+          {last && <text x={x(last[0]) + 8} y={ly + 3.5}
             style={{ fill: "var(--t2)" }}>{LF_V[v][0]}</text>}</g>; })}
     </svg>
     {hov != null && <div className="lfr-tip" style={{ left: Math.min(W - 90, Math.max(90, x(hov))), top: T + 4 }}>
@@ -1328,7 +1496,7 @@ export function FeedReliability({ api }) {
       : !days.length ? <div className="lfr-empty" id="lfr-none">Nothing recorded yet. The live service records every minute of each connected feed from its next start
         (the evening update, or after the market closes) — the first chart appears after a few minutes of market data.</div>
       : <>
-        <div className="lfr-leg">{["fyers", "dhan"].filter(v => d.trend.some(r => r.vendor === v)).map(v => <span key={v}><i className="ln" style={{ background: LF_V[v][1] }}/>{LF_V[v][0]}</span>)}
+        <div className="lfr-leg">{Object.keys(LF_V).filter(v => d.trend.some(r => r.vendor === v)).map(v => <span key={v}><i className="ln" style={{ background: LF_V[v][1] }}/>{LF_V[v][0]}</span>)}
           <span style={{ color: "var(--t3)" }}>Share of market minutes that streamed without trouble · last 30 days · click a day to open it</span></div>
         <LfTrend trend={d.trend} day={d.day} onPick={setDay}/>
         {!d.vendors.length ? <div className="lfr-empty">{dayTxt(d.day)}: no feed had prices that day (a holiday, or the feeds were not connected).</div> : <>
@@ -1351,12 +1519,12 @@ export function FeedReliability({ api }) {
       </>}
     {help && <Modal id="lfr-help-pop" title="How streaming reliability is measured" onClose={() => setHelp(false)}>
       <p>Every minute the live service writes down, for each connected feed: how long it was connected, how many prices came in, how late they
-        came (the typical delay and the worst 1%), and how many instruments went quiet for 3 seconds or more while the other feed still had prices
+        came (the typical delay and the worst 1%), and how many instruments went quiet for 3 seconds or more while another feed still had prices
         for them.</p>
       <p><b>Streaming</b>: connected the whole minute, prices came in, nothing missing. <b>Gaps</b>: connected, but more than 15% of the subscribed
-        instruments were quiet while the other feed had their prices (a few quiet ones are normal — thin options; a healthy minute has 1 – 5%). <b>Down</b>: not connected for more than a fifth of the minute, or no price
+        instruments were quiet while another feed had their prices (a few quiet ones are normal — thin options; a healthy minute has 1 – 5%). <b>Down</b>: not connected for more than a fifth of the minute, or no price
         at all. <b>No record</b>: the live service itself was not running (a restart or an update) — left out of the percentage.</p>
-      <p>Market minutes: every minute either feed had prices, plus the NSE session (09:15 – 15:29) on weekdays — so a holiday never counts, and a
+      <p>Market minutes: every minute any feed had prices, plus the NSE session (09:15 – 15:29) on weekdays — so a holiday never counts, and a
         feed that stays down through the session does. A feed is shown for a day only if it was connected at some point that day. Kept for 90 days.</p>
     </Modal>}
   </div>;

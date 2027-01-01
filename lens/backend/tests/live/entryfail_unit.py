@@ -56,6 +56,7 @@ def make(desk, legs=1, em=50, trades=(1,), squareoff=True):
     ex = Exec.__new__(Exec)
     ex.d, ex.desk, ex.s, ex.product = d, desk, {"squareoff_on_fail": squareoff, "sl_at_broker": False}, "M"
     ex.real, ex.failed, ex.voids, ex.pending, ex.busy = {}, set(), 0, {}, set()
+    ex.behind = set()
     ex.alerts, ex.events = [], []
     ex.alert = ex.alerts.append
     ex.event = lambda kind, det: ex.events.append((kind, det))
@@ -144,7 +145,7 @@ def part_c():
 
     def fin(trs, failed, real):
         run = NS(_trs={tr["no"]: {"legs": [{"sl": None, "tp": None, "trails": 0} for _ in tr["legs"]]} for tr in trs})
-        o = NS(open_min=555, hub=NS(lock=threading.Lock(), bars=NS(last=lambda n: [[nan]]), health={}, primary="fyers"), row={"settings": {}},
+        o = NS(open_min=555, hub=NS(lock=threading.Lock(), bars=NS(last=lambda n: [[nan]]), health={}, feed={}, primary="fyers"), row={"settings": {}},
                leg_inst=lambda ref, script=None: None, price=lambda mk, ref, t: 110.0, arm=lambda *a: None, disarm=lambda: None, seen={},
                spot_i=None, fut_i=None, last_stored=date(2026, 12, 15), armed={}, unwatched=[], alerts=[], day_stop=None, day_stop_why=None,
                exec=NS(failed=set(failed), real=real, not_placed=len(failed)))

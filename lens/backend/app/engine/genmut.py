@@ -29,12 +29,13 @@ import json
 import math
 import multiprocessing as mp
 import os
+import re
 import threading
 import time
 
 import numpy as np
 
-from . import auto as A, formulas as FX, optimise as O, years
+from . import auto as A, formulas as FX, lines as LN, optimise as O, volsrc, years
 from .indicators import CATALOGUE, DAILY, TIMEFRAMES, warmup_days
 from .sim import Cancelled, Paused, Run
 from .strategy import Invalid, normalize
@@ -202,12 +203,12 @@ def levels_of(v):
 SEC_DAY = ("day_change", "day_move", "gap_pct")    # the second script's day: where it stands against yesterday's close and today's open
 
 
-def tf_pool(base, ses, vol, tf, math=True, second=None):
+def tf_pool(base, ses, vol, tf, math=True, second=None, lines=None):
     """2026-12-25: every gene on the quant's own interval (formulas.library_tf + the raw outputs), for the timeframe rule"""
-    out = _pool(base, ses, vol, math, tf=tf)
+    out = _own(base, ses, vol, math, lines, tf=tf)
     for src in (second.get("sources") or ["spot"]) if second else ():
         out += _pool(base, ses, False, math, {**second, "source": src}, start=len(out), taken={x["id"] for g in out for x in g.items}, tf=tf)
-    return out
+    return LN.quantman(out, _same_as) if lines and second else out
 
 
 MORE_TF = (5, 15, 3, 1)                             # "More indicators": the whole library on each of these candle intervals
@@ -225,15 +226,15 @@ def _same_as(g):
     return json.dumps([f(g.items), f(g.operand)], sort_keys=True, default=str)
 
 
-def more_pool(base, ses, vol, math=True, second=None, minutes=0, tfs=MORE_TF):
+def more_pool(base, ses, vol, math=True, second=None, minutes=0, tfs=MORE_TF, lines=None):
     """"More indicators" (owner 2026-12-25: "add more indicators with changed parameters … the predefined math around 1000"): the usual genes
     (their ids unchanged), the adjustment mutation's wider set, then the whole library with more settings on the 5, 15, 3 and 1-minute
     candles — each value once. minutes = the market's days × minutes a day: the last ones are left out where the memory would not do"""
-    out = gene_pool(base, ses, vol, math=math, second=second, wide=True)
+    out = gene_pool(base, ses, vol, math=math, second=second, wide=True, lines=lines)
     seen, ids = {_same_as(g) for g in out}, {x["id"] for g in out for x in g.items}
     cap = max(len(out), int(MORE_MEM * _mem_limit() / minutes)) if minutes else 10 ** 6
     for tf in tfs:
-        for g in _pool(base, ses, vol, math, start=len(out), taken=ids, tf=tf):
+        for g in _own(base, ses, vol, math, lines, start=len(out), taken=ids, tf=tf):
             k = _same_as(g)
             if k in seen or len(out) >= cap:
                 continue
@@ -244,27 +245,50 @@ def more_pool(base, ses, vol, math=True, second=None, minutes=0, tfs=MORE_TF):
     return out
 
 
-def gene_pool(base, ses, vol, math=True, second=None, wide=False):
+def _own(base, ses, vol, math, lines, start=0, taken=(), wide=False, tf=None):
+    """the genes on the quant's own script: without lines as before 31 Dec 2026 (its price line; volume where volsrc says); with lines (the
+    search's job["lines"]) every gene on each of them — the index, its future, or both — and only what Quantman has (engine/lines.py).
+    The volume genes read one line only: once"""
+    if not lines:
+        return _pool(base, ses, vol, math, start=start, taken=taken, wide=wide, tf=tf)
+    out, taken = [], set(taken)
+    for k, src in enumerate(lines):
+        out += _pool(base, ses, vol if k == 0 else False, math, start=start + len(out), taken=taken, wide=wide, tf=tf, line=src)
+        taken |= {x["id"] for g in out for x in g.items}
+    if len(lines) > 1 and math and not wide and not tf:                      # both together: how far the future stands above the index
+        f = FX._f("basis", "Future above the index %", "Index and future", "The future against the index itself, in %.", "%", {"f": FX.PRICE, "c": FX.PRICE},
+                  "( f.close - c.close ) / c.close * 100")
+        i = start + len(out)
+        items, m = FX.build(f, f"g{i}", taken | {x["id"] for x in base.get("indicators") or []}, source="spot")
+        items[0].update(source="fut", name="Future price (1 min)")
+        out.append(Gene(i, f["key"], f["name"], f["group"], items + [m], {"ind": m["id"]}, unit=f["unit"]))
+    out = LN.quantman(out, _same_as)
+    for g in out:
+        g.i += start
+    return out
+
+
+def gene_pool(base, ses, vol, math=True, second=None, wide=False, lines=None):
     """every gene for this quant's market: the raw outputs + the ready-made formulas (those needing volume only when the script has it),
     each with its own ids (g<i>_…) — the same gene always brings the same items, so a gene in two quants is worked out once.
     math=False (the owner's "Add indicators with Math" unticked): the raw outputs only.
     second (job["second"], 2026-12-16): the second script's own genes after them — the raw outputs, the trend sides and its day (change
     from yesterday's close, move since today's open, the gap), on its price line (spot / futures), named "<script> · …", flagged sec; no
     volume ones (an index's spot has none), never in the formula bank (gmplan._bank_pick: a built formula never mixes the two scripts)"""
-    out = _pool(base, ses, vol, math)
+    out = _own(base, ses, vol, math, lines)
     if wide:                                                       # (the adjustment mutation, 2026-12-22: more settings — after the usual
-        out += _pool(base, ses, vol, math, start=len(out), taken={x["id"] for g in out for x in g.items}, wide=True)   # genes: their ids unchanged)
+        out += _own(base, ses, vol, math, lines, start=len(out), taken={x["id"] for g in out for x in g.items}, wide=True)   # genes: their ids unchanged)
     for src in (second.get("sources") or ["spot"]) if second else ():     # (each ticked price line: "NIFTY · …" spot, "NIFTY futures · …")
         out += _pool(base, ses, False, math, {**second, "source": src}, start=len(out), taken={x["id"] for g in out for x in g.items})
-    return out
+    return LN.quantman(out, _same_as) if lines and second else out
 
 
-def _pool(base, ses, vol, math, second=None, start=0, taken=(), wide=False, tf=None):
+def _pool(base, ses, vol, math, second=None, start=0, taken=(), wide=False, tf=None, line=None):
     taken = {x["id"] for x in base.get("indicators") or []} | set(taken)
     sc = second["script"] if second else None
-    src = second["source"] if second else "spot"
+    src = second["source"] if second else line or "spot"
     at = ({"script": sc} if sc else {})
-    pre = (f"{sc} · " if src == "spot" else f"{sc} futures · ") if sc else ""
+    pre = (f"{sc} · " if src == "spot" else f"{sc} futures · ") if sc else "Future · " if src == "fut" else ""
     out = []
     own_tf = tf
     for key, name, typ, params, tf, o, grp in (_raw_tf(own_tf) if own_tf else _wide_raw() if wide else _raw_genes()):
@@ -285,7 +309,7 @@ def _pool(base, ses, vol, math, second=None, start=0, taken=(), wide=False, tf=N
         if f["vol"] and not vol:
             continue
         i = start + len(out)
-        items, math_ = FX.build(f, f"g{i}", taken, source=src)
+        items, math_ = FX.build(f, f"g{i}", taken, source=vol if f["vol"] and isinstance(vol, str) else src)   # (vol = where volume is read: volsrc.source)
         for x in items:
             x.update(at)
             x["name"] = pre + x["name"]
@@ -312,6 +336,7 @@ def _mem_limit():
 
 
 def _hm(m):
+    m %= 1440                                                     # (Delta's day runs over midnight)
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
@@ -357,6 +382,46 @@ def tidy(s):
     """indicators nothing reads left out (their order kept: a formula after the items it reads)"""
     keep = A.used_ids(s)
     s["indicators"] = [x for x in s.get("indicators") or [] if x["id"] in keep]
+    return s
+
+
+# a name Lens gave itself ("RSI 21 (5 min)") says its numbers: type → (the word, the settings in the name's order)
+_NAMED = {"rsi": ("RSI", ("period",)), "cci": ("CCI", ("period",)), "adx": ("ADX", ("di_length", "adx_smoothing")), "williams_r": ("Williams %R", ("period",)),
+          "stochastic": ("Stochastic %K", ("k_period", "k_smooth")), "ema": ("EMA", ("period",)), "sma": ("SMA", ("period",)), "supertrend": ("Super Trend", ("period", "multiplier")),
+          "bollinger": ("Bollinger", ("period", "deviation")), "macd": ("MACD", ("fast", "slow", "signal")), "atr": ("ATR", ("period",)), "mfi": ("MFI", ("period",))}
+
+
+def relabel(s):
+    """2026-12-30: tuning changes an indicator's period but left its name ("RSI 21 (5 min)" with period 28). Names in Lens's own style get the numbers they now have, and a formula
+    built from them too; a name the person wrote in their own words is never touched"""
+    items, done = s.get("indicators") or [], []
+    for x in items:
+        w, ks = _NAMED.get(x.get("type")) or (None, ())
+        m = w and re.fullmatch(re.escape(w) + r"((?: \d+(?:\.\d+)?)+)( \((\d+ min|\d+ h)\).*)?", str(x.get("name") or ""))
+        p = x.get("params") or {}
+        if not m or any(p.get(k) is None for k in ks):
+            continue
+        n = m.group(1).split()
+        v = [f"{float(p[k]):g}" for k in ks]
+        if x["type"] == "adx":
+            v = v[:1] if v[0] == v[1] else v
+        elif len(n) > len(v):
+            continue
+        else:
+            v = v[:len(n)]
+        old, new = f"{w} {' '.join(n)}", f"{w} {' '.join(v)}"
+        tail, tf = m.group(2) or "", int(x.get("tf") or 1)
+        if tail and int(m.group(3).split()[0]) * (60 if m.group(3).endswith("h") else 1) != tf:
+            tail = tail.replace(m.group(3), FX._tf_name(tf), 1)
+        if old + (m.group(2) or "") != new + tail:
+            x["name"] = new + tail
+            done.append((x["id"], old, new))
+    for x in items:
+        if x.get("type") == "math" and done:
+            uses = json.dumps(x)
+            for i, old, new in done:
+                if f'"ind": "{i}"' in uses and old != new:
+                    x["name"] = re.sub(re.escape(old) + r"(?![\d.])", lambda _m, _n=new: _n, str(x.get("name") or ""))
     return s
 
 
@@ -514,7 +579,7 @@ class Breeder:
         exploring, a gene's own indicators keep their numbers (they are worked out once and shared — another gene is tried instead); the
         refine step may change them too"""
         ind = s.get("indicators") or []
-        ks = [k for k in A.knobs_of(s, with_tp=True)
+        ks = [k for k in LN.tunable(A.knobs_of(s, with_tp=True), s, getattr(self, "lines", None))
               if (k["path"][0] == "indicators" and (genes_too or ind[k["path"][1]]["id"] not in self.by_id))
               or (self.legs_ok and k["path"][0] == "cases" and k["path"][2] in ("legs", "targets"))]
         if not ks:
@@ -724,16 +789,17 @@ class GenMut(A.Smart):
         self.more = bool((job.get("allow") or {}).get("more")) or os.environ.get("LENS_GM_TFLIB") == "1"      # the page's "More indicators" (off unless ticked)
         if self.more and self.tf_rule and self.tf_rule.get("main"):
             # the timeframe rule: the whole library on the quant's main interval (2026-12-25; before: what of the usual genes happened to be on it)
-            self.genes = tf_pool(base, self.ses, self._has_volume(), self.tf_rule["main"], math=self.math, second=self.second if on else None)
+            self.genes = tf_pool(base, self.ses, self._has_volume(), self.tf_rule["main"], math=self.math, second=self.second if on else None, lines=self.lines)
         elif self.more:
             self.genes = more_pool(base, self.ses, self._has_volume(), math=self.math, second=self.second if on else None,
-                                   minutes=len(market.days) * int(getattr(market, "N", 375)))
+                                   minutes=len(market.days) * int(getattr(market, "N", 375)), lines=self.lines)
         else:
-            self.genes = gene_pool(base, self.ses, self._has_volume(), math=self.math, second=self.second if on else None)
+            self.genes = gene_pool(base, self.ses, self._has_volume(), math=self.math, second=self.second if on else None, lines=self.lines)
             if self.tf_rule and self.tf_rule.get("main"):            # (genes on the quant's main interval, or day-based)
                 self.genes = same_tf(self.genes, self.tf_rule["main"])
         self.sec_pct = int(self.second.get("pct", 20)) if on else None
         self.br = Breeder(base, self.genes, time_genes(self.ses), legs_ok=True)
+        self.br.lines = self.lines
         self.n0 = n_terms(base)
         self.hall, self.seen = {}, set()
         self.timeline, self.gens, self.epochs = [], 0, 0
@@ -754,10 +820,12 @@ class GenMut(A.Smart):
         if os.environ.get("LENS_GM_CAP", "1") == "0":
             return 0
         now, yrs = float(self.cur[O.FIELDS.index("trades")]), max(1, self.S.split) / 250.0
-        n, band = (self.tg or {}).get("trades"), self.job.get("trades_band")
+        if self.job.get("_trades_now"):                            # (the non-correlated finder: the person's quant, not the idea this look began from)
+            now = float(self.job["_trades_now"])
+        n, band = (self.S.tg or {}).get("trades"), self.job.get("trades_band")
         if not n and band:
             n = (band[0] + band[1]) / 2 * float(self.cur[O.FIELDS.index("trades")]) / max(1.0, float(self.cur[2 * O.NF + O.FIELDS.index("trades")]))
-        cap = max(1.5 * n, 1.2 * now) if n else max(2.0 * now, 100.0 * yrs)
+        cap = max(1.5 * n, 1.2 * now) if n else max(2.0 * now, (40.0 if self.job.get("_trades_now") else 100.0) * yrs)
         self.job["trades_cap"] = int(cap)                          # (the final grid's ranking too: optimise.Search.report)
         return int(cap)
 
@@ -766,7 +834,7 @@ class GenMut(A.Smart):
         indicators"): the numbers of the pass-all score (fit_strong = core gm.rs Strong). The references (0.5 of a part) are the quant now's
         profit a year and worst fall on the ranked days — a quant that earns little for its fall is asked for twice its fall a year —, the
         weights 70 % the same for every search and 30 % the chosen goals in their order"""
-        F, yrs = O.FIELDS.index, max(1, self.S.split) / 250.0
+        F, yrs = (lambda k: self.jp + O.FIELDS.index(k)), max(1, len(self.S.days) if self.nuf else self.S.split) / 250.0
         d0 = max(1.0, float(self.cur[F("max_dd")]))
         p0 = max(float(self.cur[F("profit")]) / yrs, 2.0 * d0)
         n = (self.tg or {}).get("trades")
@@ -783,15 +851,16 @@ class GenMut(A.Smart):
 
     def fit_strong(self, s, r):
         """= core gm.rs Strong::score, bit for bit"""
-        F, v, S, W = O.FIELDS.index, self.strong, self.S.S, self.W
-        yrs = self.S.split / 250.0
+        F, v, S, W = (lambda k: self.jp + O.FIELDS.index(k)), self.strong, self.S.S, self.W
+        yrs = (len(self.S.days) if self.nuf else self.S.split) / 250.0
         p = float(r[F("profit")]) / yrs
         if not p > 0:
             return -5.0 + max(-4.0, p / v[0])
         n = float(r[F("trades")]) / yrs
         bs = [float(x) for x in r[W - 2 * S:W - S]] if S else []
         up = sum(1 for x in bs if x > 0) / max(float(len(bs)), 1.0)
-        weak = max(0.0, min(1.0, min(bs) / (float(r[F("profit")]) / max(float(len(bs)), 1.0)))) if bs else 1.0
+        m = float(r[O.FIELDS.index("profit")]) / max(float(len(bs)), 1.0)      # (the stretches are the ranked days', whatever part is judged)
+        weak = (max(0.0, min(1.0, min(bs) / m)) if m > 0 else 0.0) if bs else 1.0
         sh, k = max(float(r[F("sharpe")]), 0.0), max(float(r[F("kelly")]), 0.0)
         x = (p / (p + v[0]), v[1] / (float(r[F("max_dd")]) + v[1]), sh / (sh + 2.0), k / (k + 2.0), 0.7 * up + 0.3 * weak,
              n / v[2] if n < v[2] else v[3] / n if n > v[3] else 1.0, float(r[F("smooth")]) / 100.0, float(r[F("win_pct")]) / 100.0)
@@ -806,6 +875,8 @@ class GenMut(A.Smart):
         f -= v[15] * float(built_ops(s, self.own_ids))
         if self.fades_in(r):
             f -= 0.15
+        if self.nuf:
+            f -= 0.5 * self.S.unseen_depth(r)
         return f
 
     def _fork(self):
@@ -813,11 +884,8 @@ class GenMut(A.Smart):
         super()._fork()
 
     def _has_volume(self):
-        try:
-            v = self.mk.series("spot", None)[..., 4]
-            return bool(np.isfinite(v).any() and np.nanmax(v) > 0)
-        except (IndexError, KeyError, TypeError, AttributeError):
-            return False
+        """where this script's volume is read ("fut" on an index), None = none over the period (volsrc, 2026-12-31)"""
+        return volsrc.source(self.mk, self.job["base"]["index"])
 
     # ── how good a quant is: one number on the ranked days only ──
     def fit(self, s, r):
@@ -834,7 +902,7 @@ class GenMut(A.Smart):
         f = self.J(r, self.cur)
         c = self.cur
         if not self.fade_aim:                                      # "better than now in every way" is the aim: less profit, a deeper worst
-            pf, d, k = O.FIELDS.index("profit"), O.FIELDS.index("max_dd"), O.FIELDS.index("kelly")    # fall or a lower Kelly than the
+            pf, d, k = (self.jp + O.FIELDS.index(x) for x in ("profit", "max_dd", "kelly"))    # fall or a lower Kelly than the
             short = 0.0                                            # quant now (ranked days) costs a step and more the further it is
             if r[pf] < c[pf]:
                 short += min(1.0, (c[pf] - r[pf]) / max(abs(c[pf]), 1.0))
@@ -842,8 +910,14 @@ class GenMut(A.Smart):
                 short += min(1.0, (r[d] - c[d]) / max(abs(c[d]), 1.0))
             if r[k] < c[k]:
                 short += min(1.0, (c[k] - r[k]) / max(abs(c[k]), 1e-6))
+            miss = 0
+            if self.must:                                          # the ticked conditions: each one not met costs a step too (2026-12-27)
+                more, miss = self.missed(r)
+                short += more
             if short > 0:                                          # (the non-correlated finder: half — a different quant earns differently)
                 f -= (0.15 + 1.5 * short) * (0.5 if self.corr_on else 1.0)
+            if miss:
+                f -= 0.15 * miss
         S = self.S.S                                               # consistency: earning in more of the ranked days' 8 stretches (the best
         if S:                                                      # guard against a lucky fit — profit spread over time, not one burst)
             W = self.W
@@ -1227,7 +1301,8 @@ class GenMut(A.Smart):
                 return False
             if band and band[0] <= win[all_t] <= band[1] and not band[0] <= q[all_t] <= band[1]:      # (Deep research's "around N trades")
                 return False
-            if tn and abs(q[t] - tn) > abs(win[t] - tn) + 1e-9 and abs(q[t] - tn) > 0.1 * tn:
+            jt = self.jp + t
+            if tn and abs(q[jt] - tn) > abs(win[jt] - tn) + 1e-9 and abs(q[jt] - tn) > 0.1 * tn:
                 return False
             return q[t] <= 1.1 * win[t]
 
@@ -1289,7 +1364,7 @@ class GenMut(A.Smart):
             top = [v for v in top if self.realistic(v[1])]
         # owner 2026-12-05 (goals in strict order): after the gates, the goals' order on the ranked days decides (optimise.score) — the
         # search's own number only breaks ties; the fade aim keeps its own number
-        st = O.score(np.array([r[:O.NF] for _, _, r, _ in top]), self.goals, self.tg) if (O.STRICT and top and not self.fade_aim) else [0.0] * len(top)
+        st = O.score(np.array([self.S.judged(r) for _, _, r, _ in top]), self.goals, self.tg) if (O.STRICT and top and not self.fade_aim) else [0.0] * len(top)
         out = []
         for (f, s, r, where), sv in zip(top, st):
             ok_oos = self.oos_ok(r, self.cur, A.TOL_OOS)
@@ -1340,6 +1415,7 @@ class GenMut(A.Smart):
         else:
             self.engine_why = why
             print(f"genmut: the Python search runs — the Rust search {why}", flush=True)
+            self.slow_txt = A.SLOW_TXT
             T = self.left()
             # the bank's size from the engine's memory limit (not what happens to be free now): the same quant, seed and machine always
             # search the same way; fewer cores are forked when less is free (auto.Smart._fork)
@@ -1387,6 +1463,10 @@ class GenMut(A.Smart):
                                 if gone else f"Clean-up: every condition has a value, none left out — {now_n} indicators ")
                       + f"(your quant uses {self.clean['start']})", items=gone)
         self.snap("Cleaned up" if cl and cl[4] != cl[5] else "Best found", s, r)
+        s, r, moved = self._move_lines(s, r)                       # (the index or its future: what each indicator reads, 2026-12-31)
+        if moved:
+            self.note("lines", f"Read on the better price line: {'; '.join(moved)}", items=moved)
+            self.snap("Better price line", s, r)
         self.say("Tuning the winner's numbers")
         imp = self._feel(s, self.knobs(s), r, 1.0)
         rep, last = self._final(s, imp)
@@ -1405,13 +1485,13 @@ class GenMut(A.Smart):
         w0, w1 = self._words(base0), self._words(last["base"])
         removed = [f"{'Entry' if sd == 'entry' else 'Exit'}: {t}" for sd, t in sorted(w0 - w1)]
         added = [f"{'Entry' if sd == 'entry' else 'Exit'}: {t}" for sd, t in sorted(w1 - w0)]
-        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "steps": self.steps, "removed": removed, "dropped": [], "added": None, "exits": [],
+        rep["auto"] = {"base": last["base"], "knobs": last["knobs"], "nuf": bool(self.nuf), "steps": self.steps, "removed": removed, "dropped": [], "added": None, "exits": [],
                        "target": None, "budget": self.budget, "tested": self.used, "tested_alone": self.tested, "rounds": self.gens, "journey": self.journey,
                        "verified": ver, "changes": A._changes(base0, last["base"], last["knobs"]),
                        "mattered": sorted([[k["label"], round(float(imp[tuple(k["path"])][0]), 4), imp[tuple(k["path"])][1], k["cur"]]
                                            for k in self.knobs(last["base"]) if tuple(k["path"]) in imp], key=lambda x: -x[1])[:20],
                        "direction": A.direction(base0), "kind": A.kind_of(base0), "kind_text": A.KIND_TXT.get(A.kind_of(base0), ""), "built": [],
-                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "tf_rule": self.tf_rule}
+                       "aim": "fade" if self.fade_aim else "better", "focus": self.job.get("focus"), "must": self.must, "tf_rule": self.tf_rule}
         hall, shapes = [], set()
         for key, s2, r2, where2 in self._finalists(200):
             seen_as = (round(float(r2[2 * O.NF]), 0), int(r2[2 * O.NF + 1]), round(float(r2[2 * O.NF + O.FIELDS.index("max_dd")]), 0))   # the same result = the same quant
@@ -1420,7 +1500,7 @@ class GenMut(A.Smart):
             shapes.add(seen_as)
             g = lambda part, k_: round(float(r2[part * O.NF + O.FIELDS.index(k_)]), 2)            # noqa: E731
             k0 = 1 if self.corr_on else 0
-            hall.append({"quant": tidy(copy.deepcopy(s2)), "fit": round(key[k0 + 3], 4), "beats": bool(key[k0]), "corr": self.corr_of(r2), "oos_ok": bool(self.unseen_ok(r2, self.cur, A.TOL_OOS)), "found": where2,
+            hall.append({"quant": tidy(copy.deepcopy(s2)), "fit": round(key[k0 + 3], 4), "beats": bool(key[k0]), "whole": self.S.whole(r2), "corr": self.corr_of(r2), "oos_ok": bool(self.unseen_ok(r2, self.cur, A.TOL_OOS)), "found": where2,
                          "entry": [A.term_text(s2, t) for t in _terms(s2, 0, "entry")], "exit": [A.term_text(s2, t) for t in _terms(s2, 0, "exit")],
                          "profit": g(2, "profit"), "is_profit": g(0, "profit"), "oos_profit": g(1, "profit"), "max_dd": g(2, "max_dd"),
                          "kelly": g(2, "kelly"), "trades": int(r2[2 * O.NF + 1])})

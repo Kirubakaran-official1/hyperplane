@@ -20,7 +20,10 @@ from .. import fyers as fy
 from ..engine import market as mkt_mod
 from ..engine.sim import Run
 from ..engine.strategy import normalize
-from . import engine
+from ..inbox import price as _price
+from . import deltaday, engine, hours
+from ..vendors import NAME as VENDOR
+from .hub import resting
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_deployments (
@@ -133,7 +136,11 @@ def _at(arr, i):
         v = float(arr[i])
     except (TypeError, ValueError, IndexError):
         return None
-    return None if v != v else round(v, 4)
+    return None if v != v else round(v, hours.DEC)
+
+
+# which deployments are this service's: Delta Exchange's quants run in lens-delta, every other one in lens-live (hours.DELTA) — a WHERE condition
+MINE = ("coalesce((SELECT s.grp FROM lens_scripts s WHERE s.symbol = live_deployments.strategy->>'index'), '') " + ("=" if hours.DELTA else "<>") + " 'delta'")
 
 
 # the execution settings (Qubit's "Deploy Strategy in Live" dialog) — Paper fills at the engine's own prices and keeps them for Live
@@ -203,6 +210,11 @@ def new_minute(mkt, t, peek=False):
     return b
 
 
+def feeds_say(hub):
+    """the vendors in use and their state, for a notice"""
+    return ", ".join(f"{VENDOR[v]}: {f['status']}" for v, f in hub.feed.items() if not resting(f)) or "every vendor is switched off"
+
+
 def clean_settings(d, positional=False):
     """the dialog's settings → every key, each within its range (plain words otherwise)"""
     d = d or {}
@@ -246,9 +258,9 @@ def from_deploy(s, started_at, today):
     try:
         from .. import session as _ses
         at = started_at.astimezone(fy.IST) if getattr(started_at, "tzinfo", None) else started_at
-        if at.date() != today:
+        if hours.day(at) != today:
             return s["options"]["start"]
-        t0 = at.hour * 60 + at.minute - _ses.of(s["index"])["open_min"]
+        t0 = hours.place(_ses.market(s["index"]), at)
     except (AttributeError, TypeError, ValueError, KeyError):
         return s["options"]["start"]
     if t0 > s["options"]["start"]:
@@ -279,8 +291,8 @@ def eprice(e):
 
 
 def _lot(c, idx):
-    r = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()
-    return int(r["lot"]) if r else 1
+    r = c.execute("SELECT lot, unit FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()
+    return 1 if not r else float(r["unit"]) if hours.DELTA and r["unit"] is not None else int(r["lot"])        # (Delta: the rupees a point of a lot, a fraction)
 
 
 class Feed:
@@ -355,12 +367,33 @@ def pair_scripts(s):
     return sorted(x for x in out if x and x != s["index"])
 
 
+LINKED = ("exited", "exited_profit", "exited_loss")
+
+
+def links_of(s):
+    """owner 2027-01-01 ("if leg 1 closes, close the next leg on the next second; if I give minutes to wait, wait those minutes"): the adjustments that
+    only close legs and read nothing but whether (and how long ago) other legs went out → {case: [(its place, the adjustment)]}. They are
+    acted on in the second (linked); one that also reads an indicator, a price or the time still waits for the minute's close"""
+    def plain(t):
+        x, op, r = t.get("left") or {}, t.get("op"), t.get("right") or {}
+        if x.get("field") in LINKED:
+            return op in ("is_true", "is_false")
+        return x.get("field") == "since_exit" and op in ("above", "at_or_above") and isinstance(r.get("num"), (int, float))
+    out = {}
+    for ci, c in enumerate(s["cases"]):
+        for n, a in enumerate(c.get("adjustments") or []):
+            ts = (a.get("when") or {}).get("terms") or []
+            if ts and all(plain(t) for t in ts) and any(t["op"] != "is_false" for t in ts) and all(x["do"] == "close" for x in a["actions"]):
+                out.setdefault(ci, []).append((n, a))
+    return out
+
+
 class Deployment:
     """one running deployment for today: the stored history once, today's bars from the hub each minute"""
 
     def __init__(self, row, hub, c, today=None):
         self.id, self.row, self.hub = row["id"], row, hub
-        self.today = today or datetime.now(fy.IST).date()
+        self.today = today or hours.day()
         st = row["strategy"]
         self.s = normalize({**st, "from": self.today.isoformat(), "to": self.today.isoformat()})
         self.idx = self.s["index"]
@@ -372,10 +405,11 @@ class Deployment:
         # every trading day before today must be stored (yesterday's candle feeds CPR, "yesterday" and every indicator's history): a day the daily
         # candles know of but the blocks do not → no trading until it is stored (re-checked every 5 minutes)
         miss = [r["d"] for r in c.execute("SELECT d FROM fyers_spot_daily WHERE idx = %s AND d > %s AND d < %s ORDER BY d",
-                                          (self.idx, self.last_stored, self.today)).fetchall()]
+                                          (self.idx, self.last_stored, self.today)).fetchall()] if not hours.DELTA else \
+            [self.last_stored + timedelta(days=k) for k in range(1, (self.today - self.last_stored).days)]           # (Delta trades every day)
         if miss and not self.why:
             self.gap = miss
-            self.why = (f"{', '.join(f'{d:%d %b}' for d in miss)} is not stored yet — Lens is loading it from Fyers by itself (a few minutes); "
+            self.why = (f"{', '.join(f'{d:%d %b}' for d in miss)} is not stored yet — Lens is loading it from {'Delta Exchange' if hours.DELTA else 'Fyers'} by itself (a few minutes); "
                         f"trading starts as soon as it is stored (the indicators need every day before today)")
         self.lots = None
         self.seen = {}                                            # a decision's identity → the price it was logged at
@@ -397,10 +431,11 @@ class Deployment:
                                                 "idx = %s AND d <= %s) AND d < %s", (sc, sc, self.last_stored, self.today)).fetchall()]
                 if self._stored_to(sc) < self.last_stored or ms:
                     self.why = f"{sc} (the pair's other script) is not stored up to {self.last_stored:%d %b} yet — Lens admin → Data console → Up to date"
-        self.open_min = 555 if self.mkt == "NSE" else 540
+        self.open_min = hours.START[self.mkt]                     # (Delta: the evening before → below 0)
         self.slip = self.s["options"].get("slippage_pct", 0) / 100
         self.ticks = {}                                           # (trade no, leg place) → [(minute, kind, price, sl, best, trails)]
         self.armed = {}                                           # (trade no, leg place) → what the watcher holds for it
+        self.order = {}                                           # {trade no: the engine's place of each of our leg places} where they differ (keep_places)
         self.unwatched = []                                       # open legs whose contract is not streamed (their stops cannot be watched)
         self.day_stop = None                                      # the day's max loss reached: no new trades today
         self.day_stop_why = None                                  # … in words (the run page)
@@ -423,6 +458,11 @@ class Deployment:
         if not ds:
             raise mkt_mod.NoData(f"No stored {self.idx} data before today")
         self.last_stored = ds[-1]
+        if hours.DELTA and 1 < (self.today - ds[-1]).days <= deltaday.MOST + 1:        # (the day that ended at 17:30 is not in the files yet)
+            self.last_stored = self.today - timedelta(days=1)
+            key = (self.idx, self.s["warmup"]["days"], self.last_stored)
+            self.hkey = key
+            return hist(key, lambda: deltaday.market(self.idx, ds[-1], self.last_stored, ds[-1], warm=self.s["warmup"]["days"], history=engine.HISTORY))
         key = (self.idx, self.s["warmup"]["days"], ds[-1])
         self.hkey = key
         return hist(key, lambda: mkt_mod.Market(self.idx, ds[-1], ds[-1], warm=self.s["warmup"]["days"], history=engine.HISTORY))
@@ -440,13 +480,24 @@ class Deployment:
     def _stored_to(idx):
         from ..blocks import trading_days
         ds = [d if isinstance(d, date) else date.fromisoformat(str(d)) for d in trading_days(idx)]
+        if hours.DELTA and ds and max(ds) >= hours.day() - timedelta(days=deltaday.MOST + 1):       # (the days after it are added: _other)
+            return max(max(ds), hours.day() - timedelta(days=1))
         return max(ds) if ds else date.min
+
+    def _other(self, sc):
+        """a pair's other script over this quant's history"""
+        a, b = self.hist.days[0], self.last_stored
+        if hours.DELTA:
+            from ..blocks import trading_days
+            s = max((d for d in (x if isinstance(x, date) else date.fromisoformat(str(x)) for x in trading_days(sc)) if d <= b), default=b)
+            return deltaday.market(sc, a, b, s)
+        return mkt_mod.Market(sc, a, b)
 
     def _market(self, t):
         m = today_market(self.hist, self, self.hub, self.today, t, self.lots, self.peek_on)
         for sc, f in self.others.items():                         # a pair: the other script's history + today, on this run's days
             key = (sc, "pair", self.hist.days[0], self.last_stored)
-            om = today_market(hist(key, lambda: mkt_mod.Market(sc, self.hist.days[0], self.last_stored)), f, self.hub, self.today, t, self.lots,
+            om = today_market(hist(key, lambda: self._other(sc)), f, self.hub, self.today, t, self.lots,
                               self.peek_on)
             pos = {d: j for j, d in enumerate(om.days)}
             m._others[sc] = (om, np.array([pos.get(d, -1) for d in m.days]))
@@ -474,6 +525,8 @@ class Deployment:
         """today's stored tick events (live_events kind "tick") → the replay's input"""
         for r in rows:
             d = r["detail"]
+            if int(d["kind"]) != 1 and d.get("ts"):
+                self._left_at((int(d["tno"]), int(d["k"])), d["ts"])
             self.ticks.setdefault((int(d["tno"]), int(d["k"])), []).append(
                 (int(d["u"]), int(d["kind"]), float(d["price"]), float("nan") if d.get("sl") is None else float(d["sl"]), float(d["best"]),
                  int(d["trails"])))
@@ -487,15 +540,16 @@ class Deployment:
             if a is None:
                 continue
             kind, px, sl, best, trails = int(r[2]), float(r[4]), float(r[5]), float(r[6]), int(r[7])
-            u = max(int(r[8]) % 1440 - self.open_min, a["em"])
+            u = max(self.hub.at(self.mkt, r[8]), a["em"])
             self.ticks.setdefault((tno, k), []).append((u, kind, px, sl, best, trails))
             det = {"tno": tno, "k": k, "u": u, "kind": kind, "price": px, "sl": None if sl != sl else sl, "best": best, "trails": trails,
                    "ts": int(r[3])}
             out.append(("tick", det))
             if kind in (2, 4):
+                self._left_at((tno, k), int(r[3]))
                 a["live"] = False
                 why = ("trailing stop loss" if trails else "stop loss") if kind == 2 else "take profit"
-                e = ("out", tno, k, u, round(px * (1 - a["dir"] * self.slip), 4), why)
+                e = ("out", tno, k, u, round(px * (1 - a["dir"] * self.slip), hours.DEC), why)
                 self.seen[ekey(e)] = eprice(e)
                 out.append(("paper_out", {"e": list(e), "tick": True}))
         return out
@@ -518,10 +572,14 @@ class Deployment:
         D, N = len(run.mk.days) - 1, run.N
         rows, armed, unw = [], {}, []
         for tno, tr in run._trs.items():
+            # 2027-01-01 (world case 10100644): paused = no new TRADE (as in _step_on). A leg that came into an open trade after the pause (a re-entry, an
+            # adjustment) was sent to the broker, but dropped here: its target and trailing stop were watched by nobody
+            if hold is not None and bool(tr["legs"]) and min(L["eg"] for L in tr["legs"]) - D * N > hold + 1:
+                continue
             for k, L in enumerate(tr["legs"]):
                 em = L["eg"] - D * N                              # its entry minute today (negative: carried overnight)
                 closed = L["xg"] is not None and L["xg"] <= D * N + t + 1
-                if L["eg"] > D * N + t + 1 or closed or (hold is not None and em > hold + 1):
+                if L["eg"] > D * N + t + 1 or closed:
                     continue
                 tg = L.get("trail") or {}
                 if L["sl"] is None and L["tp"] is None and not tg:
@@ -598,12 +656,12 @@ class Deployment:
             for e in self.ticks.get((0, k), ()):
                 if e[1] == 1:
                     L["sl"], L["best"], L["trails"] = e[3], e[4], e[5]
-                elif e[1] in (2, 4):
+                elif e[1] != 1:
                     L["xg"] = -1
             if (0, k) in out or (ex is not None and (ex.real.get((0, k)) or {}).get("state") != "open"):
                 L["xg"] = -1
             legs.append(L)
-        N = 375 if self.mkt == "NSE" else 895
+        N = hours.MINUTES[self.mkt]
         return self.arm(SimpleNamespace(mk=SimpleNamespace(days=[self.today]), N=N, _trs={0: {"legs": legs}}), 0, None, {})
 
     def disarm(self):
@@ -621,7 +679,7 @@ class Deployment:
             return True
         with self.hub.lock:
             last = self.hub.bars.last(2)[self.spot_i]
-        return last[2] > 0 and time.time() - last[2] / 1000 < 120
+        return bool(last[2] > 0 and time.time() - last[2] / 1000 < 120)
 
     def ever_priced(self):
         """has this deployment's price line had any tick today? (none = the market is closed today — not a feed failure)"""
@@ -698,13 +756,56 @@ class Deployment:
             st["carry_day"] = self.today.isoformat()
         return st
 
+    def keep_places(self, run, trades, mk, t):
+        """2026-12-31 (world case 10060152): a leg is known by its place in the trade (the orders, the stops, the watcher's events). An adjustment's leg sent at
+        :59 had place 2; when a stop was touched in that minute's last second, the finished candle's run had the re-entry at place 2 and the adjustment's
+        leg at place 3 — the same leg was sold a second time. The legs decided at :59 therefore keep the first places among the legs of their minute, in
+        the :59 run and in every later one. The run's lists are put in this order → {trade no: [the engine's place of our place 0, 1 …]} (only where changed)"""
+        g0, soon, out, by = (len(mk.days) - 1) * mk.N, set(), {}, {tr["no"]: tr for tr in trades}
+        if self.peek_on:
+            soon = {L.get("no", 1) for tr in run._trs.values() for L in tr["legs"] if L.get("eg") == g0 + t + 1 and not L.get("re")} - own_reading(self.s)
+        for tno, tr in run._trs.items():
+            legs = tr["legs"]
+
+            def later(k):
+                L = legs[k]
+                em = (L.get("eg") if L.get("eg") is not None else -1) - g0
+                return bool(L.get("re")) or not ((em, L.get("no", 1)) in self.pins["ref"] or (em == t + 1 and L.get("no", 1) in soon))
+            idx, k = [], 0
+            while k < len(legs):
+                e = k
+                while e < len(legs) and legs[e].get("eg") == legs[k].get("eg"):
+                    e += 1
+                idx += sorted(range(k, e), key=later) if e - k > 1 and not legs[k].get("carried") else range(k, e)
+                k = e
+            if idx != list(range(len(legs))):
+                out[tno] = idx
+                legs[:] = [legs[x] for x in idx]
+                rec = (by.get(tno) or {}).get("legs")
+                if rec is not None and len(rec) == len(idx):
+                    rec[:] = [rec[x] for x in idx]
+        return out
+
+    def ticks_of(self):
+        """the watcher's events by the engine's own places"""
+        return {(tno, self.order[tno][k] if tno in self.order and k < len(self.order[tno]) else k): list(v) for (tno, k), v in self.ticks.items()}
+
     def _run(self, t, mk):
+        """run_once, with the watcher's events at the legs they belong to (a leg's place is known only from a run: after a restart once more)"""
+        for _ in range(4):
+            sent = self.ticks_of()
+            got = self.run_once(t, mk, sent)
+            self.order = got[3]
+            if self.ticks_of() == sent:
+                break
+        return got
+
+    def run_once(self, t, mk, live):
         """the engine on the day up to minute t (shared in the minute by deployments of the same strategy, lots, ticks and :59 decisions)
-        → [run, trades, checklist]"""
+        → [run, trades, checklist, the legs' places]"""
         b = new_minute(self.mkt, t, self.peek_on)
         if self.void_q:
             self.apply_voids()
-        live = {key: list(v) for key, v in self.ticks.items()}
         if getattr(self, "skey", None) is None:
             self.skey = json.dumps([{k: v for k, v in self.s.items() if k != "name"}, self.lot, self.hkey], sort_keys=True, default=str)
         pins = None
@@ -725,7 +826,7 @@ class Deployment:
                 from ..engine import indicators
                 if hasattr(indicators, "clear_reuse"):            # its reuse keeps candles per source array — a new array every minute here
                     indicators.clear_reuse()
-            got = b["run"][rkey] = [run, trades, None]
+            got = b["run"][rkey] = [run, trades, None, self.keep_places(run, trades, mk, t)]
         return got
 
     def peek(self, t, hold=None):
@@ -739,7 +840,7 @@ class Deployment:
         self.peek_on = True
         try:
             mk = self.market(t)
-            run, trades, _ = self._run(t, mk)
+            run, trades = self._run(t, mk)[:2]
         finally:
             self.peek_on = False
         c, refs, new = decided_at59(self.s, run, trades, len(mk.days) - 1, mk.N, t)
@@ -804,17 +905,109 @@ class Deployment:
     def square_leg(self, tno, k, px):
         """owner 2026-12-14 ("a square off button for each leg"): one leg closed now at px — the engine closes it there on its next step (live
         event kind 5, "squared off by you": never re-entered), its stop watcher row is dropped (nothing more fires for it) → the rows to store"""
-        from .hours import now_ist
-        n = now_ist()
-        u = n.hour * 60 + n.minute - self.open_min
+        u = hours.place(self.mkt)
         det, d = self._closed_at(tno, k, u, px)
-        e = ("out", tno, k, u, round(float(px) * (1 - d * self.slip), 4), "squared off by you")
+        e = ("out", tno, k, u, round(float(px) * (1 - d * self.slip), hours.DEC), "squared off by you")
         self.seen[ekey(e)] = eprice(e)
         rows = [("tick", det), ("paper_out", {"e": list(e), "tick": True, "by": "you"})]
         self.hub.watch_put(self.id, [x["row"] for x in self.armed.values() if x.get("live", True) and x.get("row")])
         return rows
 
-    def _closed_at(self, tno, k, u, px):
+    def _left_at(self, at, ts):
+        """when a leg went out on a live price (seconds of the clock; the feed's own times are in ms)"""
+        ts = float(ts)
+        self.__dict__.setdefault("left", {}).setdefault(at, ts / 1000 if ts > 1e11 else ts)
+
+    def _out_since(self, tno, k, L):
+        """the second this leg of today went out, None = still held (or out on an earlier day: the minute's step reads that)"""
+        N, D = self.last_run.N, len(self.last_run.mk.days) - 1
+        day0 = self.today_min0 * 60 - 19800
+        ev = [e for e in self.ticks.get((tno, k), ()) if e[1] != 1]
+        if ev:
+            return self.__dict__.get("left", {}).get((tno, k)) or float(day0 + (self.open_min + ev[0][0] + 1) * 60)
+        g = None if L.get("xg") is None else L["xg"] - D * N
+        if g is None or g < 0 or g > self.last_t + 1 or not any(e[0] == "out" and e[1] == tno and e[2] == k for e in self.seen):
+            return None
+        return float(day0 + (self.open_min + g) * 60)
+
+    def linked(self, now=None):
+        """links_of's adjustments, asked four times a second: another leg is out (and the minutes to wait are over) → their legs are closed now,
+        at the live price. Before, they waited for the minute's close: up to 60 seconds with one leg alone. The engine is told by a tick event
+        (kind 10 + the adjustment's place), so its later steps and a restart agree → the rows to store and act on"""
+        if self.__dict__.get("links") is None:
+            self.links = links_of(self.s)
+        if not self.links or self.last_run is None or self.why or not self._lock().acquire(blocking=False):
+            return []
+        try:
+            return self._linked(time.time() if now is None else now)
+        finally:
+            self._lock().release()
+
+    def _linked(self, now):
+        ex, out = getattr(self, "exec", None), []
+        if ex is not None and getattr(ex, "unread", False):       # what is held is not known yet
+            return out
+        inn = {(e[1], e[2]) for e in self.seen if e[0] == "in"}
+        for tno, tr in self.last_run._trs.items():
+            rules, legs = self.links.get(tr["ci"]), tr["legs"]
+            if not rules or len(legs) < 2:
+                continue
+            used = {e[1] - 10 for k in range(len(legs)) for e in self.ticks.get((tno, k), ()) if e[1] >= 10}
+            mine = [k for k, L in enumerate(legs) if (tno, k) in inn or L.get("carried")]
+            by = {legs[k].get("no", k + 1): k for k in mine}      # (a leg that entered again: its newest place)
+            since = {k: self._out_since(tno, k, legs[k]) for k in mine}
+
+            def true(t):
+                k = by.get(t["left"]["leg"])
+                if k is None:
+                    return False
+                at, f = since[k], t["left"]["field"]
+                if f == "since_exit":
+                    return at is not None and (now - at > t["right"]["num"] * 60 if t["op"] == "above" else now - at >= t["right"]["num"] * 60)
+                v = at is not None
+                if v and f != "exited":
+                    won = self._won(tno, k, legs[k])
+                    if won is None:                               # (not known: the minute's step decides)
+                        return False
+                    v = won > 0 if f == "exited_profit" else won < 0
+                return v if t["op"] == "is_true" else not v
+            for n, a in rules:
+                if n in used or (n < len(tr.get("done") or ()) and tr["done"][n]):
+                    continue
+                v = False
+                for j, t in enumerate(a["when"]["terms"]):        # left to right, as the engine
+                    x = true(t)
+                    v = x if j == 0 else (v and x) if a["when"]["joins"][j - 1] == "AND" else (v or x)
+                if not v:
+                    continue
+                for x in a["actions"]:
+                    k = by.get(x["leg"])
+                    L = legs[k] if k is not None else None
+                    if L is None or since[k] is not None or (L.get("xg") is not None and L["xg"] < (len(self.last_run.mk.days) - 1) * self.last_run.N):
+                        continue
+                    if ex is not None and (ex.real.get((tno, k)) or {}).get("state") != "open":
+                        continue                                  # (its order is still on the way: asked again in a moment)
+                    px = self.leg_price(tno, k)
+                    if px is None:                                # (no live price: the minute's step closes it, as before)
+                        continue
+                    u = int(now - (self.today_min0 * 60 - 19800)) // 60 - self.open_min
+                    det, d = self._closed_at(tno, k, u, px, 10 + n)
+                    det["why"] = a["name"]
+                    since[k] = now
+                    e = ("out", tno, k, u, round(px * (1 - d * self.slip), hours.DEC), a["name"])
+                    self.seen[ekey(e)] = eprice(e)
+                    out += [("tick", det), ("paper_out", {"e": list(e), "tick": True})]
+        if out:
+            self.hub.watch_put(self.id, [x["row"] for x in self.armed.values() if x.get("live", True) and x.get("row")])
+        return out
+
+    def _won(self, tno, k, L):
+        """a leg that is out: its profit's sign (> 0 profit, < 0 loss), None = not known"""
+        px = next((e[2] for e in self.ticks.get((tno, k), ()) if e[1] != 1), None)
+        px = L.get("exit") if px is None else px
+        return None if px is None or px != px else (float(px) * (1 - L["dir"] * self.slip) - float(L["entry"])) * L["dir"]
+
+    def _closed_at(self, tno, k, u, px, kind=5):
         """a leg closed by the owner (or by Stop / the day's max loss) in minute u at px: the engine's tick event 5 — without it the engine goes on
         with the trade → (the event to store, the leg's direction)"""
         a = self.armed.pop((tno, k), None)
@@ -824,8 +1017,9 @@ class Deployment:
         if a is not None:
             best, trails = float(a["row"][11]), int(a["row"][12])
         d = int(L.get("dir") or (a or {}).get("dir") or 1)
-        self.ticks.setdefault((tno, k), []).append((u, 5, float(px), float("nan"), best, trails))
-        det = {"tno": tno, "k": k, "u": u, "kind": 5, "price": float(px), "sl": None, "best": best, "trails": trails, "ts": int(time.time())}
+        self.ticks.setdefault((tno, k), []).append((u, kind, float(px), float("nan"), best, trails))
+        self._left_at((tno, k), time.time())
+        det = {"tno": tno, "k": k, "u": u, "kind": kind, "price": float(px), "sl": None, "best": best, "trails": trails, "ts": int(time.time())}
         return det, d
 
     def leg_price(self, tno, k):
@@ -862,7 +1056,7 @@ class Deployment:
 
     def _finish(self, t, hold, stop, mk, run, trades, new, check, rows, now_state):
         op = self.open_min
-        now = f"{(t + op) // 60:02d}:{(t + op) % 60:02d}"
+        now = f"{(t + op) // 60 % 24:02d}:{(t + op) % 60:02d}"
         with self.hub.lock:
             last = self.hub.bars.last(2)
         shown, realized, mtm = [], 0.0, 0.0
@@ -909,7 +1103,7 @@ class Deployment:
                             # squared-off trade came back on the run page when the price recovered
                             x.update(exit=p, exit_time=now, reason="squared off by you", pnl=x["mtm"], ltp=None)
                             rows.append(("tick", self._closed_at(tr["no"], k, t + 1, p)[0]))
-                            new.append(("out", tr["no"], k, t + 1, round(p, 4), "squared off by you"))
+                            new.append(("out", tr["no"], k, t + 1, round(p, hours.DEC), "squared off by you"))
                             realized += x["mtm"]
                             x["mtm"] = None
                         else:
@@ -932,11 +1126,11 @@ class Deployment:
         else:
             self.arm(run, t, hold, now_state)
         self.seen.update((ekey(e), eprice(e)) for e in new)
-        feeds = {v: (self.hub.health.get(v) or {}).get("status") for v in ("fyers", "dhan")}
+        feeds = {v: f["status"] for v, f in self.hub.feed.items() if not resting(f)}
         sp = None
         if self.spot_i is not None and last[self.spot_i][0] == last[self.spot_i][0]:
-            sp = round(float(last[self.spot_i][0]), 2)
-        fu = round(float(last[self.fut_i][0]), 2) if self.fut_i is not None and last[self.fut_i][0] == last[self.fut_i][0] else None
+            sp = round(float(last[self.spot_i][0]), 8 if hours.DELTA else 2)
+        fu = round(float(last[self.fut_i][0]), 8 if hours.DELTA else 2) if self.fut_i is not None and last[self.fut_i][0] == last[self.fut_i][0] else None
         return {"minute": t, "time": now, "stored_to": self.last_stored.isoformat(), "held": hold is not None,
                 "new": [list(e) for e in new], "trades": shown, "checklist": check, "realized": round(realized, 2), "mtm": round(mtm, 2),
                 "pnl": round(realized + mtm, 2), "open": sum(1 for x in shown if x["open"]), "count": sum(1 for x in shown if not x.get("failed")),
@@ -964,6 +1158,12 @@ class Deployment:
             self.hub.watch_put(self.id, rows)
 
 
+def own_reading(s):
+    """the numbers of the legs opened by an adjustment that reads a leg's own numbers (its P&L, its price …)"""
+    from ..engine.sim import reads_legs
+    return {x["no"] for c in s["cases"] for a in c.get("adjustments") or [] if reads_legs(a["when"]) for x in a["actions"] if x["do"] == "open"}
+
+
 def decided_at59(s, run, trades, D, N, t):
     """the :59 run (minute t running) → what it decided at t: (the entry / opening-adjustment conditions {"e": {case: [v, v_nc]}, "a": {case:
     {adj: [v, v_nc]}}}, the legs entered at t + 1 {(t + 1, leg no): (ref, price)}, their "in" events) — a re-entry, an exit, a stop: not here"""
@@ -977,10 +1177,12 @@ def decided_at59(s, run, trades, D, N, t):
             if run.adj[ci][k] is not None and any(x["do"] == "open" for x in a["actions"]):
                 v = bool(run.adj[ci][k][g])
                 c["a"].setdefault(ci, {})[k] = [v, bool(run.adj_nc[ci][k][g]) if run.adj_nc[ci][k] is not None else v]
-    refs, take = {}, set()
+    # 2026-12-31: an adjustment that reads a leg's own numbers waits for the finished candle — its answer at :59 can change in the last second, and then
+    # the leg sent was in no later run (nobody would have closed it)
+    refs, take, own = {}, set(), own_reading(s)
     for tno, tr in run._trs.items():
         for k, L in enumerate(tr["legs"]):
-            if L.get("eg") == g + 1 and not L.get("re") and L.get("ref") is not None:
+            if L.get("eg") == g + 1 and not L.get("re") and L.get("no", 1) not in own and L.get("ref") is not None:
                 refs[(t + 1, L.get("no", 1))] = (list(L["ref"]), float(L["entry"]))
                 take.add((tno, k))
     new = [e for e in engine.events(trades, upto=t + 1) if e[0] == "in" and e[3] == t + 1 and (e[1], e[2]) in take]
@@ -995,12 +1197,11 @@ def _num(run, o, u):
         v = float(run.operand(o)[u])
     except Exception:                                            # noqa: BLE001
         return None
-    return None if v != v else round(v, 4)
+    return None if v != v else round(v, hours.DEC)
 
 
 def session_minute(mkt, now=None):
-    n = now or datetime.now(fy.IST)
-    return n.hour * 60 + n.minute - (555 if mkt == "NSE" else 540)
+    return hours.place(mkt, now)
 
 
 DEPS = {}        # the running deployments of this process (the live service) — read by its /leg_minutes (a trade's chart today)
@@ -1024,7 +1225,8 @@ def rolled(st, held, today):
         if no is None:                                            # no trade held over the night, but an exit that waits (decided on the session's
             own = list({x["k"]: x for x in reversed(legs) if x.get("due")}.values())          # last close, or the account on hold): out at the open
         start = [{**x, "tno": 0} for x in own]
-        h = {"day": day, "start": start, "legs": start, "left": (held.get("left") or []) + [x for x in legs if x not in own]}
+        h = {"day": day, "start": start, "legs": start, "left": (held.get("left") or []) + [x for x in legs if x not in own],
+             **({"acc": held["acc"]} if held.get("acc") else {})}
         if held.get("unknown") and carry:
             h["unknown"] = True
     return patch, h
@@ -1079,6 +1281,7 @@ async def run(hub, stop, pool):
     from . import hours
     from .later import forever, spawn, writer
     deps, failed, db = DEPS, {}, writer(pool)
+    moving, inside = set(), set()                                 # quants changing their broker account now (move_account) · built or stepping this moment
     known = {"rows": []}                                          # the deployments as last read: the minutes go on with them while the database is away
 
     async def ask(fn, secs=8.0):
@@ -1089,11 +1292,11 @@ async def run(hub, stop, pool):
         return await asyncio.wait_for(asyncio.to_thread(go), secs)
 
     def boot(c):
-        c.execute("UPDATE live_commands SET status = 'failed', done_at = now(), result = 'Lens Live was restarted while it worked on this — look at the leg, "
-                  "then ask again' WHERE status = 'working'")
+        c.execute("UPDATE live_commands SET status = 'failed', done_at = now(), result = 'Lens Live was restarted while it worked on this — look at it again, "
+                  f"then ask again if it was not done' WHERE status = 'working' AND dep_id IN (SELECT id FROM live_deployments WHERE {MINE})")
     db.put(lambda c: c.execute(SCHEMA))
     db.put(boot)
-    db.put(lambda c: c.execute("UPDATE live_deployments SET ready_at = NULL WHERE ready_at IS NOT NULL"))   # a fresh start: "Starting" until built again
+    db.put(lambda c: c.execute(f"UPDATE live_deployments SET ready_at = NULL WHERE ready_at IS NOT NULL AND {MINE}"))   # a fresh start: "Starting" until built again
 
     async def watch():
         """the watcher's exits → the log at once (and kept for the next step's replay)"""
@@ -1110,6 +1313,11 @@ async def run(hub, stop, pool):
                             todo.append((k, d.today, rows))
                             if getattr(d, "exec", None) is not None:
                                 d.exec.go(d.exec.on_ticks(rows))
+                    rows = d.linked()                             # "when leg 1 is out, close leg 2": this second, not at the minute's close
+                    if rows:
+                        todo.append((k, d.today, rows))
+                        if getattr(d, "exec", None) is not None:
+                            d.exec.go(d.exec.on_ticks(rows))
                 for x in todo:                                    # (written behind: a slow database never keeps a touched stop waiting)
                     db.put(lambda c, x=x: save_rows(c, *x))
             except Exception:                                    # noqa: BLE001
@@ -1158,7 +1366,7 @@ async def run(hub, stop, pool):
         """one phase of minute m0 (see minutes)"""
         t0 = time.time()
         when = datetime.fromtimestamp(m0 + 30, fy.IST)              # the minute deciding (closing at m0 + 60)
-        today = when.date()
+        today = hours.day(when)
         if ph == "peek":
             await peek_all(when, today, t0)
             return
@@ -1175,13 +1383,15 @@ async def run(hub, stop, pool):
             await db.flush(5)
         try:
             rows = known["rows"] = await ask(lambda c: c.execute("SELECT * FROM live_deployments WHERE status IN ('running', 'paused', 'stopping') AND mode IN "
-                                                                 "('paper', 'live')").fetchall(), 8.0 if ph == "prep" else 2.0)
+                                                                 "('paper', 'live') AND " + MINE).fetchall(), 8.0 if ph == "prep" else 2.0)
         except Exception as e:                                    # noqa: BLE001 — the database is away: this minute with what is known
             print(f"deployments not read ({type(e).__name__}) — going on with the last ones known", flush=True)
             rows = known["rows"]
         want = {r["id"]: r for r in rows}
         handed = {}
         for k in list(deps):
+            if k in moving:
+                continue
             if (k not in want or deps[k].row["updated_at"] != want[k]["updated_at"] or deps[k].today != today
                     or (deps[k].gap and time.time() - deps[k].built > 300)):
                 ex = getattr(deps[k], "exec", None)
@@ -1192,6 +1402,8 @@ async def run(hub, stop, pool):
                     if time.time() - since < 900:
                         continue
                 d = deps.pop(k)
+                if k in want and ex is not None and d.row["mode"] == "live" and want[k]["account_id"] != d.row["account_id"]:
+                    ex.release()                                  # its account was changed in the database (the API while this service did not answer)
                 rows_ = d.absorb(hub.wq.pop(k, None) or [])       # its events not taken yet are logged by it (it knows the legs)
                 if rows_:
                     db.put(lambda c, x=(k, d.today, rows_): save_rows(c, *x))
@@ -1208,16 +1420,17 @@ async def run(hub, stop, pool):
                     handed[k] = d.armed                           # rebuilt in the day (a pause …): the new one knows the watched legs
         for k, r in want.items():
             # (one that holds a position is tried again every minute, the others every two)
-            if k not in deps and failed.get(k, 0) < time.time() - (25 if (r.get("held") or {}).get("legs") else 110):
+            if k not in deps and k not in moving and failed.get(k, 0) < time.time() - (25 if (r.get("held") or {}).get("legs") else 110):
                 if handed.get(k):                                 # its stop watcher goes on until the new one has taken over
                     hub.watch_put(k, [a["row"] for a in handed[k].values() if a.get("live", True) and a.get("row")])
+                inside.add(k)
                 try:
                     if not await db.flush(10):
                         raise RuntimeError("the database does not answer")
 
                     def build(r=r, k=k):
                         with pool.connection() as c:              # (its row as it is NOW: what was just stored is in it)
-                            r.update(c.execute("SELECT state, held FROM live_deployments WHERE id = %s", (k,)).fetchone() or {})
+                            r.update(c.execute("SELECT * FROM live_deployments WHERE id = %s", (k,)).fetchone() or {})      # (its account too)
                             roll_day(c, r, today)
                         with pool.connection() as c:
                             d = Deployment(r, hub, c)
@@ -1261,6 +1474,8 @@ async def run(hub, stop, pool):
                         from . import notify
                         notify.send(f"{r['name']} #{k} could not start and HOLDS a position ({', '.join(x['tsym'] for x in r['held']['legs'])}) — Lens tries "
                                     f"again every minute; until then watch it at the broker: {type(e).__name__}: {e}"[:400], key=f"build:{k}", uid=r.get("user_id"))
+                finally:
+                    inside.discard(k)
         for dk in desks.values():                                 # every quant's legs are known: the account's positions may be compared with them
             dk.ready = True
         if ph == "prep":
@@ -1272,11 +1487,11 @@ async def run(hub, stop, pool):
         if want is None:                                          # (a second after the minute's own reading)
             want = {r["id"]: r for r in known["rows"] if r["status"] == "running"}
         for k, d in list(deps.items()):
-            if k not in want or (ph == "late" and entry_at(d) != "01"):
+            if k not in want or (ph == "late" and entry_at(d) != "01") or k in moving or deps.get(k) is not d:
                 continue
             r = want[k]
             t = session_minute(d.mkt, when)
-            N = 375 if d.mkt == "NSE" else 895
+            N = hours.MINUTES[d.mkt]
             stopping = r["status"] == "stopping"
             if not hours.in_session(d.mkt, when) or not 0 <= t < N:
                 held = bool((r.get("state") or {}).get("carry")) and d.s["options"].get("positional")
@@ -1292,6 +1507,7 @@ async def run(hub, stop, pool):
                                                     "AND status = 'stopping'", (k,)))
                 continue
             hold = r["hold_minute"] if r["hold_day"] == today else (-1 if r["status"] == "paused" else None)
+            inside.add(k)
             try:
                 st = await asyncio.to_thread(d.step, t, hold, stopping, ph == "close" and entry_at(d) == "01")
             except Exception as e:                               # noqa: BLE001
@@ -1301,6 +1517,8 @@ async def run(hub, stop, pool):
                 notify.send(f"{r['name']} #{k} could not take its step: {st['error']}", key=f"step:{k}", uid=r.get("user_id"))
                 notify.inbox(r.get("user_id"), "safety", "step", f"{r['name']}: could not take its step", {"text": st["error"]}, {"dep": k},
                              key=f"step-{k}-{today}", sev="warn")
+            finally:
+                inside.discard(k)                                 # (its orders and its saving below start in the same moment: no await in between)
             ex = getattr(d, "exec", None)
             # Stop is finished when nothing is held any more (an exit still working or waiting is not forgotten: 2026-12-26) — asked before this step's
             # own orders start (they count as working), and never in a step that has some
@@ -1318,22 +1536,25 @@ async def run(hub, stop, pool):
         """xx:59: the "59" deployments' new entries on the running candle — sent at once, then their :59 decisions written"""
         try:                                                      # (paused a moment ago = no entry; the database away = as known at :45)
             want = {r["id"]: r for r in await ask(lambda c: c.execute("SELECT id, status, hold_day, hold_minute FROM live_deployments WHERE status = 'running' "
-                                                                      "AND mode IN ('paper', 'live')").fetchall(), 0.7)}
+                                                                      "AND mode IN ('paper', 'live') AND " + MINE).fetchall(), 0.7)}
         except Exception:                                        # noqa: BLE001
             want = {r["id"]: r for r in known["rows"] if r["status"] == "running"}
         for k, d in list(deps.items()):
-            if k not in want or entry_at(d) != "59" or d.today != today:
+            if k not in want or entry_at(d) != "59" or d.today != today or k in moving or deps.get(k) is not d:
                 continue
             r = want[k]
             t = session_minute(d.mkt, when)
-            if not hours.in_session(d.mkt, when) or not 0 <= t < (375 if d.mkt == "NSE" else 895) - 1:
+            if not hours.in_session(d.mkt, when) or not 0 <= t < hours.MINUTES[d.mkt] - 1:
                 continue
             hold = r["hold_minute"] if r["hold_day"] == today else None
+            inside.add(k)
             try:
                 st, rows = await asyncio.to_thread(d.peek, t, hold)
             except Exception:                                    # noqa: BLE001 — the entry then comes at :00 on the finished candle
                 traceback.print_exc()
                 continue
+            finally:
+                inside.discard(k)
             if st is None:
                 continue
             ex = getattr(d, "exec", None)
@@ -1347,7 +1568,7 @@ async def run(hub, stop, pool):
 
     def trading(exch, grace=0):
         """is this exchange trading now (or closed less than `grace` minutes ago)? A weekday without one price today = a holiday"""
-        m = "MCX" if exch == "MCX" else "NSE"
+        m = hours.of_exch(exch)
         n = hours.now_ist()
         if not hours.in_session(m, n) and not hours.in_session(m, n - timedelta(minutes=grace)):
             return False
@@ -1359,11 +1580,125 @@ async def run(hub, stop, pool):
             priced[m] = (time.time(), yes)
         return yes
 
+    def open_desk(acc, shadow, dkey):
+        """the order desk of an account (or a shadow quant's private one), started"""
+        from . import accounts
+        from .orders import Desk
+        aid = acc["id"]
+        if shadow:
+            from .brokers.sim import Shadow
+
+            def tsym_ltp(tsym):
+                if hours.DELTA:
+                    i = next((x["i"] for x in hub.inst if x.get("symbol") == tsym and x["kind"] != "INDEX"), None)
+                    with hub.lock:
+                        v = hub.bars.last(2)[i][0] if i is not None else float("nan")
+                    return None if v != v else float(v)
+                with pool.connection() as c4:
+                    row = c4.execute(f"SELECT fyers FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND "
+                                     f"{'shoonya' if acc['broker'] == 'shoonya' else 'flattrade'} = %s", (tsym,)).fetchone()
+                i = hub.by_fyers.get(row["fyers"]) if row else None
+                if i is None:
+                    return None
+                with hub.lock:
+                    v = hub.bars.last(2)[i][0]
+                return None if v != v else float(v)
+            n = Shadow(tsym_ltp)
+        else:
+            n = accounts.broker_of(acc)
+
+        def ltp(con):
+            if con.inst is None:
+                return None
+            with hub.lock:
+                v = hub.bars.last(2)[con.inst][0]
+            return None if v != v else float(v)
+
+        def age(con):
+            if con.inst is None:
+                return None
+            with hub.lock:
+                at = hub.bars.last(2)[con.inst][2]
+            return time.time() - at / 1000 if at > 0 else None
+
+        def on_event(kind, det):
+            tag = str(det.get("key") or det.get("tag") or "")
+            if kind == "alert":
+                from . import notify
+                notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}", uid=acc.get("user_id"))
+            dep = int(tag.split(":")[0]) if tag.split(":")[0].isdigit() else None
+            row = (dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str))
+            q = f"INSERT INTO live_orders (day, account_id, dep_id, kind, tag, oid, detail) VALUES ('{hours.day()}', %s, %s, %s, %s, %s, %s::jsonb)"
+            # (2026-12-14: the account removed → still logged, without its id)
+            db.put(lambda c: c.execute(q, (aid,) + row), lambda c: c.execute(q, (None,) + row))
+
+        desk = Desk(n, ltp, on_event=on_event, relogin=None)   # 2026-12-14: never signs in again by itself
+        desk.aid, desk.shadow, desk.hours, desk.age = aid, shadow, trading, age
+        desk.clock = lambda exch: hours.in_session(hours.of_exch(exch))
+        desk.session_at = (acc.get("public") or {}).get("session_at")
+        if not shadow:
+            def on_halt(why, aid=aid, desk=desk):
+                x = (json.dumps({"halted": {"why": why, "at": datetime.now(fy.IST).isoformat(timespec="seconds")}}), aid)
+                desk.flag_seen = False                       # (guard_accounts: resumed only after this stop was seen in the database)
+                db.put(lambda c: c.execute("UPDATE live_accounts SET public = public || %s::jsonb WHERE id = %s", x))
+            desk.on_halt = on_halt
+
+            async def renew(old, aid=aid, desk=desk):
+                """the client's session has ended: did somebody sign in again (Lens's row has a newer one)? The page writes it a moment after
+                the broker made it — looked at for 4 seconds"""
+                for _ in range(9):
+                    if desk.b is not old:
+                        return True
+                    r = await ask(lambda c: c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone(), 3.0)
+                    pub = (r or {}).get("public") or {}
+                    if r and pub.get("session_at") != desk.session_at and "session" in (r.get("sealed") or {}) and r.get("status") == "connected":
+                        desk.b, desk.session_at = await asyncio.to_thread(accounts.broker_of, r), pub.get("session_at")
+                        return True
+                    await asyncio.sleep(0.5)
+                return False
+            desk.renew = renew
+            h = (acc.get("public") or {}).get("halted")
+            if h:
+                desk.halted = (h.get("why") if isinstance(h, dict) else str(h)) or "stopped"
+                desk.flag_seen = True
+
+        def on_protect(key, which, q, avg):
+            dd = deps.get(int(key.split(":")[0]))
+            if dd is not None and getattr(dd, "exec", None) is not None:
+                dd.exec.protect_filled(key, which, q, avg)
+        desk.on_protect = on_protect
+
+        def on_adopted(key, q):
+            dd = deps.get(int(key.split(":")[0]))
+            if dd is not None and getattr(dd, "exec", None) is not None:
+                dd.exec.adopted(key, q)
+        desk.on_adopted = on_adopted
+        desk.ready = False                                    # (until the other quants of this account are built too: minute())
+        desk.start()
+        desks[dkey] = desk
+
+    async def left_desks():
+        """after a restart: an account a quant moved away from today (swap.py) while it held a trade there has no quant any more, but the stop it left
+        there must still go once the owner has closed the position → its desk again, only to look after that"""
+        rows = await ask(lambda c: c.execute("SELECT DISTINCT ON (o.account_id, o.detail->>'key') o.account_id, o.detail, a.broker FROM live_orders o JOIN "
+                                             "live_accounts a ON a.id = o.account_id WHERE o.day = %s AND o.kind = 'exit' AND o.detail ? 'moved' AND a.broker "
+                                             + ("=" if hours.DELTA else "<>") + " 'delta'", (hours.day(),)).fetchall(), 10.0)
+        for r in rows:
+            aid, m = r["account_id"], r["detail"]
+            if aid not in desks:
+                acc = await ask(lambda c: c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone(), 10.0)
+                if acc is None or aid in desks:
+                    continue
+                open_desk(acc, False, aid)
+                if not await desks[aid].refresh_all():           # (its orders of before the restart: the whole book)
+                    desks[aid].__dict__["unread"] = True
+                desks[aid].ready = True
+            rel = desks[aid].__dict__.setdefault("released", {})
+            rel[m["tsym"]] = rel.get(m["tsym"], 0) + (int(m["closed"]) if m["side"] == "B" else -int(m["closed"]))
+
     async def live_exec(d, r):
         """the account's desk (one per account, started once) and the deployment's order layer"""
-        from . import accounts
         from .execute import Exec
-        from .orders import Desk
         aid = r["account_id"]
         acc = await ask(lambda c: c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone(), 35.0)
         if acc is None:                                          # 2026-12-26: the account removed under a running quant — said, not a crash
@@ -1376,96 +1711,15 @@ async def run(hub, stop, pool):
                 from . import notify
                 notify.send(f"{r['name']} #{d.id}: its broker account was removed from Lens while {legs} was still held — Lens cannot send anything for it: check "
                             "the broker and close it there", key=f"gone:{d.id}", every=6 * 3600, uid=r.get("user_id"))
+            elif {e[1:3] for e in d.seen if e[0] == "in"} - {e[1:3] for e in d.seen if e[0] == "out"}:              # 2026-12-31 (world case 30010427): bought in the second before a restart, the account removed meanwhile —
+                from . import notify                             # no record of what is held, and nothing was said
+                notify.send(f"{r['name']} #{d.id}: its broker account was removed from Lens after it entered a trade today — Lens cannot see whether something is still held: "
+                            "check the broker and close it there", key=f"gone:{d.id}", every=6 * 3600, uid=r.get("user_id"))
             return None
         shadow = bool((r.get("settings") or {}).get("shadow"))
         dkey = f"shadow:{r['id']}" if shadow else aid              # a shadow deployment has its own private book
         if dkey not in desks:
-            if shadow:
-                from .brokers.sim import Shadow
-
-                def tsym_ltp(tsym):
-                    with pool.connection() as c4:
-                        row = c4.execute(f"SELECT fyers FROM live_instruments WHERE day = (SELECT max(day) FROM live_instruments) AND "
-                                         f"{'shoonya' if acc['broker'] == 'shoonya' else 'flattrade'} = %s", (tsym,)).fetchone()
-                    i = hub.by_fyers.get(row["fyers"]) if row else None
-                    if i is None:
-                        return None
-                    with hub.lock:
-                        v = hub.bars.last(2)[i][0]
-                    return None if v != v else float(v)
-                n = Shadow(tsym_ltp)
-            else:
-                n = accounts.broker_of(acc)
-
-            def ltp(con):
-                if con.inst is None:
-                    return None
-                with hub.lock:
-                    v = hub.bars.last(2)[con.inst][0]
-                return None if v != v else float(v)
-
-            def age(con):
-                if con.inst is None:
-                    return None
-                with hub.lock:
-                    at = hub.bars.last(2)[con.inst][2]
-                return time.time() - at / 1000 if at > 0 else None
-
-            def on_event(kind, det):
-                tag = str(det.get("key") or det.get("tag") or "")
-                if kind == "alert":
-                    from . import notify
-                    notify.send(f"{acc['broker'].title()} {acc['client_id']}{' (shadow)' if shadow else ''}: {det.get('text')}", uid=acc.get("user_id"))
-                dep = int(tag.split(":")[0]) if tag.split(":")[0].isdigit() else None
-                row = (dep, kind, tag or None, det.get("oid"), json.dumps(det, default=str))
-                q = "INSERT INTO live_orders (account_id, dep_id, kind, tag, oid, detail) VALUES (%s, %s, %s, %s, %s, %s::jsonb)"
-                # (2026-12-14: the account removed → still logged, without its id)
-                db.put(lambda c: c.execute(q, (aid,) + row), lambda c: c.execute(q, (None,) + row))
-
-            desk = Desk(n, ltp, on_event=on_event, relogin=None)   # 2026-12-14: never signs in again by itself
-            desk.aid, desk.shadow, desk.hours, desk.age = aid, shadow, trading, age
-            desk.clock = lambda exch: hours.in_session("MCX" if exch == "MCX" else "NSE")
-            desk.session_at = (acc.get("public") or {}).get("session_at")
-            if not shadow:
-                def on_halt(why, aid=aid, desk=desk):
-                    x = (json.dumps({"halted": {"why": why, "at": datetime.now(fy.IST).isoformat(timespec="seconds")}}), aid)
-                    desk.flag_seen = False                       # (guard_accounts: resumed only after this stop was seen in the database)
-                    db.put(lambda c: c.execute("UPDATE live_accounts SET public = public || %s::jsonb WHERE id = %s", x))
-                desk.on_halt = on_halt
-
-                async def renew(old, aid=aid, desk=desk):
-                    """the client's session has ended: did somebody sign in again (Lens's row has a newer one)? The page writes it a moment after
-                    the broker made it — looked at for 4 seconds"""
-                    for _ in range(9):
-                        if desk.b is not old:
-                            return True
-                        r = await ask(lambda c: c.execute("SELECT * FROM live_accounts WHERE id = %s", (aid,)).fetchone(), 3.0)
-                        pub = (r or {}).get("public") or {}
-                        if r and pub.get("session_at") != desk.session_at and "session" in (r.get("sealed") or {}) and r.get("status") == "connected":
-                            desk.b, desk.session_at = await asyncio.to_thread(accounts.broker_of, r), pub.get("session_at")
-                            return True
-                        await asyncio.sleep(0.5)
-                    return False
-                desk.renew = renew
-                h = (acc.get("public") or {}).get("halted")
-                if h:
-                    desk.halted = (h.get("why") if isinstance(h, dict) else str(h)) or "stopped"
-                    desk.flag_seen = True
-
-            def on_protect(key, which, q, avg):
-                dd = deps.get(int(key.split(":")[0]))
-                if dd is not None and getattr(dd, "exec", None) is not None:
-                    dd.exec.protect_filled(key, which, q, avg)
-            desk.on_protect = on_protect
-
-            def on_adopted(key, q):
-                dd = deps.get(int(key.split(":")[0]))
-                if dd is not None and getattr(dd, "exec", None) is not None:
-                    dd.exec.adopted(key, q)
-            desk.on_adopted = on_adopted
-            desk.ready = False                                    # (until the other quants of this account are built too: minute())
-            desk.start()
-            desks[dkey] = desk
+            open_desk(acc, shadow, dkey)
         desks[dkey].use(d.id)                                    # 2026-12-17: the account's caps grow with the deployments on it
         return Exec(d, desks[dkey], pool, acc)
 
@@ -1473,10 +1727,16 @@ async def run(hub, stop, pool):
         """every 15 s: each account's positions at the broker vs what Lens holds there (only the symbols Lens trades) → an alert; and both
         feeds silent in the session → an alert"""
         from . import hours, notify
-        last = {}
+        last, left = {}, False
         quiet = [0.0, 0]                                         # [since when no prices, told the Inbox]
         while not stop.is_set():
             await asyncio.sleep(15)
+            if not left:
+                try:
+                    await left_desks()
+                    left = True
+                except Exception:                                # noqa: BLE001 — the database is away: at the next check
+                    traceback.print_exc()
             # 2026-12-11 (owner: "MCX is sometimes closed in the morning and opens only in the evening — handle it automatically"): per market
             # with deployments, in its session: not one price today since its open (15 min) = closed today (a holiday / MCX evening-only) →
             # ONE message a day, no alarm; prices that came and then stopped for 2 minutes = the feeds → the alert, every 10 minutes
@@ -1489,7 +1749,7 @@ async def run(hub, stop, pool):
                 idx = [i for i, mm in hub.mkt.items() if mm == m]
                 newest = float(np.nanmax(rec[idx])) / 1000 if idx else 0.0
                 nowm = hours.now_ist()
-                since_open = nowm.hour * 60 + nowm.minute - hours.OPEN[m]
+                since_open = hours.place(m, nowm)
                 if not newest:
                     if since_open >= 15:
                         notify.send(f"No {m} prices since the open ({since_open} min) — {m} looks closed today (a holiday"
@@ -1501,13 +1761,12 @@ async def run(hub, stop, pool):
                 elif time.time() - newest > 120:
                     if not quiet[0]:
                         quiet[0] = time.time()
-                    notify.send(f"No live {m} prices for {int(time.time() - newest) // 60} min from either feed — no decisions are being taken "
-                                f"(Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: {(hub.health.get('dhan') or {}).get('status')})", key=f"feeds-down-{m}")
+                    notify.send(f"No live {m} prices for {int(time.time() - newest) // 60} min from any vendor — no decisions are being taken "
+                                f"({feeds_say(hub)})", key=f"feeds-down-{m}")
                     if not quiet[1]:
                         quiet[1] = 1
-                        notify.inbox("admins", "system", "feeds", f"No live {m} prices from either feed", {"text": "No decisions are being taken "
-                                     f"until prices come back (Fyers: {(hub.health.get('fyers') or {}).get('status')}, Dhan: "
-                                     f"{(hub.health.get('dhan') or {}).get('status')})."}, key=f"feeds-down-{m}-{nowm.date()}", sev="alert")
+                        notify.inbox("admins", "system", "feeds", f"No live {m} prices from any vendor", {"text": "No decisions are being taken "
+                                     f"until prices come back ({feeds_say(hub)})."}, key=f"feeds-down-{m}-{nowm.date()}", sev="alert")
                 elif quiet[0]:
                     quiet[0] = 0.0
                     notify.send("Live prices are back", key="feeds-back")
@@ -1517,10 +1776,13 @@ async def run(hub, stop, pool):
                         x = (f"feeds-down-{m}-{nowm.date()}", f"Live {m} prices are back ✓", "back")
                         db.put(lambda c, x=x: _ib.resolve_admins(c, *x))
             for dk, desk in list(desks.items()):
+                if desk.__dict__.get("unread") and await desk.refresh_all():
+                    desk.unread = False
                 live = {L.c.exch for L in desk.legs.values() if desk.trading(L.c.exch)}
                 if not live:                                     # out of the session the position book says nothing (reset at night)
                     last.pop(dk, None)
-                    if desk.ready and desk._resting():           # (no leg here, but a stop of a deleted quant: case 46612)
+                    if desk.ready and (desk._resting() or desk.__dict__.get("released") or desk.__dict__.get("after")):      # (no leg here, but a stop of a deleted / moved quant: case 46612)
+                        await desk.refresh()                      # (nobody else reads this book now: it may have been filled meanwhile)
                         got, _ = await desk.read_positions()
                         if got is not None:
                             await desk.sweep(got)
@@ -1546,6 +1808,8 @@ async def run(hub, stop, pool):
                                 ex.closed_by_hand(gone)
                         res = await desk.reconcile({t: v for t, v in want.items()})
                 diff = {t: v for t, v in (res.get("diff") or {}).items() if t in syms}
+                rel = desk.__dict__.get("released") or {}         # (left there by a quant that moved to another account: the owner closes it)
+                diff = {t: v for t, v in diff.items() if not rel.get(t) or v[1] - v[0] != rel[t]}
                 if any(L.busy or L.entering for L in desk.legs.values()):
                     continue                                     # (orders on their way: compared at the next check)
                 if diff and diff != last.get(dk):
@@ -1606,13 +1870,98 @@ async def run(hub, stop, pool):
         expires with a note), one for a deployment this service is not running fails in words"""
         def take(c):
             c.execute("UPDATE live_commands SET status = 'failed', done_at = now(), result = 'Not picked up within 2 minutes — nothing was done' "
-                      "WHERE status = 'pending' AND at < now() - interval '2 minutes'")
+                      f"WHERE status = 'pending' AND at < now() - interval '2 minutes' AND dep_id IN (SELECT id FROM live_deployments WHERE {MINE})")
             return c.execute("UPDATE live_commands SET status = 'working' WHERE id IN (SELECT id FROM live_commands WHERE status = 'pending' "
-                             "ORDER BY id LIMIT 20) RETURNING id, dep_id, kind, detail").fetchall()
+                             f"AND dep_id IN (SELECT id FROM live_deployments WHERE {MINE}) ORDER BY id LIMIT 20) RETURNING id, dep_id, kind, detail").fetchall()
         for cmd in await ask(take, 35.0):                         # (each on its own: a square off takes seconds, the account's Stop must not wait for it)
             spawn(one_command(cmd))
 
+    async def move_account(k, to):
+        """owner 2026-12-27 ("it is just the account swap"): a quant → another broker account, without a stop and a start (swap.py). Its orders on the
+        way are finished first; from then on it takes no step here until it is built again on the new account (the next minute)"""
+        from .. import session
+        from . import hours, swap
+        end = time.monotonic() + 150
+        # 2026-12-27 (case 5001233: 20 left at the old broker without a word): just started, or the broker's order book not read yet → what it holds is not
+        # known. It is built and read first; only what cannot be read in time goes on (swap.move then refuses it while an order's end is unknown)
+        wait = time.monotonic() + 100
+        row = await ask(lambda c: c.execute("SELECT status, strategy->>'index' AS idx FROM live_deployments WHERE id = %s", (k,)).fetchone(), 10.0) or {}
+        mkt = session.market(row["idx"]) if row.get("idx") else "NSE"
+        while row.get("status") in ("running", "paused") and time.monotonic() < wait and hours.in_session(mkt):
+            d = deps.get(k)
+            ex = getattr(d, "exec", None)
+            if d is not None and (ex is None or not ex.unread or ex.desk.blocked):       # (blocked = not signed in: nothing will read it now)
+                break
+            await asyncio.sleep(0.5)
+        moving.add(k)
+        try:
+            while True:
+                d = deps.get(k)
+                ex = getattr(d, "exec", None)
+                if d is not None and k not in inside:
+                    rows = d.absorb(hub.wq.pop(k, None) or [])    # (a stop touched this moment: its exit goes out first)
+                    if rows:
+                        db.put(lambda c, x=(k, d.today, rows): save_rows(c, *x))
+                        if ex is not None:
+                            ex.go(ex.on_ticks(rows))
+                if k not in inside and not (ex is not None and ex.working()):
+                    if not await db.flush(10):
+                        return False, "The database did not answer — nothing was changed, try again in a minute"
+                    if deps.get(k) is d and k not in inside and not hub.wq.get(k) and not (ex is not None and ex.working()):
+                        break                                     # (nothing changed while the last writes were finished)
+                if time.monotonic() > end:
+                    return False, "An order of this quant is still on its way at the old broker — nothing was changed, try again in a minute"
+                await asyncio.sleep(0.2)
+            held, px = ex.held_now() if ex is not None else (None, {})
+            armed = d.armed if d is not None else {}
+            if d is not None:
+                del deps[k]
+                d.disarm()
+            priced = d.ever_priced() if d is not None else None
+
+            def write(c):
+                uid = c.execute("SELECT user_id FROM live_deployments WHERE id = %s", (k,)).fetchone()
+                return swap.move(c, k, uid["user_id"] if uid else None, to, held, px, priced, now=datetime.now(fy.IST))
+            try:
+                got = await ask(write, 30.0)
+            except Exception as e:                               # noqa: BLE001
+                at = None
+                if not isinstance(e, swap.No):
+                    traceback.print_exc()
+                    try:                                         # (an answer that came too late: was it written?)
+                        at = await ask(lambda c: c.execute("SELECT account_id FROM live_deployments WHERE id = %s", (k,)).fetchone(), 10.0)
+                    except Exception:                            # noqa: BLE001
+                        pass
+                if not at or at["account_id"] != to:
+                    if d is not None:                            # everything stays as it was, watched at once
+                        d.armed = armed
+                        deps[k] = d
+                        hub.watch_put(k, [a["row"] for a in armed.values() if a.get("live", True) and a.get("row")])
+                    return False, str(e) if isinstance(e, swap.No) else "The database did not answer — nothing was changed, try again in a minute"
+                got = {"words": "Moved to the new account", "close": []}
+            if ex is not None:
+                ex.release()
+                if ex.s.get("shadow"):                           # (its own private book, made for the old broker's symbols)
+                    dk = desks.pop(f"shadow:{k}", None)
+                    if dk is not None:
+                        await dk.stop()
+            failed.pop(k, None)
+            if got["close"]:
+                from . import notify
+                notify.send(swap.text_of(got["name"], got["from"], got["to"], got["close"], []), key=f"swap:{k}:{to}", uid=(d.row if d is not None else {}).get("user_id"))
+            return True, got["words"]
+        finally:
+            moving.discard(k)
+
     async def one_command(cmd):
+        if cmd["kind"] == "swap_account":
+            try:
+                ok, words = await move_account(cmd["dep_id"], int(cmd["detail"]["account_id"]))
+            except Exception as e:                               # noqa: BLE001
+                traceback.print_exc()
+                ok, words = False, f"Failed: {type(e).__name__}: {e}"[:300]
+            db.put(lambda c: c.execute("UPDATE live_commands SET status = %s, result = %s, done_at = now() WHERE id = %s", ("done" if ok else "failed", words, cmd["id"])))
+            return
         ok, words, rows = False, "", []
         d = deps.get(cmd["dep_id"])
         try:
@@ -1629,7 +1978,7 @@ async def run(hub, stop, pool):
                         words = "No live price for this leg's contract right now — try again in a moment"
                     else:
                         rows = d.square_leg(tno, k, px)
-                        ok, words = True, f"Closed in Paper at ₹{px:,.2f}"
+                        ok, words = True, f"Closed in Paper at {_price(px, d.idx)}"
             else:
                 words = f"Unknown request '{cmd['kind']}'"
         except Exception as e:                               # noqa: BLE001
@@ -1641,7 +1990,7 @@ async def run(hub, stop, pool):
             c.execute("UPDATE live_commands SET status = %s, result = %s, done_at = now() WHERE id = %s",
                       ("done" if ok else "failed", words, cmd["id"]))
             c.execute("INSERT INTO live_events (dep_id, day, kind, detail) VALUES (%s, %s, 'command', %s::jsonb)",
-                      (cmd["dep_id"], datetime.now(fy.IST).date(), json.dumps({"kind": cmd["kind"], **(cmd["detail"] or {}), "ok": ok, "result": words})))
+                      (cmd["dep_id"], hours.day(), json.dumps({"kind": cmd["kind"], **(cmd["detail"] or {}), "ok": ok, "result": words})))
         db.put(store)
 
     async def commands():
@@ -1668,7 +2017,7 @@ async def run(hub, stop, pool):
             n += 1
             for d in list(deps.values()):                        # 2026-12-26: a trade held from an earlier day — watched and protected from the
                 try:                                             # first price of the session, not from the first closed candle
-                    if d.today == datetime.now(fy.IST).date() and hours.in_session(d.mkt) and d.ever_priced():
+                    if d.today == hours.day() and hours.in_session(d.mkt) and d.ever_priced():
                         d.arm_carry()
                         if getattr(d, "exec", None) is not None:
                             spawn(d.exec.ensure())
@@ -1676,21 +2025,22 @@ async def run(hub, stop, pool):
                 except Exception:                                # noqa: BLE001
                     traceback.print_exc()
             try:
-                rows = await ask(lambda c: c.execute("SELECT id FROM live_deployments WHERE status = 'stopping' AND mode = 'live'").fetchall())
+                rows = await ask(lambda c: c.execute("SELECT id FROM live_deployments WHERE status = 'stopping' AND mode = 'live' AND " + MINE).fetchall())
                 for r in rows:
                     d = deps.get(r["id"])
                     ex = getattr(d, "exec", None) if d else None
                     if ex is None or getattr(ex, "_squaring", False) or ex.unread or not ex.in_session():
                         continue                                 # (outside the session: at the next open — an order now would only be refused)
                     ex._squaring = True
-                    for (tno, k), x in list(ex.real.items()):
-                        if x["state"] == "open":
-                            ex.go(ex.exit_leg(tno, k, "stopped (square off)"))
+                    # 2026-12-31 (world case 20140449): + the legs whose entry is on its way this moment (each exit waits for its entry). Before, a sold leg
+                    # that filled in the very second of the Stop was not among them: its cover was sold first and it stayed open until the next step
+                    for tno, k in [at for at, x in ex.real.items() if x["state"] == "open"] + [at for at, e in ex.pending.items() if not e.is_set() and at not in ex.real]:
+                        ex.go(ex.exit_leg(tno, k, "stopped (square off)"))
                 if n % 150 == 1:                                 # every 5 minutes: who is not signed in today
                     now = datetime.now(fy.IST)
-                    if now.weekday() < 5 and (8 * 60 + 50 <= now.hour * 60 + now.minute < 9 * 60 or hours.in_session("NSE") or hours.in_session("MCX")):
+                    if not hours.DELTA and now.weekday() < 5 and (8 * 60 + 50 <= now.hour * 60 + now.minute < 9 * 60 or hours.in_session("NSE") or hours.in_session("MCX")):
                         acc = await ask(lambda c: c.execute("SELECT a.id, a.broker, a.client_id, a.public->>'session_at' AS at, a.user_id, count(*) AS n FROM live_deployments d "
-                                            "JOIN live_accounts a ON a.id = d.account_id WHERE d.mode = 'live' AND d.status IN ('running', 'paused') "
+                                            "JOIN live_accounts a ON a.id = d.account_id WHERE a.broker <> 'delta' AND d.mode = 'live' AND d.status IN ('running', 'paused') "
                                             "AND NOT coalesce((d.settings->>'shadow')::boolean, false) GROUP BY 1, 2, 3, 4, 5").fetchall())
                         for a in acc:
                             try:                                 # (saved in UTC: compared as an IST day)

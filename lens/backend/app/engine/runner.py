@@ -22,14 +22,6 @@ from psycopg.rows import dict_row
 from .. import fyers as fy
 
 SCHEMA = """
--- an optimization's tested settings while it runs (round 50): Resume after a stop or a failure, and an engine restart, carry on from them
-CREATE TABLE IF NOT EXISTS opt_checkpoints (
-    run_id      BIGINT PRIMARY KEY REFERENCES bt_runs (id) ON DELETE CASCADE,
-    data        BYTEA NOT NULL,
-    tested      INT NOT NULL,
-    elapsed     REAL NOT NULL DEFAULT 0,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
 CREATE TABLE IF NOT EXISTS bt_runs (
     id          BIGSERIAL PRIMARY KEY,
     kind        TEXT NOT NULL DEFAULT 'backtest',          -- backtest · blocks
@@ -46,7 +38,24 @@ CREATE TABLE IF NOT EXISTS bt_runs (
     ended_at    TIMESTAMPTZ,
     ms          INT
 );
+-- an optimization's tested settings while it runs (round 50): Resume after a stop or a failure, and an engine restart, carry on from them
+CREATE TABLE IF NOT EXISTS opt_checkpoints (
+    run_id      BIGINT PRIMARY KEY REFERENCES bt_runs (id) ON DELETE CASCADE,
+    data        BYTEA NOT NULL,
+    tested      INT NOT NULL,
+    elapsed     REAL NOT NULL DEFAULT 0,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE INDEX IF NOT EXISTS bt_runs_open ON bt_runs (id) WHERE status IN ('queued', 'running');
+-- a finished optimization's lists of up to 1,000 settings (owner 2026-12-27, engine/views.py): one gzip JSON a list, read when its tab is opened
+CREATE TABLE IF NOT EXISTS opt_views (
+    run_id      BIGINT NOT NULL REFERENCES bt_runs (id) ON DELETE CASCADE,
+    view        TEXT NOT NULL,                             -- req · unseen · steady · profit · kelly · drawdown
+    n           INT NOT NULL,
+    total       INT NOT NULL,
+    data        BYTEA NOT NULL,
+    PRIMARY KEY (run_id, view)
+);
 -- the Premium Finder app (2026-12-25): the best premium of each script · weekly / monthly · CE / PE from the market itself (engine/pfmarket.py),
 -- shared by everyone (market data, no one's quant) — read-only to the web login
 CREATE TABLE IF NOT EXISTS pf_best (
@@ -95,11 +104,16 @@ CREATE TABLE IF NOT EXISTS lot_sizes (
     source      TEXT NOT NULL DEFAULT '',
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE lot_sizes ADD COLUMN IF NOT EXISTS unit DOUBLE PRECISION;   -- Delta: the rupees a point of a lot (a fraction)
 INSERT INTO lot_sizes (idx, lot, source) VALUES ('NIFTY', 65, 'Fyers symbol list, 20 Nov 2026'), ('BANKNIFTY', 30, 'Fyers symbol list, 20 Nov 2026'),
     ('SENSEX', 20, 'Fyers symbol list, 20 Nov 2026') ON CONFLICT DO NOTHING;
+-- the queue of searches (2027-01-01, app/jobqueue.py): its place (null = its own number) · what it found, in a few numbers for the list
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS qpos DOUBLE PRECISION;
+ALTER TABLE bt_runs ADD COLUMN IF NOT EXISTS brief JSONB;
 """
 WORKERS = max(1, int(os.environ.get("ENGINE_WORKERS", os.cpu_count() or 1)))       # until the admin sets "backtests at once"
 POOL_MAX = 16                           # the most backtests at once the admin can choose
+VIEW_ROWS = int(os.environ.get("LENS_VIEW_ROWS", "1000"))   # settings in each list of an optimization's output (0: only the ranking's 100)
 OPT_SECONDS = int(os.environ.get("OPT_SECONDS", "1800"))     # a search stops after this long and reports what it tested
 # memory, measured 2026-11-25 on six years of BANKNIFTY / NIFTY options: a backtest peaks at 0.4 GB; a search at ~0.5 GB + the option
 # chains it keeps (1.4 – 1.7 GB) + ~0.25 GB a core (12 cores: 3.9 – 5.4 GB) — planned with room to spare
@@ -387,7 +401,7 @@ def _execute(run_id):
                           "WHERE id = %s AND status = 'running'", (json.dumps(res), f"{len(res['quants'])} quants analysed in {ms / 1000:.0f} s", ms, run_id))
                 return
             s = normalize(r["strategy"])
-            lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+            lot = lot_of(c, s["index"])
             mk = Market(s["index"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), warm=s["warmup"]["days"], history=HISTORY)
             mk.lots = lot_sizes(c)                                # a leg on a pair quant's other script trades that script's lot
             run = Run(s, mk, lot)
@@ -422,6 +436,7 @@ def _execute(run_id):
 
 
 GM_MARK = b"GMJ1"                                                 # opt_checkpoints.data of a paused genetic mutation (pause, 2026-12-05)
+CF_MARK = b"CFJ1"                                                 # … of a paused non-correlated finder (its place: engine/corrfind.py state_path, 2026-12-30)
 SM_MARK = b"SMJ1"                                                 # … of a paused genetic optimization
 
 
@@ -477,7 +492,7 @@ def tpl_job(c, r, t0):
             K = kb.KB(c, r["user_id"], kind, style, grp) if kind != "other" else None
             res = tplmake.suggest(idx, p["strategy"], p.get("side", "entry"), days_avail=days, grp=grp, kb=K, threads=_tpl_threads(), log=log)
         else:
-            lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
+            lot = lot_of(c, idx)
             K = kb.KB(c, r["user_id"], p["kind"], p["style"], grp) if p.get("source") == "agent" else None
             res = tplmake.make(idx, p["kind"], p["style"], days_avail=days, lot=lot, grp=grp, source=p.get("source", "default"), kb=K,
                                avoid_days=p.get("avoid_days"), threads=_tpl_threads(), log=log, tf_same=p.get("tf_same"))
@@ -590,7 +605,7 @@ def premfind_job(c, r, t0):
     from .strategy import normalize
     job, run_id = r["strategy"], r["id"]
     s = normalize(job["base"])
-    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+    lot = lot_of(c, s["index"])
     lots, (ci, li) = lot_sizes(c), job["premfind"]["leg"]
     held = {"key": None, "mk": None}
 
@@ -648,7 +663,7 @@ def optimise_job(c, r, t0):
     except Exception:                                             # noqa: BLE001 — only a prior
         traceback.print_exc()
     s = normalize(job["base"])
-    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (s["index"],)).fetchone()["lot"]
+    lot = lot_of(c, s["index"])
     gm = job.get("method") == "genmut"                             # the genetic mutation optimizer (engine/genmut.py, owner 2026-11-29)
     cf = job.get("method") == "corrfind"                           # the non-correlated finder: mutation + optimization in stages (engine/corrfind.py, 2026-12-13)
     sb = job.get("method") == "steps"                              # step by step with both engines (engine/steps.py, 2026-12-26)
@@ -663,6 +678,10 @@ def optimise_job(c, r, t0):
     mk.lots = lot_sizes(c)
     last, began, prefix = [0.0], time.monotonic(), [""]
     job["_run_id"] = run_id                                       # (names a grid's results file in the work folder: pause / resume)
+    job["_views"] = VIEW_ROWS                                     # the output's lists of up to 1,000 settings (engine/views.py)
+    if cf:                                                        # (its page shows every number at the slippage of the quant's own page too)
+        q1 = c.execute("SELECT strategy FROM lens_quants WHERE id = %s", (r["quant_id"],)).fetchone()
+        job["_own_slip"] = float(((q1 or {}).get("strategy") or {}).get("options", {}).get("slippage_pct") or 0) if q1 else None
 
     def told(st):
         """the run's status → what the engine does: stopped (False) · paused (owner 2026-12-05: "pause", it saves and ends) · go on (True)"""
@@ -706,9 +725,12 @@ def optimise_job(c, r, t0):
     # carry on from the settings it tested before it stopped, failed or the engine restarted (owner 2026-11-26: "give the restart button to
     # start from where it stopped")
     ck = c.execute("SELECT data, tested, elapsed FROM opt_checkpoints WHERE run_id = %s", (run_id,)).fetchone()
-    resume, sweep_resume, spent, gm_resume = None, None, 0.0, False
+    resume, sweep_resume, spent, gm_resume, cf_resume = None, None, 0.0, False, False
     if ck and bytes(ck["data"][:4]) == GM_MARK:                    # a paused genetic mutation: its journal is in the work folder
         gm_resume = gm and os.path.exists(genmut.journal_path(run_id))
+        spent = float(ck["elapsed"])
+    elif ck and bytes(ck["data"][:4]) == CF_MARK:                  # a paused finder: every finished step's result is in the work folder
+        cf_resume = cf and os.path.exists(corrfind.state_path(run_id))
         spent = float(ck["elapsed"])
     elif ck and bytes(ck["data"][:4]) == SM_MARK:                  # a paused genetic optimization: its journal is in the work folder
         if smart and not gm and os.path.exists(auto.journal_path(run_id)):
@@ -721,7 +743,7 @@ def optimise_job(c, r, t0):
             spent = float(ck["elapsed"])
         except (ValueError, KeyError, OSError) as e:
             print(f"run {run_id}: the saved progress could not be read ({e}) — starting again", flush=True)
-    carried = ck["tested"] if ck and (resume or sweep_resume is not None or gm_resume) else 0
+    carried = ck["tested"] if ck and (resume or sweep_resume is not None or gm_resume or cf_resume) else 0
     if gm_resume:
         job["_gm_resume"] = True
 
@@ -740,6 +762,8 @@ def optimise_job(c, r, t0):
         except Paused as e:                                       # paused: its journal is in the work folder
             if gm and os.path.exists(genmut.journal_path(run_id)):
                 save(GM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
+            elif cf and os.path.exists(corrfind.state_path(run_id)):
+                save(CF_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
             elif not gm and not cf and not ar and not sb and os.path.exists(auto.journal_path(run_id)):
                 save(SM_MARK, spent + time.monotonic() - t0, tested=int(e.args[0]) if e.args and e.args[0] else 0)
             raise
@@ -750,13 +774,28 @@ def optimise_job(c, r, t0):
         res = optimise.run(job, mk, lot, progress, int(job.get("seconds") or OPT_SECONDS), cores=cores, keep=keep, resume=resume, save=save, spent=spent,
                            sweep_resume=sweep_resume)
     res["summary"]["cores"] = cores
+    lists = res.pop("_views", None)                                # (kept beside the result: opt_views)
     try:                                                          # the comparison at the slippage of the quant's own page too (engine/plain.py, 2026-12-26)
         from . import plain
         q0 = c.execute("SELECT strategy FROM lens_quants WHERE id = %s", (r["quant_id"],)).fetchone()
-        if q0 and not cf:
+        if q0:
             res["plain"] = plain.attach(job, res, mk, lot, plain._of(q0["strategy"]))
+        if q0 and lists:
+            from . import views
+            c.execute("UPDATE bt_runs SET message = 'Preparing the lists of settings' WHERE id = %s AND status = 'running'", (run_id,))
+            views.add_own(job, res, lists, mk, lot, plain._of(q0["strategy"]), cores=cores, keep=keep)
     except Exception:                                             # noqa: BLE001 — the result itself is never lost for it
         traceback.print_exc()
+    if lists:
+        try:
+            from . import views
+            c.execute("DELETE FROM opt_views WHERE run_id = %s", (run_id,))
+            for k, v in lists.items():
+                if v["rows"]:
+                    c.execute("INSERT INTO opt_views (run_id, view, n, total, data) VALUES (%s, %s, %s, %s, %s)", (run_id, k, len(v["rows"]), v["total"], views.pack(v, view=k)))
+            res["views"] = [{"k": k, "n": len(v["rows"]), "total": v["total"]} for k, v in lists.items()]
+        except Exception:                                         # noqa: BLE001 — the page then shows the ranking's first 100, as before
+            traceback.print_exc()
     for st in (res.get("steps") or {}).get("stages") or []:
         st.pop("_q", None)
     sm = res["summary"]
@@ -789,7 +828,7 @@ def agent_job(c, r, t0):
     days = [d for d in blocks.trading_days(idx) if job["from"] <= str(d) <= job["to"]]
     if len(days) < 120:
         raise Invalid("Choose a longer period — the LENS Agent needs at least about 6 months of stored data")
-    lot = c.execute("SELECT lot FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()["lot"]
+    lot = lot_of(c, idx)
     d0, d1 = date.fromisoformat(str(days[0])), date.fromisoformat(str(days[-1]))
     months = max(4.0, (d1 - d0).days / 30.44)
     unseen = min(float(TP.STYLES[style]["unseen"]), max(1.0, months * 0.25))
@@ -797,7 +836,7 @@ def agent_job(c, r, t0):
     kb.CURRENT = K
     msg("Step 0 · building the starting quants from the templates")
     made = tplmake.make(idx, kind, style, days_avail=[str(d) for d in days], lot=lot, grp=grp, source="agent", kb=K, d_to=str(d1),
-                        threads=_tpl_threads(), log=lambda m: msg(f"Step 0 · templates · {m}"), months=months, unseen=unseen)
+                        threads=_tpl_threads(), log=lambda m: msg(f"Step 0 · templates · {m}"), months=months, unseen=unseen, lines=job.get("lines"))
     if not msg(f"Step 0 · {len(made['templates'])} starting quants made"):
         from .sim import Cancelled
         raise Cancelled()
@@ -859,7 +898,8 @@ def agent_job(c, r, t0):
         fid = c.execute("INSERT INTO lens_folders (user_id, name) VALUES (%s, 'LENS Agent') ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name "
                         "RETURNING id", (uid,)).fetchone()["id"]
         name = f"LENS Agent · {idx} {agent.KIND.get(kind, kind)} {agent.STYLE.get(style, style)}"[:80]
-        qs = ag["strategy"]
+        from . import volsrc
+        qs = volsrc.fix(ag["strategy"])[0]                         # (volume read on the future, never the index — 2026-12-31)
         normalize(copy.deepcopy(qs))
         qid = c.execute("INSERT INTO lens_quants (user_id, folder_id, name, strategy) VALUES (%s, %s, %s, %s) RETURNING id",
                         (uid, fid, name, json.dumps(qs))).fetchone()["id"]
@@ -891,7 +931,13 @@ def inr(n):
 
 def lot_sizes(c):
     """today's lot size of every script"""
-    return {r["idx"]: r["lot"] for r in c.execute("SELECT idx, lot FROM lot_sizes").fetchall()}
+    return {r["idx"]: r["lot"] if r["unit"] is None else r["unit"] for r in c.execute("SELECT idx, lot, unit FROM lot_sizes").fetchall()}
+
+
+def lot_of(c, idx):
+    """one script's lot: the shares of a lot — on MCX and Delta the rupees a point of a lot (Delta's are fractions: unit)"""
+    r = c.execute("SELECT lot, unit FROM lot_sizes WHERE idx = %s", (idx,)).fetchone()
+    return r["lot"] if r["unit"] is None else float(r["unit"])
 
 
 @functools.cache
@@ -1154,13 +1200,11 @@ def main():
                 if free > 0:
                     # the oldest waiting jobs; an optimiser search only while fewer than opt_at_once are running
                     opt_free = opt_at_once - c.execute("SELECT count(*) AS n FROM bt_runs WHERE kind = 'optimise' AND status = 'running'").fetchone()["n"]
+                    # (one search at a time: only the first of the queue, in the person's own order — qpos)
                     for r in c.execute("UPDATE bt_runs SET status = 'running', started_at = now(), message = '' WHERE id IN "
-                                       "(SELECT id FROM bt_runs WHERE status = 'queued' AND (kind <> 'optimise' OR %s > 0) ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED) "
-                                       "RETURNING id, kind", (opt_free, free)).fetchall():
-                        if r["kind"] == "optimise" and opt_free <= 0:          # a second search in the same batch waits for the next turn
-                            c.execute("UPDATE bt_runs SET status = 'queued', started_at = NULL WHERE id = %s", (r["id"],))
-                            continue
-                        opt_free -= r["kind"] == "optimise"
+                                       "(SELECT id FROM bt_runs WHERE status = 'queued' AND (kind <> 'optimise' OR (%s > 0 AND id = (SELECT id FROM bt_runs "
+                                       "WHERE status = 'queued' AND kind = 'optimise' ORDER BY coalesce(qpos, id), id LIMIT 1))) "
+                                       "ORDER BY coalesce(qpos, id), id LIMIT %s FOR UPDATE SKIP LOCKED) AND status = 'queued' RETURNING id, kind", (opt_free, free)).fetchall():
                         p = fork.Process(target=execute, args=(r["id"], r["kind"]), name=f"job-{r['id']}")
                         p.start()
                         running[r["id"]] = p

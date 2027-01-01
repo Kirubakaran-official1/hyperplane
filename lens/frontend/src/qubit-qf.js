@@ -93,7 +93,7 @@
     if (now.startsWith(want)) return "ok dates " + now;
     const d = parse(from), dd = pad(d.getDate()) + "-" + pad(d.getMonth() + 1) + "-" + d.getFullYear();
     return "Backtest Duration (your own clicks, not JavaScript): click the duration box → Last year (To becomes Qubit's latest day) → click the box again → Custom → " +
-      "change the Start Date only to " + dd + " (month select \"" + MON[d.getMonth()].slice(0, 3) + "\", year select \"" + d.getFullYear() + "\", then the day) → Apply. " +
+      "change the Start Date only to " + dd + " (year select " + d.getFullYear() + " first, then month select value " + d.getMonth() + " (" + MON[d.getMonth()].slice(0, 3) + "), then the day) → Apply. " +
       "After picking the day the page can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position. The box shows now: " + now;
   };
   QF.name = async n => { await typ([...D.querySelectorAll("input")].find(i => i.placeholder === "Enter Run Name"), n, "Run Name"); return "ok name"; };
@@ -300,16 +300,33 @@
     await QF.fillLeg(e, a.open); return "ok open Leg " + no + (seen.length ? "" : " (number assumed — check the row's leg number)");
   };
   QF.expiry = async x => {
+    if (x.pos) {                                                   // Positional has no Trade During: the window is in Entry When (Time Of Day rows)
+      await typ(inp(D, "Max Transactions Per Day"), x.max, "Max Transactions Per Day");
+      return "ok expiry (positional)";
+    }
     const f = [["Trade During Start Hour", x.sh], ["Trade During Start Minute", x.sm], ["Trade During End Hour", x.eh], ["Trade During End Minute", x.em], ["Max Transactions Per Day", x.max]];
     for (const [l, v] of f) await typ(inp(D, l), v, l);
     return "ok expiry";
   };
+  // GUIDE UPDATE 2026-12-27: the Chrome tool can hold back a long answer as "Cookie/query string data" — so = & ? are left out and the answer is
+  // a list of short texts (under 900 characters each), cut at a " · " where there is one
+  const parts = a => a.flatMap(s => { const o = []; let r = String(s).replace(/[=&?]/g, " ");
+    while (r.length > 880) { const k = r.lastIndexOf(" · ", 880), n = k > 400 ? k : 880; o.push(r.slice(0, n)); r = r.slice(n); }
+    return o.concat(r); });
+  // owner 2026-12-31: a positional quant without its time rows trades all day — say STOP before anyone presses Submit
+  const posCheck = () => {
+    const x = QF.plan.exp || {}; if (!x.pos) return [];
+    const t = D.body.innerText.replace(/\s+/g, " "), bad = [], want = cases(QF.plan).flatMap(c => (c.entry || []).filter(r => r.l === "Time Of Day" && r.t));
+    if (!/Positional/i.test(t)) bad.push("Strategy Type is not Positional");
+    for (const w of want) if (!t.includes(w.t)) bad.push("Entry When has no Time Of Day " + (w.op === "isAbove" ? "Is Above " : "Is Below ") + w.t);
+    return [bad.length ? "STOP — do NOT submit: " + bad.join("; ") + ". Fix it by hand first." : "TIME WINDOW ok (positional) · read back: On Expiry Day Force Exit At must be " + x.eh + ":" + x.em];
+  };
   QF.check = async () => {
-    if (QF.busy) return BUSY();
+    if (QF.busy) return [BUSY()];
     const t0 = D.body.innerText, i = t0.indexOf("Indicators"), j = t0.indexOf("Add Indicator", i);
-    const cards = t0.slice(i, j), miss = (QF.plan.inds || []).filter(x => x.name && !cards.includes(x.name)).map(x => x.name);
+    const cards = t0.slice(i, j), miss = (QF.plan.inds || []).filter(x => x.name && !cards.replace(/\s+/g, "").includes(x.name.replace(/\s+/g, ""))).map(x => x.name);
     const cs = cases(QF.plan), n = cs.length, out = ["DATES shown: " + shown() + " (plan start " + short(parse(QF.plan.from)) + "; To = Qubit's latest day)",
-      "INDICATORS missing: " + (miss.join(", ") || "none"), "LEG NUMBERS (case.Lens leg → Qubit): " + (Object.entries(QF.legmap).map(([a, b]) => a + "→" + b).join(" ") || "none read")];
+      "INDICATORS missing: " + (miss.join(", ") || "none"), ...posCheck(), "LEG NUMBERS (case.Lens leg → Qubit): " + (Object.entries(QF.legmap).map(([a, b]) => a + "→" + b).join(" ") || "none read")];
     for (let c = 1; c <= n; c++) {                                 // GUIDE UPDATE 2026-12-21: every case
       if (n > 1) await QF.case(c);
       const t = D.body.innerText, m = t.search(/Copy Case \d+/), k = m >= 0 ? m : t.indexOf("Case " + c), e = t.indexOf("Advanced Options", k);
@@ -319,7 +336,7 @@
         " opened by adjustments) · close rows " + nClose + " (plan " + (want.adj || []).reduce((s, a) => s + a.acts.filter(x => x.close).length, 0) + ") · adjustments " + Math.max(0, edits().length - 2) + " (plan " + (want.adj || []).length + ") · legs to close not chosen " +
         (closeSels().filter(x => !x.value).length || "none") + "\n" + t.slice(k, e > k ? e : k + 4000).replace(/\n+/g, " · ").slice(0, n > 1 ? 3500 : 5000));
     }
-    return out.join("\n");
+    return parts(out);
   };
 
   // ── the plan → steps; QF.next() runs as many as fit in ms and answers short lines ──

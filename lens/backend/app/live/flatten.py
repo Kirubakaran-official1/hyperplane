@@ -13,7 +13,7 @@ Lens's own deployments on the account are stopped and the account is held (Stop 
 sends orders for it meanwhile; it stays held until you press Resume orders."""
 import time
 
-from .brokers.base import BrokerError, Contract, Network, Rejected, SessionExpired, round_tick
+from .brokers.base import BrokerError, Contract, Network, Rejected, SessionExpired, covers, round_tick
 
 ROUNDS = 3                     # closing rounds at most
 BUFFERS = (2.0, 3.0, 5.0)      # % beyond the last price, per round (a limit that crosses the spread, never a market order)
@@ -109,10 +109,16 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
             step(True, "No open orders at the broker")
         # 2. the positions, read again before every round
         refused, sent_any = {}, False
-        for rnd in range(ROUNDS):
-            pos = [p for p in positions(n) if p["tsym"] not in stuck and refused.get(p["tsym"], 0) < 2]
+        for turn in range(2 * ROUNDS):
+            # 2026-12-31: the sold ones first, the bought ones that cover them after that — sold back first, the broker wants the full margin of a naked
+            # sold option and refuses. A bought one whose sold one cannot be closed stays (it limits its loss)
+            rnd, every = turn // 2, positions(n)
+            pos = [p for p in every if p["tsym"] not in stuck and refused.get(p["tsym"], 0) < 2 and (p["qty"] < 0) == (turn % 2 == 0)
+                   and not (p["qty"] > 0 and any(x["qty"] < 0 and covers(p["tsym"], x["tsym"]) for x in every))]
             if not pos:
-                break
+                if not every:
+                    break
+                continue
             placed = []
             for p in pos:
                 side, q = ("S", p["qty"]) if p["qty"] > 0 else ("B", -p["qty"])
@@ -183,6 +189,10 @@ def close_all(n, freeze_of=None, log=None, sleep=time.sleep, now=time.time):
     except BrokerError as e:
         step(False, f"The broker's books could not be read at the end ({e}) — check them at the broker")
         return {"steps": steps, "positions": None, "orders": None, "ok": False}
+    for p in left_p:
+        sold = [x["tsym"] for x in left_p if x["qty"] < 0 and covers(p["tsym"], x["tsym"])] if p["qty"] > 0 else []
+        if sold:
+            step(False, f"{p['tsym']} is kept: it limits the loss of {sold[0]}, which is sold and could not be closed. Close that one at the broker first, then this one")
     if left_p:
         step(False, "Still open at the broker: " + ", ".join(f"{p['tsym']} {p['qty']:+d}" for p in left_p) + " — close it at the broker")
     else:

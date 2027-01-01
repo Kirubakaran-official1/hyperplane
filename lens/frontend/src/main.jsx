@@ -12,9 +12,10 @@ import { INBOX_CSS } from "./inbox.jsx";
 import { PHONE_CSS } from "./phone.jsx";
 import { DASH_CSS } from "./dashboard.jsx";
 import { SEC_CSS } from "./second.jsx";
+import { QUEUE_CSS } from "./queue.jsx";
 
 const style = document.createElement("style");
-style.textContent = COPIED_CSS + LENS_CSS + APP_CSS + SLICER_CSS + INBOX_CSS + PHONE_CSS + DASH_CSS + SEC_CSS;
+style.textContent = COPIED_CSS + LENS_CSS + APP_CSS + SLICER_CSS + INBOX_CSS + PHONE_CSS + DASH_CSS + SEC_CSS + QUEUE_CSS;
 document.head.appendChild(style);
 try { document.documentElement.dataset.theme = localStorage.getItem("lens-theme") === "dark" ? "dark" : "light"; } catch { document.documentElement.dataset.theme = "light"; }
 

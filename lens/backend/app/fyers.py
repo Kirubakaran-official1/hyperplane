@@ -81,7 +81,16 @@ DO $$ BEGIN
     ALTER TABLE lens_scripts DROP CONSTRAINT lens_scripts_grp_check;
     ALTER TABLE lens_scripts ADD CONSTRAINT lens_scripts_grp_check CHECK (grp IN ('index', 'fno', 'spot', 'commodity'));
   END IF;
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'lens_scripts_grp_check' AND pg_get_constraintdef(oid) NOT LIKE '%delta%') THEN
+    ALTER TABLE lens_scripts DROP CONSTRAINT lens_scripts_grp_check;
+    ALTER TABLE lens_scripts ADD CONSTRAINT lens_scripts_grp_check CHECK (grp IN ('index', 'fno', 'spot', 'commodity', 'delta'));
+  END IF;
 END $$;
+-- Delta Exchange (2027-01-01): sub = crypto · us · metal, unit = the rupees a point of one lot (its lots are small: 0.001 BTC), first_day
+ALTER TABLE lens_scripts ADD COLUMN IF NOT EXISTS sub TEXT NOT NULL DEFAULT '';
+ALTER TABLE lens_scripts ADD COLUMN IF NOT EXISTS unit DOUBLE PRECISION;
+ALTER TABLE lens_scripts ADD COLUMN IF NOT EXISTS first_day DATE;
+ALTER TABLE lens_scripts ADD COLUMN IF NOT EXISTS info JSONB NOT NULL DEFAULT '{}'::jsonb;
 """
 _MIGRATED = [False]
 MCX_FROM = "2018-10-11"                                          # Fyers' first day of expired MCX F&O data (its docs, Nov 2026)
@@ -127,6 +136,9 @@ def load_scripts(c, max_age=30):
                             "spot_from": MCX_FROM if mcx else "2017-07-01", "grp": r["grp"], "name": r["name"] or r["symbol"],
                             "options": bool(r["options_on"]), "lot": int(r["lot"]), "tick_opt": float(r.get("tick_opt") or 0),
                             "tick_fut": float(r.get("tick_fut") or 0)}
+        if r["grp"] == "delta":
+            fd = r["first_day"].isoformat() if r.get("first_day") else "2023-12-18"
+            new[r["symbol"]].update(fno_from=fd, spot_from=fd, sub=r["sub"], unit=float(r["unit"] or 0), info=r.get("info") or {})
     INDICES.clear()
     INDICES.update(new)
     _SCRIPTS_AT[0] = time.monotonic()

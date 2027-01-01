@@ -8,8 +8,9 @@
 // ("MACD 12·26 line % · m" became "MACD 12 26 Line M") — so every name here is already written that way (qmName, unique), and is used the same
 // in the Math steps and the conditions. Every value has its own copy icon (copy one at a time, no dragging).
 import React, { useMemo, useState } from "react";
+import { Info } from "./ui.jsx";
 import { buildPrompt, QM_GUIDE } from "./quantman-guide.js";
-import { caseLegs, CHOICE_L, DAILY, DERIVED, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, OUTS, RE_OPTS, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
+import { caseLegs, CHOICE_L, COMMODITY_HINT, INDEX_HINT, isDelta, VOL_T, DAILY, DERIVED, EXP_TXT, exprOf, KINDS, LEG_FT, OPS, opText, OUTS, RE_OPTS, SIGN, STRIKE_TXT, TF, UNARY } from "./builder.jsx";
 
 const TYPE = t => KINDS[t] ? KINDS[t][0].replace(/ \(.*\)$/, "") : t;
 const cmp = op => (OPS.find(o => o[0] === op) || [0, op])[1];
@@ -24,8 +25,39 @@ const QSIGN = { "+": "+", "-": "-", "*": "*", "/": "/" };          // (Quantman'
 // a name as Quantman keeps it: letters, digits and spaces, each word capitalised
 // (2026-12-15, the extension's GUIDE UPDATE: Qubit puts a space before digits in a name — "S1 And R1" shows as "S 1 And R 1" — so the plan
 // writes names that way, or the Math options and QF.check do not find them)
-export const qmName = raw => String(raw || "").replace(/[^A-Za-z0-9]+/g, " ").replace(/([A-Za-z])(\d)/g, "$1 $2").trim().split(" ").filter(Boolean)
+export const qmName = raw => String(raw || "").replace(/[^A-Za-z0-9]+/g, " ").replace(/([A-Za-z])(\d)/g, "$1 $2")
+  .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").trim().split(" ").filter(Boolean)
   .map(w => w[0].toUpperCase() + w.slice(1)).join(" ") || "Item";
+
+// Short names (owner 2026-12-30, Q1888: names up to 154 letters → Quantman's "error code=[9999 < 9999]" on Submit; short ones ran): a name longer
+// than NAME_MAX is replaced by a word for its kind + its main number ("Rsi 21", "Mix A"); a repeated one gets a letter (B, C …). Names that are
+// short already stay as they are. `names` of qubitPlan = what each short name is in Lens (shown in the manual steps, not in the prompt).
+export const NAME_MAX = 20;
+const SHORT = { candle: "Px", yesterday: "Yest", candle_at: "First", lastn: "Last", rsi: "Rsi", cci: "Cci", williams_r: "Will", stochastic: "Stoch", stoch_rsi: "Srsi", tii: "Tii",
+  adx: "Adx", atr: "Atr", supertrend: "Trend", ema: "Ema", sma: "Sma", wma: "Wma", hma: "Hma", macd: "Macd", bollinger: "Band", keltner: "Kelt", donchian: "Donch", mrc: "Mrc", cpr: "Cpr",
+  ichimoku: "Ichi", chandelier: "Chand", halftrend: "Half", psar: "Sar", aroon: "Aroon", fisher: "Fish", roc: "Roc", momentum: "Mom", mfi: "Mfi", vwap: "Vwap", obv: "Obv", math: "Mix",
+  signal: "Sig", prev: "Back" };
+const SHORT_N = x => { const p = x.params || {}; return x.type === "prev" ? Math.min(x.n || 1, PV_MAX) : p.period ?? p.k_period ?? p.rsi_period ?? p.length ?? p.di_length ?? p.major ?? p.fast ?? null; };
+const LETTER = k => (k >= 26 ? LETTER(Math.floor(k / 26) - 1) : "") + String.fromCharCode(65 + k % 26);
+export function shortNames(raw) {
+  const out = {}, taken = new Set(["current"]), long = [];
+  for (const x of raw) {
+    const n = qmName(x.type === "prev" ? pvName(x.name || x.id, x.n) : (x.name || x.id));
+    if (n.length > NAME_MAX) { long.push(x); continue; }
+    let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`;
+    taken.add(v.toLowerCase()); out[x.id] = v;
+  }
+  for (const x of long) {
+    const num = SHORT_N(x), w = SHORT[x.type] || "Item", base = num == null ? w : `${w} ${Math.trunc(num)}`;
+    let k = num == null ? 0 : -1, v; do { v = k < 0 ? base : `${base} ${LETTER(k)}`; k = k < 0 ? 1 : k + 1; } while (taken.has(v.toLowerCase()));
+    taken.add(v.toLowerCase()); out[x.id] = v;
+  }
+  return { names: out, taken, changed: long.map(x => [out[x.id], x.name || x.id]) };
+}
+// the settings Lens reads as whole numbers (engine: int()) — Quantman's boxes take whole numbers for them ("Minor Length" 52.5 → 52, the same test)
+const WHOLE = new Set(["period", "fast", "slow", "signal", "di_length", "adx_smoothing", "length", "atr_length", "k_period", "k_smooth", "d_period", "rsi_period", "stoch_period",
+  "major", "minor", "conversion", "base", "span", "displacement", "amplitude", "shift", "days"]);
+const whole = p => Object.fromEntries(Object.entries(p || {}).map(([k, v]) => [k, WHOLE.has(k) && typeof v === "number" ? Math.trunc(v) : v]));
 
 // a Math item's expression → one-operation steps. tokens: operands · {op} · {paren}; → [{a, op, b}] with a / b: {o} an operand · {s} a step
 export function mathSteps(expr) {
@@ -61,7 +93,7 @@ const OPW = { isAbove: "Is Above", isBelow: "Is Below", crossesAbove: "Crosses A
 const EXPW = { "1-weekly": "Current week", "2-weekly": "Next week", "1-monthly": "Current month", "2-monthly": "Next month" };
 const UNITW = { "Percent-self": "%", "Amount-self": "₹", "Points-self": "Pts" };
 export function quantmanSteps(s, name) {
-  const { plan: P, notes } = qubitPlan(s, qmName(name || s.name || "Quant"));
+  const { plan: P, notes, names } = qubitPlan(s, qmName(name || s.name || "Quant"));
   const L = v => String(v).replace(/\{L([\d.]+)\}/g, (m, n) => P.legest[n] || n);
   const rowLines = (rows, head) => !rows.length ? [[head, "Is Empty"]] : rows.flatMap((r, k) => [
     ...(k && r.j ? [["Join", r.j]] : []),
@@ -96,7 +128,9 @@ export function quantmanSteps(s, name) {
       ...a.acts.flatMap(x => x.close ? [["Close Leg", `${cn} Leg ${L(x.close)}`]] : legLines(x.open, P.legest[x.key] || x.no, "Open "))] }));
   });
   if (P.manual.length) blocks.push({ title: "Also set by hand", lines: P.manual.map((m, k) => [`${k + 1}`, L(m)]) });
-  blocks.push({ title: "Expiry", lines: [["Trade During", `${P.exp.sh}:${P.exp.sm} - ${P.exp.eh}:${P.exp.em}`], ["Max Transactions Per Day", String(P.exp.max)]] });
+  blocks.push({ title: "Expiry", lines: [...(P.exp.pos ? [["Strategy Type", "Positional"], ["Expiry Before (Day)", String(P.exp.days)], ["On Expiry Day Force Exit At", `${P.exp.eh}:${P.exp.em}`]]
+    : [["Trade During", `${P.exp.sh}:${P.exp.sm} - ${P.exp.eh}:${P.exp.em}`]]), ["Max Transactions Per Day", String(P.exp.max)]] });
+  if (names.length) blocks.push({ title: "Short names (nothing to enter)", lines: names.map(([a, b]) => [a, `in Lens: ${b}`]) });
   if (notes.length) blocks.push({ title: "Good to know (nothing to enter)", lines: notes.map((n, k) => [`${k + 1}`, n]) });
   return blocks;
 }
@@ -160,11 +194,51 @@ const Q_PREM = { nearest: "PremiumBased-Nearest", above: "PremiumBased-GreaterTh
 const qTf = tf => tf === 60 ? "1 hours" : `${tf || 5} minutes`;
 const QSIGN_V = { "+": "+", "-": "-", "*": "*", "/": "/" };
 
+// What of a quant Quantman cannot do the same (owner 2026-12-31: "every time I am facing this issue … restrict that first"): the parts its plan
+// leaves to "STOP and ask" + the notes that say a result can differ. Nothing in it = the quant works the same in both. → [text]
+const K_SMOOTH = 3;                                         // Quantman's Stochastic smooths %K over 3 candles (measured on the owner's trade lists: engine/lines.py)
+const Q_DIFF = /can differ|results differ|would not trade|does not show its formula|too few|set the rest by hand/;
+export function quantmanDiffs(s) {
+  if (!s || !(s.cases || []).length) return [];
+  let r; try { r = qubitPlan(s, "Check"); } catch (e) { return []; }
+  const out = [], vw = new Set((s.indicators || []).filter(x => x.type === "vwap" && (x.tf || 1) === 1).map(x => x.name));
+  const walk = o => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === "object") { if (typeof o.manual === "string") out.push(o.manual.replace(/ — STOP and ask/g, "")); Object.values(o).forEach(walk); } };
+  walk(r.plan.inds); walk(r.plan.cases);
+  r.notes.forEach(n => { if (Q_DIFF.test(n) && !([...vw].some(v => n.startsWith(`"${v}"`)))) out.push(n); });
+  return [...new Set(out)];
+}
+
+// the differences that have one right answer, put right (a copy; null = nothing to do): the Stochastic's smoothing, the VWAP's interval, an index's
+// volume read from its future, the 09:15 candle
+export function quantmanFix(s) {
+  let n = 0; const idx = x => INDEX_HINT.has(x.script || s.index);
+  const inds = (s.indicators || []).map(x => {
+    const y = { ...x, params: { ...(x.params || {}) } };
+    if (x.type === "stochastic" && +(y.params.k_smooth || 1) !== K_SMOOTH) { y.params.k_smooth = K_SMOOTH; n++; }
+    if (x.type === "vwap" && (x.tf || 1) > 1) { y.tf = 1; n++; }
+    if (VOL_T.includes(x.type) && (x.source || "spot") === "spot" && idx(x)) { y.source = "fut"; n++; }
+    return y; });
+  const o = { ...(s.options || {}) };
+  if (o.signal_0915 === false && (o.start || "09:15") <= "09:15") { o.signal_0915 = true; n++; }
+  return n ? { ...s, indicators: inds, options: o } : null;
+}
+
+export function QuantmanBadge({ strategy, id = "qm-ok", onFix }) {
+  const d = React.useMemo(() => quantmanDiffs(strategy), [strategy]);
+  if (!strategy || !(strategy.cases || []).length || isDelta(strategy.index)) return null;      // (not checked against Quantman for Delta Exchange)
+  return <span className={`chip qm-badge ${d.length ? "bad" : "ok"}`} id={id}>{d.length ? `${d.length} part${d.length === 1 ? "" : "s"} differ in Quantman` : "Works in Quantman"}
+    <Info label="Works in Quantman?">{d.length ? <>These parts are not the same in Quantman, so its result will not match Lens. Change them before you trust or use this quant there:
+      <ul>{d.slice(0, 8).map((x, i) => <li key={i}>{x}</li>)}</ul>{d.length > 8 ? `… and ${d.length - 8} more.` : ""}</>
+      : "Every indicator, condition and leg of this quant exists in Quantman with the same settings and the same price line (index or future). Prices can still differ a little, as the two use different data sources."}</Info>
+    {d.length > 0 && onFix && quantmanFix(strategy) && <button type="button" className="ghost sm" id={`${id}-fix`} title="Sets the Stochastic, VWAP, volume and first-candle settings the way Quantman works"
+      onClick={() => onFix(quantmanFix(strategy))}>Match Quantman</button>}</span>;
+}
+
 export function qubitPlan(s, name) {
   const raw = s.indicators || [], o = s.options || {}, cases = s.cases || [];
-  const taken = new Set(["current"]), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
+  const { names: shortOf, taken, changed } = shortNames(raw), uniq = n => { let v = n, k = 2; while (taken.has(v.toLowerCase())) v = `${n} ${k++}`; taken.add(v.toLowerCase()); return v; };
   const byId = {};
-  for (const x of raw) byId[x.id] = { ...x, name: uniq(qmName(x.type === "prev" ? pvName(x.name || x.id, x.n) : (x.name || x.id))) };
+  for (const x of raw) byId[x.id] = { ...x, ...(x.params ? { params: whole(x.params) } : {}), name: shortOf[x.id] };
   const inst = [s.index, ...new Set(raw.map(x => x.script).concat(cases.flatMap(c => c.legs.map(l => l.script))).filter(k => k && k !== s.index))];
   const pair = inst.length > 1, notes = [], manual = [];
   if (inst.length > 2) notes.push(`This quant reads ${inst.length} instruments (${inst.join(", ")}); the plan sets only the first two — set the rest by hand.`);
@@ -207,10 +281,15 @@ export function qubitPlan(s, name) {
   const fieldOf = x => {
     const it = itemOf(x.script);
     if (x.source === "opt") return null;
+    // a commodity has one price line in Lens, its near-month future (2026-12-31: "if the commodity only has the future, use the future alone")
+    if (COMMODITY_HINT.has(x.script || s.index)) return pair ? `Future Item ${it}` : "Future";
     if (!pair) return x.source === "fut" ? "Future" : null;  // one instrument: Equity | Future | INDIAVIX (owner's run 2026-12-14)
     if (x.source === "fut") return `Future Item ${it}`;
     return it > 1 ? `Equity Item ${it}` : null;              // (Equity Item 1 is the default)
   };
+  const noVolume = x => (x.source || "spot") === "spot" && INDEX_HINT.has(x.script || s.index);
+  if (raw.some(x => VOL_T.includes(x.type) && noVolume(x)))
+    notes.push(`This quant reads the volume of an index (${raw.filter(x => VOL_T.includes(x.type) && noVolume(x)).map(x => byId[x.id].name).join(", ")}). Quantman has none, so it would not trade there: in Lens use Copy and edit, run the copy, and fill the copy instead.`);
   const pvMade = {}, pvCut = new Set(), misnamed = [];
   const pvSrc = (id, src) => (byId[id] ? byId[id].name : src);   // the PV's Indicator Name list: indicator names only ("Macd", not "Macd Histogram")
   const operand = (t, ci) => {                              // → the option text (+ whether it is a true / false item)
@@ -235,7 +314,73 @@ export function qubitPlan(s, name) {
     const l = lab(t.ind, t.out) ?? lab(t.ind, "*");
     return [l ?? `${x.name} ${OUTS[t.out] || t.out}`, bool.has(`${t.ind}|${t.out}`) || bool.has(`${t.ind}|*`)];
   };
+  // a CPR's Is Narrow / Is Wide inside a Math (GUIDE UPDATE 2026-12-27, Q1827: Qubit's Math does not list them, its Signal does): "flag × value"
+  // against a fixed number → a Signal. The product is 0 while a flag is off, so: 0 fails the test → every flag True AND the value's own test;
+  // 0 passes it → any flag False OR the value's own test. flag × X ÷ Y → the value X ÷ Y as its own Math first. A Math holding a flag is never
+  // written; what cannot be split this way (flag + value, value ÷ flag, a cross, a test against another indicator) stops with STOP and ask.
+  // flagIn = reads a flag somewhere below; fold → {flags, v: the rest (null = 1)} or null when it is not a plain product
+  const flagIn = o => { const x = o && o.ind && byId[o.ind]; if (!x) return false;
+    return x.type === "cpr" ? ["narrow", "wide"].includes(o.out) : x.type === "math" ? exprOf(x).some(flagIn) : x.type === "prev" ? flagIn({ ind: x.of, out: x.out }) : false; };
+  const flagMath = o => { const x = o && o.ind && byId[o.ind]; return !!x && (x.type === "math" ? flagIn(o) : x.type === "prev" && flagMath({ ind: x.of, out: x.out })); };
+  const isNum = v => v == null || !!(v.o && "num" in v.o), numOf = v => v == null ? 1 : +v.o.num;
+  const foldOp = (a, op, b) => {
+    if (!a || !b) return null;
+    if (!a.flags.length && !b.flags.length) return { flags: [], v: { a: a.v, op, b: b.v } };
+    if (op === "*") {
+      const one = v => v == null || (isNum(v) && numOf(v) === 1);
+      return { flags: a.flags.concat(b.flags.filter(f => !a.flags.some(g => g.ind === f.ind && g.out === f.out))), v: one(a.v) ? b.v : one(b.v) ? a.v : { a: a.v, op, b: b.v } };
+    }
+    return op === "/" && !b.flags.length ? { flags: a.flags, v: { a: a.v || { o: { num: 1 } }, op, b: b.v } } : null;
+  };
+  const foldMath = id => {
+    const leaf = o => !flagIn(o) ? { flags: [], v: { o } } : o.ago ? null : byId[o.ind].type === "cpr" ? { flags: [o], v: null } : byId[o.ind].type === "math" ? foldMath(o.ind) : null;
+    const st = [];
+    for (const z of mathSteps(exprOf(byId[id]))) { const g = r => r.s != null ? st[r.s] : leaf(r.o); st.push(foldOp(g(z.a), z.op, g(z.b))); }
+    return st.length ? st[st.length - 1] : null;
+  };
+  const vMade = {}, sMade = {};
+  const vLeaves = v => v.o ? ("num" in v.o ? [] : [operand(v.o)[0]]) : vLeaves(v.a).concat(vLeaves(v.b));
+  const vLabel = (v, nm) => {                                // the value beside the flags → its text (its own Math items when it is a formula)
+    if (v.o) return operand(v.o)[0];
+    const key = JSON.stringify(v);
+    if (!vMade[key]) {
+      const all = qmName([...new Set(vLeaves(v))].join(" ")), top = nm || uniq(all.length > NAME_MAX ? "Value" : all);
+      const side = x => x.o ? vLabel(x) : vLabel(x, uniq(`${top} 1`));
+      const a = side(v.a), b = side(v.b);
+      inds.push({ opt: "Math", search: "Math", name: top, math: [a, QSIGN_V[v.op], b] }); vMade[key] = top;
+    }
+    return vMade[key];
+  };
+  const TEST = { above: (a, b) => a > b, below: (a, b) => a < b, at_or_above: (a, b) => a >= b, at_or_below: (a, b) => a <= b, equal: (a, b) => a === b };
+  const FLIP = { above: "below", below: "above", at_or_above: "at_or_below", at_or_below: "at_or_above", equal: "equal" };
+  const flagRow = (t, j, ci) => {
+    const said = `${opnd(t.left, raw, ci)} ${cmp(t.op)} ${t.right ? opnd(t.right, raw, ci) : ""}`.trim();
+    const stop = why => {
+      const n = `The row "${said}" reads a CPR's Is Narrow / Is Wide inside a formula; Qubit's Math has no such item and ${why}, so it cannot be written as a Signal — the plan stops there and asks.`;
+      if (!notes.includes(n)) notes.push(n);
+      return { manual: `Row "${said}": a CPR's Is Narrow / Is Wide inside a Math is not possible in Qubit and ${why} — STOP and ask`, ...(j ? { j } : {}) };
+    };
+    const lf = flagMath(t.left), o = lf ? t.left : t.right, n = lf ? t.right : t.left, op = lf ? t.op : FLIP[t.op];
+    if (!TEST[op] || !TEST[t.op]) return stop("the row is not a plain above / below / equal test");
+    if (!n || !("num" in n)) return stop("the row compares it with another indicator, not with a fixed number");
+    if (o.ago || byId[o.ind].type !== "math") return stop("the row reads its value candles back");
+    const f = foldMath(o.ind);
+    if (!f) return stop("the formula is not flag × value");
+    const k = +n.num, zero = TEST[op](0, k), con = isNum(f.v), c = con && TEST[op](numOf(f.v), k);
+    if (con && c === zero) return stop(`the row is always ${zero ? "true" : "false"}`);
+    const key = JSON.stringify([f, op, k]);
+    if (!sMade[key]) {
+      const val = con ? null : vLabel(f.v), join = zero ? "OR" : "AND";
+      const sg = f.flags.map(x => ({ l: operand(x)[0], op: "equalTo", r: zero ? "False" : "True" })).concat(con ? [] : [{ l: val, op: Q_OP[op], r: String(k) }])
+        .map((r, i) => i ? { l: r.l, j: join, op: r.op, r: r.r } : r);
+      const nm = uniq(`${byId[o.ind].name} Signal`);
+      inds.push({ opt: "Signal", search: "Signal", name: nm, sig: sg }); sMade[key] = nm;
+      notes.push(`Lens's row "${said}" multiplies a CPR's Is Narrow / Is Wide with a value; Qubit's Math cannot, so the plan uses the Signal "${nm}" — the same test.`);
+    }
+    const r = { l: sMade[key] }; if (j) r.j = j; r.op = "equalTo"; r.r = "True"; return r;
+  };
   const row = (t, j, ci, sig) => {
+    if (flagMath(t.left) || flagMath(t.right)) return flagRow(t, j, ci);
     if (!sig && wRow(t)) {                                    // the CPR width against a number → a CPR copy's Is Narrow / Is Wide (above)
       const side = W_OPS[t.op], nm = wCopy(wOf(t.left), side, +t.right.num);
       const r0 = { l: `${nm} Is ${side === "narrow" ? "Narrow" : "Wide"}`, op: "equalTo", r: "True" }; if (j) r0.j = j; return r0;
@@ -260,6 +405,12 @@ export function qubitPlan(s, name) {
       // GUIDE UPDATE 2026-12-20: the right side is a number box + a unit select (hours / minutes / seconds); only isAbove / isBelow.
       // 2026-12-21 (Q795): "at or below N minutes" = isBelow N min + 1 s, "at or above N" = isAbove N min − 1 s — in seconds (as Time Of Day)
       const m = { above: ["isAbove", 0], below: ["isBelow", 0], at_or_above: ["isAbove", -1], at_or_below: ["isBelow", 1] }[t.op];
+      // 2026-12-31 (Q1874's 465 days in Quantman): Lens's "1 minute after entry" is known at the close of the NEXT minute = 120 s on Quantman's
+      // clock (it acted at 60 s: 74 of 186 first exits by the Quick exit the same minute, 85 when counted this way) → N minutes = N + 1 there
+      if (m && t.left.field === "since_entry" && t.right && "num" in t.right) {
+        const n = +t.right.num, up = m[0] === "isAbove", k = up ? (t.op === "above" ? Math.floor(n) + 1 : Math.ceil(n)) : (t.op === "below" ? Math.ceil(n) - 1 : Math.floor(n));
+        r.op = m[0]; r.dur = [String(Math.max(0, (k + 1) * 60 + (up ? -1 : 1))), "seconds"]; return r;
+      }
       if (!m || !t.right || !("num" in t.right))
         return { manual: `Row "${l} ${cmp(t.op)} ${opnd(t.right, raw, ci)}": Qubit's duration rows take only Is above / Is below a number — STOP and ask`, j };
       r.op = m[0];
@@ -279,6 +430,7 @@ export function qubitPlan(s, name) {
     if (x.source === "opt") extra.push("an option's prices (field: the option)");
     if (x.chart === "heikin_ashi") extra.push("Chart Type Heikin Ashi");
     if (wAlias[x.id] && !aliasNeed.has(x.id)) continue;           // only "width below / above a number" rows read it — they read a CPR copy
+    if (flagMath({ ind: x.id, out: x.out })) { label[`${x.id}|*`] = x.name; continue; }      // a CPR flag inside: the rows reading it use a Signal (flagRow)
     if (x.type === "math") {
       const steps = mathSteps(exprOf(x)), sn = steps.map((_, k) => k === steps.length - 1 ? x.name : uniq(`${x.name} ${k + 1}`));
       const side = r => r.s != null ? sn[r.s] : operand(r.o)[0];
@@ -300,6 +452,8 @@ export function qubitPlan(s, name) {
     let q = Q_IND[x.type], opt = q && q[0];
     if (x.type === "candle" && p.shift) opt = p.shift === 1 ? "Previous Candle" : "Previous Nth Candle";
     const search = opt === "Previous Candle" ? "Previous" : opt === "Previous Nth Candle" ? "Nth" : q && q[1];
+    // an index has no volume in Quantman: no value, so no entries (owner's Q1888, 2026-12-31) — new Lens quants read the future
+    if (VOL_T.includes(x.type) && x.type !== "vwap" && noVolume(x)) extra.push("it reads the index's own volume, which Quantman does not have: the quant would never trade — in Lens use Copy and edit, run the copy (it reads the future) and fill that one — STOP and ask");
     // VWAP: Qubit works it out on the future only, with one of five prices
     if (x.type === "vwap" && x.source !== "fut") extra.push("Lens reads it on the spot price, Qubit's VWAP takes a future only — STOP and ask");
     if (x.type === "vwap" && !["typical", "close"].includes(p.price || "typical")) extra.push("Qubit's Price select has open, high, low, close, typical only — STOP and ask");
@@ -322,14 +476,15 @@ export function qubitPlan(s, name) {
       continue;
     }
     const why = nameCheck(r0, DAILY.includes(x.type) ? null : (x.tf || 5));
-    if (why) misnamed.push(why);
+    if (why && qmName(r0.name).length <= NAME_MAX) misnamed.push(why);
     const it = { opt, search: opt === "Moving Average For ATR" ? opt : search, name: x.name, fields: opt === "Previous Nth Candle" ? { Period: p.shift } : q[2](p), sels: q[3](p).filter(Boolean) };
     if (Q_ALT[x.type]) it.alt = Q_ALT[x.type];
     if (q[5]) it.iv = iv;
     if (field) it.field = field;
     if (x.type === "candle_at") it.hhmm = [p.start || "09:15", p.end || "09:16"].map(h => h.split(":"));
     if (x.type === "stoch_rsi") it.verify = Object.values(it.fields).map(String);   // Qubit can keep its defaults: QF reads the card after Save
-    if (x.type === "stochastic" && +p.k_smooth > 1) notes.push(`"${x.name}" smooths %K over ${p.k_smooth} candles in Lens; Qubit's Stochastic Oscillator has no smoothing field — results can differ.`);
+    if (x.type === "stochastic" && +(p.k_smooth || 1) !== K_SMOOTH) notes.push(+p.k_smooth > 1 ? `"${x.name}" smooths %K over ${p.k_smooth} candles in Lens; Qubit's Stochastic Oscillator always uses ${K_SMOOTH} — results can differ.`
+      : `"${x.name}" does not smooth %K in Lens; Qubit's Stochastic Oscillator always smooths it over ${K_SMOOTH} candles — results can differ.`);
     if (x.type === "vwap") notes.push(`"${x.name}": Qubit's VWAP has no Candle Interval${(x.tf || 1) > 1 ? ` (Lens reads it on ${x.tf}-minute candles)` : ""} and the plan reads its Current Day VWAP — values can differ a little.`);
     if (x.type === "halftrend") notes.push(`"${x.name}": Lens's Half Trend always uses a 100-candle ATR, so the plan sets Period 100.`);
     inds.push(it);
@@ -367,6 +522,11 @@ export function qubitPlan(s, name) {
     return [L, why];
   };
   const legest = {};
+  // owner 2026-12-31 (Q1874: Quantman 3,767 trades all day, Lens 158 between 15:17 and 15:24): a POSITIONAL strategy has no "Trade During" in
+  // Quantman, so the window goes into Entry When as Time Of Day rows, last (read left to right: "everything before" AND the time). Quantman acts
+  // at :00 :14 :29 :44 — 15 s before the start / 1 s after the last entry minute hit exactly Lens's minutes
+  const winS = o.start || "09:15", winE = o.end || "15:15", timed = o.positional ? [["isAbove", winS > "09:16" && secShift(winS, -15)], ["isBelow", winE < "15:30" && secShift(winE, -59)]].filter(x => x[1]) : [];
+  const timeRows = n => timed.map(([op, t], k) => ({ l: "Time Of Day", op, t, ...(n || k ? { j: "AND" } : {}) }));
   const caseOut = cases.map((c, ci) => {
     const C = ci + 1;
     let qn = 0;
@@ -383,7 +543,7 @@ export function qubitPlan(s, name) {
         : (() => { const [L, why] = legOf(x.leg); if (why.length) manual.push(`Case ${C} Leg {L${key}}: ${why.join("; ")}`); return { open: L, no, key }; })()),
     }));
     if (c.targets && (c.targets.sl || c.targets.tp)) manual.push(`Case ${C} Transaction Targets: ${[c.targets.sl && `Stop Loss ${c.targets.sl.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.sl.unit]}`, c.targets.tp && `Take Profit ${c.targets.tp.value} ${{ pct: "%", rs: "₹", pts: "Pts" }[c.targets.tp.unit]}`].filter(Boolean).join(", ")}`);
-    return { entry: rows(c.entry, ci), exit: rows(c.exit, ci), legs, adj };
+    return { entry: [...rows(c.entry, ci), ...timeRows((c.entry && c.entry.terms || []).length)], exit: rows(c.exit, ci), legs, adj };
   });
   if (cases.length > 1) notes.push(`This quant has ${cases.length} cases — the plan fills every one (Add Case for each), each with its own Entry / Exit, legs and adjustments; the indicators are shared and entered once.`);
   if (cases.length > 1 && o.cases === "parallel") notes.push("In Lens these cases run in parallel (each on its own, trades can overlap) — set Qubit the same way if it offers it, else results differ.");
@@ -392,16 +552,23 @@ export function qubitPlan(s, name) {
   if (allLegs.some(l => l.trail)) feat.push("Trailing Stop Loss");
   if (allLegs.some(l => l.reentry)) feat.push("Re-Entry");
   if (o.daily && (o.daily.sl || o.daily.tp)) manual.push(`Daily Targets: ${[o.daily.sl && `Stop Loss ₹${o.daily.sl}`, o.daily.tp && `Take Profit ₹${o.daily.tp}`].filter(Boolean).join(", ")}`);
-  if (o.positional) manual.push(`Expiry Trade Type: Positional — close ${o.positional.days_before} trading day(s) before expiry (Qubit: Auto Expiry with its exit time and days before expiry — weekly 0 – 4, monthly 0 – 29)`);
   const [sh, sm] = (o.start || "09:15").split(":"), [eh, em] = (o.end || "15:15").split(":");
+  if (o.positional) {
+    manual.push(`Expiry: Strategy Type Positional · Expiry Before (Day) ${o.positional.days_before} · On Expiry Day Force Exit At ${pad2(eh)}:${pad2(em)} (type exactly this time, then read it back)`);
+    if (timed.length) notes.push(`This quant enters only from ${winS} to ${winE}. A Positional strategy has no "Trade During" in Quantman, so ${timed.length > 1 ? "two Time Of Day rows at the end of Entry When do" : "a Time Of Day row at the end of Entry When does"} it: ${timed.map(([op, t]) => `${op === "isAbove" ? "Is Above" : "Is Below"} ${t}`).join(" AND ")}. Without ${timed.length > 1 ? "them" : "it"} Quantman trades all day and the result is a different quant.`);
+  }
+  if (o.adjust_at === "immediate") manual.push("Advanced Options: set Adjustment / ReEntry / ReExecute / OpenNewlegs to Immediate (read it back)");
   if (o.fill === "next_open") notes.push("Lens fills at the next minute's open; Qubit at the signal price — results can differ.");
   if (!o.signal_0915 && (o.start || "09:15") <= "09:15") notes.push("Lens waits for the 09:16 close before the first entry; Qubit can act on the 09:15 candle — results can differ.");
   if (+o.slippage_pct) notes.push(`Lens counts ${o.slippage_pct}% slippage; Qubit has no such field.`);
+  // GUIDE UPDATE 2026-12-27: Qubit's calendar blocks Saturdays and Sundays ("Not available …") — a weekend start moves to the next Monday
+  const from = qubitStart(s.from);
+  if (from !== s.from) notes.push(`Start date ${s.from} → ${from}: Qubit's calendar has no Saturday / Sunday, so the plan starts on the next Monday.`);
   const to = qubitEnd(s.to);
   if (to !== s.to) notes.push(`End date ${s.to} → ${to}: Qubit's data ends about a month back (its latest day + one day of buffer).`);
-  const plan = { from: s.from, to, name, inst, feat, inds, cases: caseOut, legest, manual,
-    exp: { sh: pad2(sh), sm: pad2(sm), eh: pad2(eh), em: pad2(em), max: o.max_trades_per_day ?? 1 } };
-  return { plan, notes, pair, cut: to !== s.to ? s.to : null };
+  const plan = { from, to, name, inst, feat, inds, cases: caseOut, legest, manual,
+    exp: { sh: pad2(sh), sm: pad2(sm), eh: pad2(eh), em: pad2(em), max: o.max_trades_per_day ?? 1, ...(o.positional ? { pos: 1, days: o.positional.days_before } : {}) } };
+  return { plan, notes, pair, names: changed, cut: to !== s.to ? s.to : null };
 }
 const pad2 = v => String(+v).padStart(2, "0");
 // "HH:MM" ± seconds → "HH:MM:SS" (Time Of Day's ≤ / ≥ in Qubit)
@@ -425,9 +592,16 @@ export function nameCheck(x, tf) {
   if (nums.length && vals.length) said.unshift(vals.join(" · "));
   return said.length ? `"${x.name}" is ${said.join(", ")}` : null;
 }
+// a start on a Saturday / Sunday → the next Monday
+export function qubitStart(from) {
+  const [y, m, d] = String(from || "").split("-").map(Number), t = new Date(y, m - 1, d), w = t.getDay();
+  if (w !== 0 && w !== 6) return from;
+  t.setDate(d + (w === 6 ? 2 : 1));
+  return `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
+}
 // Qubit's data ends about a month before today (owner 2026-12-14: "always 1 month back … add 1 more for the buffer"). Seen on 14 Dec 2026:
 // Qubit's latest allowed day = 12 Nov (today − 1 month − 2 days); + 1 day of buffer → the end is cut to today − 1 month − 3 days, off a weekend.
-// The fill step still picks the latest day Qubit allows when that day is greyed out.
+// The fill step still picks the latest day Qubit allows when that day is greyed out. (Seen on 27 Dec 2026: its latest day = 25 Nov 2026.)
 export function qubitEnd(to, today = new Date()) {
   const y = today.getFullYear(), m = today.getMonth() - 1, last = new Date(y, m + 1, 0).getDate();
   const c = new Date(y, m, Math.min(today.getDate(), last) - 3);
@@ -474,6 +648,7 @@ export function QuantmanGuide({ strategy, name, lens, onClose }) {
   const blocks = useMemo(() => quantmanSteps(strategy, name), [strategy, name]);
   const [done, setDone] = useState({}), [copied, setCopied] = useState(null);
   const text = b => `${b.title}\n${b.lines.map(([l, v]) => `${l}: ${Array.isArray(v) ? v.join(" ") : v}`).join("\n")}`;
+  const noVol = (strategy.indicators || []).filter(x => VOL_T.includes(x.type) && (x.source || "spot") === "spot" && INDEX_HINT.has(x.script || strategy.index));
   const qmn = qmName(name);
   const forClaude = () => buildPrompt(qmn, qubitPlan(strategy, qmn), lens);
   const n = blocks.length, ticked = Object.values(done).filter(Boolean).length;
@@ -486,6 +661,8 @@ export function QuantmanGuide({ strategy, name, lens, onClose }) {
           <button type="button" className="sm" id="qm-copy-all" onClick={() => { copyText(blocks.map(text).join("\n\n")); setCopied("all"); }}>{copied === "all" ? "Copied" : "Copy all"}</button>
           <button type="button" className="x" onClick={onClose} aria-label="Close">×</button></div>
         <div className="modal-b">
+          {noVol.length > 0 && <div className="err-box" role="alert" id="qm-novol">This quant will not trade in Quantman: {noVol.map(x => x.name).join(", ")} read{noVol.length === 1 ? "s" : ""} the
+            index's own volume, and an index has none there. Use <b>Copy and edit</b> and run the copy: it reads the future instead.</div>}
           <div className={`qm-ai ${QM_GUIDE.learned ? "" : "new"}`} id="qm-ai">
             <span><b>Let Claude enter it:</b> open Qubit's new run page, press <b>Copy for Claude</b> and paste into Claude for Chrome or Claude desktop.
               It only fills the form — never deploys or trades, and presses Submit (5 credits) only if you change the prompt's last line to

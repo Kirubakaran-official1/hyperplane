@@ -52,7 +52,7 @@ def option_indicator(ind, mk):
     ci = 0 if o["cp"] == "CE" else 1
     back = warmup_days(ind, N)                                       # the contract's earlier days read for the warm-up
     spec = {k: v for k, v in ind.items() if k not in ("source", "option")}
-    keys = list(CATALOGUE[ind["type"]][1]) + [f"{a}@{int(k)}" for a, k in ind.get("agos") or []]
+    keys = list(CATALOGUE[ind["type"]][1]) + [f"{a}@{int(k)}" if k else a for a, k in ind.get("agos") or []]
     out = {k: np.full(D * N, np.nan) for k in keys}
     exps, ks = np.full(D, "", dtype=object), np.full(D, np.nan)
     for d in range(D):

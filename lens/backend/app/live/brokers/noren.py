@@ -226,6 +226,12 @@ class Noren(Broker):
         j = self._post("Limits", {"uid": self.uid, "actid": self.actid, **({"seg": seg} if seg else {})})
         return {k: j.get(k) for k in ("cash", "payin", "marginused", "brkcollamt") if k in j}
 
+    def span(self, positions):
+        """the broker's margin calculator (Noren SpanCalc, as in Shoonya's and Flattrade's own API libraries): the money blocked for these positions — nothing is
+        sent to the exchange. positions = [{prd, exch, instname, symname, exd, optt, strprc, buyqty, sellqty, netqty}] → ₹ (SPAN + exposure)"""
+        j = self._post("SpanCalc", {"actid": self.actid, "pos": positions})
+        return float(j.get("span") or 0) + float(j.get("expo") or 0)
+
     def logout(self):
         """end the session at the broker (Noren's Logout) — the token is dropped either way"""
         try:

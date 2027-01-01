@@ -78,7 +78,7 @@ def version_tag(built_at):
 # FAST_BLOCKS_DIR (a Docker volume of the engine, laptop only) holds a copy of NIFTY / BANKNIFTY / SENSEX, made after each build; a
 # Market reads it only while it is the current build, else the blocks themselves
 FAST = os.environ.get("FAST_BLOCKS_DIR", "")
-FAST_IDX = ("NIFTY", "BANKNIFTY", "SENSEX", "GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "CRUDEOILM")   # (+ the owner's commodities, round 58)
+FAST_IDX = ("NIFTY", "BANKNIFTY", "SENSEX", "GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "CRUDEOILM", "BTCUSD", "ETHUSD", "SOLUSD")   # (+ the owner's commodities, round 58)
 
 
 def built_of(root, idx):
@@ -173,6 +173,9 @@ def read_year(path):
 def _slots(ts, open_s=OPEN_S):
     """epoch seconds → (IST day number, minute of the session 0 … 374) — open_s: the market's opening second (MCX: 09:00)"""
     local = ts.astype(np.int64) + IST_S
+    if open_s == session.DELTA["open_min"] * 60:                  # Delta's 24 hours: 17:30 … 17:29 belong to the day they end on
+        local = local - open_s + 86400
+        return local // 86400, local % 86400 // 60
     return local // 86400, (local % 86400 - open_s) // 60
 
 
@@ -425,7 +428,7 @@ def build(idx, width=25, log=print, root=None, actions=None, keep_old=True, incr
         fut_months, mflag = {(e.year, e.month) for e in fut_exps}, {}
         for n_e, e in enumerate(exps):
             path = os.path.join(odir, f"{e.isoformat()}.parquet")
-            monthly = mflag[e] = True if mcx else e in fut_exps if (e.year, e.month) in fut_months else last_of_month[(e.year, e.month)] == e
+            monthly = mflag[e] = True if mcx else False if ses is session.DELTA else e in fut_exps if (e.year, e.month) in fut_months else last_of_month[(e.year, e.month)] == e
             ocols = _cols(con, path)
             extra = ", " + ("coalesce(volume, 0) AS volume" if "volume" in ocols else "0::BIGINT AS volume") + ", " + ("oi" if "oi" in ocols else "NULL::BIGINT AS oi")
             first = con.execute(f"SELECT min(ts), max(ts) FROM read_parquet('{path}')").fetchone()

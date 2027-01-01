@@ -56,15 +56,17 @@ def _osc_mirror(lv, lo, hi):
 class Lib:
     """the blocks of one kind × style on one instrument (src = where its prices come from: spot, or futures for volume on an index)"""
 
-    def __init__(self, kind, style, ses, vol_src="spot"):
+    def __init__(self, kind, style, ses, vol_src="spot", lines=("spot",)):
         self.kind, self.style, self.ses, self.vol_src = kind, STYLES[style], ses, vol_src
+        self.lines, self.src = tuple(lines), lines[0]              # every check on each price line: the index, its future (engine/lines.py, 2026-12-31)
         self.sname = style
         self.d = 1 if kind == "ce_buy" else -1 if kind == "pe_buy" else 0
         self.items = {}                                          # canonical item → item (one id per distinct indicator)
         self.blocks = []
 
     # ── items ──
-    def item(self, typ, tf, params, name, src="spot"):
+    def item(self, typ, tf, params, name, src=None):
+        src = src or self.src
         key = json.dumps([typ, src, tf, params], sort_keys=True)
         if key not in self.items:
             i = len(self.items)
@@ -73,6 +75,10 @@ class Lib:
 
     def px(self, tf):
         return self.item("candle", tf, {"shift": 0}, f"Price ({tf} min)")
+
+    def pv(self):
+        """the price beside the VWAP: both on the line that has the volume (the future on an index, 2026-12-31)"""
+        return self.px(1) if self.vol_src == self.src else self.item("candle", 1, {"shift": 0}, "Future price (1 min)", src=self.vol_src)
 
     @staticmethod
     def o(it, out):
@@ -96,14 +102,28 @@ class Lib:
         S, d = self.style, self.d
         tfs = S["tf"]
         trig, trend, regime = tfs["trigger"], tfs["trend"], tfs["regime"]
-        if self.kind == "range_sell":
-            self._range(trig, trend, regime)
-        else:
-            self._dir(d, trig, trend, regime)
-            self._exits(d, trig, trend)
-        for i, b in enumerate(self.blocks):
-            b["i"] = i
-            b["key"] = " & ".join(canon_term(t, self.items_by_id()) for t in b["terms"])
+        for self.src in self.lines:
+            n0 = len(self.blocks)
+            if self.kind == "range_sell":
+                self._range(trig, trend, regime)
+            else:
+                self._dir(d, trig, trend, regime)
+                self._exits(d, trig, trend)
+            if self.src == "fut" and len(self.lines) > 1:          # (the same idea × interval group: a template takes the better line, never both)
+                for b in self.blocks[n0:]:
+                    b["name"] += " — on the future"
+        for x in self.items.values():
+            if x["source"] == "fut" and not x["name"].startswith("Future"):
+                x["name"] = f"Future {x['name']}"
+        ids, seen, out = self.items_by_id(), set(), []
+        for b in self.blocks:
+            b["key"] = " & ".join(canon_term(t, ids) for t in b["terms"])
+            if (b["key"], b["side"]) in seen:                      # (the VWAP reads the future on both passes: once)
+                continue
+            seen.add((b["key"], b["side"]))
+            b["i"] = len(out)
+            out.append(b)
+        self.blocks = out
         return self
 
     def items_by_id(self):
@@ -129,7 +149,7 @@ class Lib:
                 self.add("cci", "momentum", "trigger" if tf in trig else "trend", tf, f"CCI 20 ({tf} min) {up} {lv2}",
                          "price is stretched in the trade's direction — a momentum burst", [C], [T(o(C, "value"), up, num(lv2))], level=lv2)
         for tf in trig:
-            K = self.item("stochastic", tf, {"k_period": 14, "k_smooth": 3, "d_period": 3}, f"Stochastic 14 3 3 ({tf} min)")
+            K = self.item("stochastic", tf, {"k_period": 14, "k_smooth": 3, "d_period": 3}, f"Stochastic 14 3 3 ({tf} min)")   # (%K over 3: as Quantman's)
             for lv in (70, 80):
                 lv2 = lv if d > 0 else _osc_mirror(lv, 0, 100)
                 self.add("stoch", "momentum", "trigger", tf, f"Stochastic %K ({tf} min) {up} {lv2}", "the close sits near the top of the recent range"
@@ -231,7 +251,7 @@ class Lib:
                      [P1, OR], [T(o(P1, "close"), up, o(OR, hl))])
             VW = self.item("vwap", 1, {"price": "typical"}, "VWAP", src=self.vol_src)
             self.add("vwap", "trend", "level", 1, f"Price {w} the VWAP", "the day's average price is behind the price",
-                     [P1, VW], [T(o(P1, "close"), up, o(VW, "value"))])
+                     [self.pv(), VW], [T(o(self.pv(), "close"), up, o(VW, "value"))])
 
     def _exits(self, d, trig, trend):
         dn = "below" if d > 0 else "above"
@@ -274,7 +294,7 @@ class Lib:
         if not self.style["cross"]:
             VW = self.item("vwap", 1, {"price": "typical"}, "VWAP", src=self.vol_src)
             self.add("x_vwap", "trend", "level", 1, f"Exit: price {dn} the VWAP", f"the price {word} back through the day's average",
-                     [P1, VW], [T(o(P1, "close"), dn, o(VW, "value"))], side="exit", xrole="trend")
+                     [self.pv(), VW], [T(o(self.pv(), "close"), dn, o(VW, "value"))], side="exit", xrole="trend")
         for tf in trend:
             CH = self.item("chandelier", tf, {"period": 22, "multiplier": 3, "use_close": "yes"}, f"Chandelier exit ({tf} min)")
             Pt = self.px(tf)
@@ -339,7 +359,7 @@ class Lib:
 
 def _hhmm_add(t, m):
     h, mm = map(int, t.split(":"))
-    x = h * 60 + mm + m
+    x = (h * 60 + mm + m) % 1440                                  # (Delta's day runs over midnight)
     return f"{x // 60:02d}:{x % 60:02d}"
 
 

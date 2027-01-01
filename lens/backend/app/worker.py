@@ -13,11 +13,14 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
+from . import delta
 from . import dhan as dh
 from . import dhanfill
 from . import futfill
 from . import fyers as fy
 from . import lab
+from . import upfill
+from . import vendors
 from .db import init_db, pool
 
 KINDS = {"depth": lab.probe_depth, "coverage": lab.probe_coverage, "speed": lab.probe_speed, "nightly": lab.nightly, "update": lab.update,
@@ -26,9 +29,13 @@ KINDS = {"depth": lab.probe_depth, "coverage": lab.probe_coverage, "speed": lab.
          # Dhan (2026-12-10): its own engine — never needs Fyers to be connected
          "dhan_scan": lambda c, f, j: dhanfill.scan(c, j["params"].get("indices")), "dhan_check": dhanfill.verify, "dhan_fill": dhanfill.fill,
          # the gaps of both — index options (Dhan fills) and futures (Fyers' continuous series fills) — and the futures fill
-         "gap_scan": lambda c, f, j: (dhanfill.scan(c), futfill.scan(c)), "fut_fill": futfill.fill}
+         "gap_scan": lambda c, f, j: (dhanfill.scan(c), futfill.scan(c)), "fut_fill": futfill.fill,
+         # Upstox (2027-01-01): days Fyers could not bring, from contracts still trading — never needs Fyers
+         "upstox_check": upfill.check, "upstox_fill": upfill.fill,
+         # Delta Exchange (2027-01-01): its public candles — no sign-in, never needs Fyers
+         "delta_load": delta.job, "delta_daily": delta.job}
 STORES_DATA = ("bulk", "speed", "nightly", "update", "fut_fill", "day_fill")
-NO_FYERS = ("quality", "delete", "dhan_scan", "dhan_check", "dhan_fill", "gap_scan")   # jobs that never call Fyers
+NO_FYERS = ("quality", "delete", "dhan_scan", "dhan_check", "dhan_fill", "gap_scan", "upstox_check", "upstox_fill", "delta_load", "delta_daily")   # jobs that never call Fyers
 
 
 def finish(c, jid, status, message="", wait=None):
@@ -64,6 +71,12 @@ def run_one(c):
     except fy.QuotaWait as e:
         why = str(e) if "limit was hit" in str(e) else "Today's Fyers allowance is used up"
         finish(c, job["id"], "waiting", f"{why} — this continues after midnight", tomorrow())
+    except upfill.Wait as e:
+        finish(c, job["id"], "waiting", f"{e} — tried again in 2 minutes", datetime.now(fy.IST) + timedelta(minutes=2))
+    except delta.Offline as e:
+        finish(c, job["id"], "waiting", f"{e} — tried again in 2 minutes", datetime.now(fy.IST) + timedelta(minutes=2))
+    except upfill.Gone as e:
+        finish(c, job["id"], "failed", str(e))
     except fy.NotConnected as e:
         finish(c, job["id"], "waiting", f"{e} — continues once Fyers is connected again", datetime.now(fy.IST) + timedelta(minutes=2))
     except dh.Wait as e:
@@ -80,7 +93,7 @@ def run_one(c):
     except Exception as e:                                       # noqa: BLE001
         traceback.print_exc()
         finish(c, job["id"], "failed", str(e)[:400] or e.__class__.__name__)
-    if job["kind"] in ("bulk", "nightly", "update", "delete", "dhan_fill", "fut_fill", "day_fill"):     # however it ended (done, waiting, paused, failed): what it stored is used
+    if job["kind"] in ("bulk", "nightly", "update", "delete", "dhan_fill", "fut_fill", "day_fill", "upstox_fill", "delta_load", "delta_daily"):     # however it ended (done, waiting, paused, failed): what it stored is used
         lab.blocks_sync(c, after=job["kind"])
     return True
 
@@ -116,7 +129,7 @@ def live_days_due(c):
         want.add(st.get("index"))
         txt = json.dumps(st)
         want |= {m for m in re.findall(r'"script": "([A-Z0-9&-]+)"', txt)}
-    want = sorted(x for x in want if x in fy.INDICES)
+    want = sorted(x for x in want if x in fy.INDICES and fy.INDICES[x].get("grp") != "delta")      # (Delta's days come from Delta itself: delta.due)
     today = datetime.now(fy.IST).date()
     miss = {}
     for idx in want:
@@ -175,7 +188,7 @@ def logins_due(c):
     try:                                                         # Fyers' 15-day sign-in: a reminder from 2 days before it ends
         s = fy.settings(c)
         left = fy.refresh_left(s)
-        if left is not None and left <= 2:
+        if left is not None and left <= 2 and vendors.is_on(s):    # (switched off: no reminders)
             notify.send(f"Fyers' 15-day sign-in ends in {max(0, left):.1f} days — Hyperplane ⚙ Admin → Lens admin → Fyers → Connect once "
                         "(Fyers' own page, about 1 minute). Live data stops without it.", key=f"fyers-15d-{datetime.now(fy.IST).date()}", every=86400)
             notify.inbox("admins", "data", "fyers_15d", f"Fyers' 15-day sign-in ends in {max(0, left):.1f} days", {"text": "Hyperplane ⚙ Admin → "
@@ -258,6 +271,13 @@ def main():
             with pool.connection() as c:
                 fy.load_scripts(c)
                 nightly_due(c)
+                delta.due(c)
+                try:
+                    if upfill.due(c):
+                        c.commit()
+                except Exception as e:                           # noqa: BLE001 — never stops the data jobs
+                    c.rollback()
+                    print(f"Upstox evening check: {e}", flush=True)
                 live_map_due(c)
                 logins_due(c)
                 try:

@@ -7,10 +7,12 @@
 import LIB from "./qubit-qf.js?min";          // minified at build time (vite.config.js min-text)
 
 export const QM_GUIDE = {
-  version: 10,
-  learned: "2026-12-26",
+  version: 13,
+  learned: "2026-12-31",
   // only for steps done by hand (the program does the rest)
-  text: `- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
+  text: `- Positional (overnight) quants: Expiry shows Strategy Type, Expiry Before (Day), On Expiry Day Force Exit At and Max Transactions Per Day — there
+  is NO "Trade During". The entry window is the Time Of Day rows at the end of Entry When; if QF.check() says STOP, never press Submit.
+- Several cases: the program fills EVERY case. Qubit shows "Case 1 · add · Add Case" and a "Copy Case 1" button — a new case is Add Case
   (never Copy Case), wait for "Case N", select it. Each case has its own Entry When / Exit When, legs and adjustments; the indicators are one list
   for all cases. Edit signal, Add Leg, Delete Leg N, Add Adjustment and Add/Modify Leg belong to the SELECTED case's visible panel.
 - Leg numbers are Qubit's own count PER CASE (Case 2's first leg is "Case 2 Leg 1"; the case's legs, then its adjustment action rows; gaps can
@@ -18,9 +20,14 @@ export const QM_GUIDE = {
   \`await QF.check()\` lists them ("LEG NUMBERS") and counts leg rows and Close rows apart (a Close row has a "Delete Leg" button too).
 - Leg conditions ("Case 2 Leg 1 Profit %", "Case 2 Leg 1 Already Exited", "Case N Leg M Duration After Entry") take every operator, Crosses
   Above / Below and Equal Or Above / Below included; only Time Of Day is limited to Equal To / Is Above / Is Below.
-- Dates (the last step, your own clicks): duration box → Last year (To = Qubit's latest day) → box again → Custom → change the Start Date only
-  (month select "Jan"…"Dec", year select "2022", day cells named like "Choose Monday, June 13th, 2022") → Apply. After picking a day the page
-  can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position.
+- Dates (the last step, your own clicks): duration box → menu Last week / Last month / Last 3 months / Last year / Custom → Last year (its To =
+  Qubit's latest day, about a month back: normal) → box again → Custom → Start Date only. form_input works on both selects: YEAR first
+  (2017–2026), then month (values 0–11, Nov = 10), then the day cell "Choose Friday, November 1st, 2019" → Apply. After picking a day the
+  page can scroll: find the date boxes by their DD-MM-YYYY text, never by screen position.
+- A new run starts with one default indicator "Current": one more card than the plan is right. Leave it.
+- Qubit adds spaces inside names ("ATRs" → "AT Rs"): compare names without spaces. The plan's names are short on purpose (long ones gave "error
+  code=[9999 < 9999]" on Submit) — never lengthen them; if that error still comes: STOP and tell me.
+- Volume (MFI, VWAP) needs the future: an index has none in Qubit — keep Field "Future" where the plan says it.
 - A condition row that failed partway: the program reuses it on the retry. If Save still does nothing, close the dialog without saving (Yes),
   then \`await QF.go(<that dialog's "open" step>)\`.
 - Closing a dialog without saving asks "Are you sure to close without saving" — Yes / No (No keeps the work). A click to leave a box must land
@@ -33,6 +40,9 @@ export const QM_GUIDE = {
 - In a Math item a CPR offers only Pivot, BC, TC, R 1–R 5 and S 1–S 5 (no Width %, no Is Wide / Is Narrow). The plan turns "CPR width below /
   above a number" into a copy of that CPR with Narrow / Wide Range = the number and its "Is Narrow" / "Is Wide" = True in the row (Is Wide /
   Is Narrow exist in the condition list); any other use of the width is built as (TC − BC) ÷ Pivot × 100 in three Math items.
+- Signal lists "<CPR> Is Narrow" / "<CPR> Is Wide", Math does not: a flag × value test is planned as a Signal (flag equalTo True AND the value's
+  own test, or flag equalTo False OR it). A Signal's output is just its name; a row reads it as equalTo True.
+- The calendar shows Saturdays and Sundays as "Not available …"; a weekend start is already moved to the next Monday in the plan.
 - Act on the VISIBLE dialog only; refs change when a dialog opens or closes — find them again. Click options by their exact text.
 - React boxes: a number / text box = focus, type with the keyboard, click a blank spot in the dialog (Tab can jump into a dropdown).
   Native selects = form_input(ref, VALUE). Searchable boxes = click, type a word, click the option with exactly that text.
@@ -54,7 +64,7 @@ export const QM_GUIDE = {
   Candle". "Previous Day Candle": Name, Chart Type (Candle / Heikin Ashi / Open Interest / Volume), Field — no Days back. "Previous Nth Candle":
   Name, Chart Type, Period, Candle Interval ("1 minutes" … "1 hours", no day), Field. A day candle older than yesterday cannot be made — the plan
   already uses yesterday's and says so in NOTES; never stop to ask about it.
-- Stochastic Oscillator: "Period" (Lens's No of candles), "Signal Period", Candle Interval; no smoothing field; outputs "<name> K", "<name> D".
+- Stochastic Oscillator: "Period" (Lens's No of candles), "Signal Period", Candle Interval; no smoothing field (Qubit always smooths %K over 3 candles); outputs "<name> K", "<name> D".
 - Stochastic RSI: "Rsi Period", "Stochastic Period", "K Period", "D Period", Candle Interval; outputs "<name> K", "<name> D" (no "%"). Qubit can
   keep its defaults (14/14/3/3, 5 minutes) — the program reads the card after Save and asks you to fix it when the numbers differ.
 - Parabolic SAR: "Start", "Increment", "Max"; its output is just its name. Don Chian Channel: "Length", "Lag" select (true / false); outputs
@@ -96,7 +106,7 @@ HOW:
 3. "MANUAL step …" → do just that step by hand (find the element by its label, use the HELP below), then \`await QF.done()\`.
    "ERROR step …" → the message names the field and what exists; fix that one thing by hand, then \`await QF.done()\`. To redo a step
    instead: \`await QF.go(step number)\`. If the page reloaded: run the code block again, then \`await QF.go(step number)\`.
-4. \`await QF.check()\` → it reports every case (legs, adjustments, rows) and the leg numbers; compare with the plan, fix only what differs.
+4. \`await QF.check()\` → a list of short texts: every case (legs, adjustments, rows) and the leg numbers; compare with the plan, fix only what differs.
 5. Reply in a few lines: done / the steps you did by hand and how / anything left. Then "GUIDE UPDATE:" with only NEW facts (exact labels,
    option texts, select values you saw on MANUAL / ERROR steps).${nums}
 ${notes.length ? `\nNOTES (nothing to enter):\n${notes.map(n => `- ${n}`).join("\n")}\n` : ""}${pair ? "\nA pair: Required Credits become 10.\n" : ""}

@@ -126,8 +126,9 @@ def band_text(t, n):
     return f"{int(t):,} trades — {'more' if d > 0 else 'fewer'} than the {int(n * (1 + BAND_MAX) if d > 0 else n * (1 - BAND_MAX)):,} allowed around {n:,}"
 
 
-def better(priority, row, prev, max_trades=None):
-    """the step's pick against the best so far, over the whole period (as the owner reads it); max_trades = around this many trades"""
+def better(priority, row, prev, max_trades=None, must=None, tg=None, start=None):
+    """the step's pick against the best so far, over the whole period (as the owner reads it); max_trades = around this many trades;
+    must / tg / start: a focus run's ticked conditions, each better than the quant the whole run began from (steps.run)"""
     a, b = row.get("all") or {}, prev.get("all") or {}
     P, K, D, T = _num(a, "profit"), _num(a, "kelly"), _num(a, "max_dd"), _num(a, "trades")
     c = (_num(b, "profit"), _num(b, "kelly"), _num(b, "max_dd"), _num(b, "trades"))
@@ -146,6 +147,11 @@ def better(priority, row, prev, max_trades=None):
         ok = (_weak(prev) and not _weak(row) and P >= 0.8 * c[0]) or (not _weak(row) and O.beat(None, P, K, D, T, c))
         return bool(ok), ("" if ok else "not steadier than the best so far")
     ok = bool(O.beat(_focus(priority), P, K, D, T, c))
+    if ok and must:
+        first = (start or prev).get("all") or {}
+        bad = [O.GOAL_SAY[g] for g in must if not O.met(g, lambda k: _num(a, k), lambda k: _num(first, k), tg)]
+        if bad:
+            return False, f"not every condition met: {', '.join(bad)}"
     return ok, ("" if ok else "not better than the best so far")
 
 
@@ -219,7 +225,7 @@ def run(job, market, lot, starts, progress=None, seconds=1800, cores=1, keep=0, 
                 stop[0] = stop[0] or ok is False
                 return ok
 
-            j = {key: v for key, v in job.items() if key not in ("_gm_resume", "_sm_resume", "focus", "budget", "base", "starts")}
+            j = {key: v for key, v in job.items() if key not in ("_gm_resume", "_sm_resume", "focus", "must", "budget", "base", "starts")}
             j.update(base=copy.deepcopy(best_q or base), budget=int(share), aim=aim, knobs=[], target="score")
             if max_trades:
                 t_base = _num((best_row or {}).get("all") or start.get("all") or {}, "trades")

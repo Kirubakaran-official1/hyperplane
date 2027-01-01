@@ -73,7 +73,7 @@ fn eval(prog: &[Node], s: usize, e: usize, nm: usize, noclk: bool, stack: &mut V
                     Node::Clock => {
                         let d = if noclk { 1.0 } else { 0.0 };
                         for k in 0..n {
-                            v[k] = ((lo + k) % nm + 1) as f64 - d;
+                            v[k] = (((lo + k) % nm + 1) % nm) as f64 - d; // (a day's last minute: 0, sim.Run.clock)
                         }
                     }
                     Node::Sig(w) => {

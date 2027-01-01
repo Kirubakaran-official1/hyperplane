@@ -17,6 +17,7 @@ PRICE = ("candle", {"shift": 0}, 1)               # the 1-minute candle (always 
 
 
 def _hm(m):
+    m %= 1440                                                     # (Delta's day runs over midnight)
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
@@ -165,7 +166,7 @@ def _vol():
            "( c.high - c.close ) / ( c.high - c.low )"),
     ]
     for n in (15, 30, 60):
-        out.append(_f(f"lastn{n}_pct", f"Range of the last {n} candles %", V, f"The high − low of the last {n} candles, as % of the price.", "%",
+        out.append(_f(f"lastn{n}_pct", f"Range of the last {n} candles %", V, f"The high − low of the {n} candles before this one, as % of the price.", "%",
                       {"r": ("lastn", {"period": n}), "c": p}, "( r.high - r.low ) / c.close * 100"))
     return out
 
@@ -184,8 +185,8 @@ def _bands():
         out.append(_f(f"dcpos{n}", f"Donchian position {n}", B, f"Where the price is between the lowest low (0) and the highest high (1) of {n} candles.",
                       "0-1", {"d": ("donchian", {"period": n, "lag": "no"}), "c": p}, "( c.close - d.lower ) / ( d.upper - d.lower )"))
     for n in (15, 30, 60):
-        out.append(_f(f"lastn{n}_pos", f"Position in the last {n} candles", B, f"Where the price is between the low (0) and the high (1) of the last {n} "
-                      "candles.", "0-1", {"r": ("lastn", {"period": n}), "c": p}, "( c.close - r.low ) / ( r.high - r.low )"))
+        out.append(_f(f"lastn{n}_pos", f"Position in the last {n} candles", B, f"Where the price is between the low (0) and the high (1) of the {n} "
+                      "candles before this one; above 1 = a new high.", "0-1", {"r": ("lastn", {"period": n}), "c": p}, "( c.close - r.low ) / ( r.high - r.low )"))
     out.append(_f("mrc_pos", "Mean-reversion channel position", B, "The price against the channel's mean, in steps of its inner band (±1 = at the "
                   "inner band).", "×", {"m": ("mrc", {"period": 200, "filter": "rma", "inner": 1, "outer": 2.415}), "c": p},
                   "( c.close - m.mean ) / ( m.r1 - m.mean )"))

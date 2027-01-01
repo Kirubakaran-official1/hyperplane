@@ -2,6 +2,7 @@
 // Tick two or more finished quants to see them together as one portfolio (owner 2026-11-21).
 import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDT, inr, QuantName, StatusChip } from "./ui.jsx";
+import { mktName } from "./builder.jsx";
 import { go } from "./app.jsx";
 import { CopyStatus, ExportModal, ImportModal } from "./transfer.jsx";
 
@@ -33,7 +34,7 @@ function matchQ(x, q) {
 }
 
 export function Quants({ market = "nse" }) {
-  const mcx = market === "mcx";                                     // round 58: the Quant – Commodity tab lists the commodity quants
+  const mcx = market === "mcx", delta = market === "delta";                                     // round 58: the Quant – Commodity tab lists the commodity quants
   const [qs, setQs] = useState(null), [fs, setFs] = useState([]), [f, setF] = useState("all"), [q, setQ] = useState(""), [msg, setMsg] = useState(""), [ask, setAsk] = useState(null);
   const [menu, setMenu] = useState(null), [pick, setPick] = useState([]), [tx, setTx] = useState(null), [kick, setKick] = useState(0);
   const toggle = id => setPick(p => (p.includes(id) ? p.filter(x => x !== id) : [...p, id].slice(0, 20)));
@@ -43,8 +44,8 @@ export function Quants({ market = "nse" }) {
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, [menu]);
-  const load = () => Promise.all([api("/api/quants"), api("/api/folders")]).then(([a, b]) => { setQs(a.filter(x => !!x.commodity === mcx)); setFs(b); setMsg(m => m && m.startsWith("Lens could not be reached") ? "" : m); }).catch(e => setMsg(e.message));
-  useEffect(() => { load(); }, []);
+  const load = () => Promise.all([api("/api/quants"), api("/api/folders")]).then(([a, b]) => { setQs(a.filter(x => mktName(x) === market)); setFs(b); setMsg(m => m && m.startsWith("Lens could not be reached") ? "" : m); }).catch(e => setMsg(e.message));
+  useEffect(() => { setQs(null); setF("all"); setPick([]); load(); }, [market]);
   const live = qs && qs.some(x => ["queued", "running"].includes(x.status));
   useEffect(() => { if (!live) return; const t = setInterval(load, 2500); return () => clearInterval(t); }, [live]);
   const post = async (path, json) => { setMsg(""); try { const r = await api(path, { method: "POST", json }); await load(); return r; } catch (e) { setMsg(e.message); } };
@@ -80,7 +81,7 @@ export function Quants({ market = "nse" }) {
       </div></td></tr>; };
   return (<>
     <div className="row">
-      <button type="button" className="primary" id="q-create" onClick={() => go(mcx ? "/quants/new?market=mcx" : "/quants/new")}>{mcx ? "+ Create commodity quant" : "+ Create quant"}</button>
+      <button type="button" className="primary" id="q-create" onClick={() => go(market === "nse" ? "/quants/new" : `/quants/new?market=${market}`)}>{delta ? "+ Create Delta quant" : mcx ? "+ Create commodity quant" : "+ Create quant"}</button>
       <button type="button" className="ghost" id="q-folder" onClick={() => setAsk({ title: "New folder", label: "Folder name",
         onOk: v => api("/api/folders", { method: "POST", json: { name: v.trim() } }).then(load) })}>+ New folder</button>
       <button type="button" className="ghost" id="q-import" title="Bring quants, portfolios and optimizations from another Lens" onClick={() => setTx("import")}>Import</button>
@@ -93,7 +94,8 @@ export function Quants({ market = "nse" }) {
         <button key={k} type="button" className={`fchip ${f === k ? "on" : ""}`} onClick={() => setF(k)}>{l}</button>)}
     </div>
     {msg && <div className="err-box" role="alert">{msg}</div>}
-    {!qs.length ? (mcx ? <div className="card empty" id="q-empty">No commodity quants yet. <a href="/quants/new?market=mcx" onClick={e => { e.preventDefault(); go("/quants/new?market=mcx"); }}>Create your first commodity quant</a> — gold, silver, crude oil …: pick a commodity, add indicators, set when to enter and exit, choose its futures or options, and run (MCX hours, 09:00 – 23:55).</div>
+    {!qs.length ? (delta ? <div className="card empty" id="q-empty">No Delta Exchange quants yet. <a href="/quants/new?market=delta" onClick={e => { e.preventDefault(); go("/quants/new?market=delta"); }}>Create your first Delta quant</a> — Bitcoin, Ether, Solana, US stocks or gold: add indicators, set when to enter and exit, choose the perpetual future or the day's option, and run.</div>
+      : mcx ? <div className="card empty" id="q-empty">No commodity quants yet. <a href="/quants/new?market=mcx" onClick={e => { e.preventDefault(); go("/quants/new?market=mcx"); }}>Create your first commodity quant</a> — gold, silver, crude oil …: pick a commodity, add indicators, set when to enter and exit, choose its futures or options, and run (MCX hours, 09:00 – 23:55).</div>
       : <div className="card empty" id="q-empty">No quants yet. <a href="/quants/new" onClick={e => { e.preventDefault(); go("/quants/new"); }}>Create your first quant</a> — pick an index, add indicators, set when to enter and exit, choose the legs, and run.</div>)
       : groups.map(([fo, list]) => (f === "all" && !list.length && (fo || fs.length)) ? null : (
         <div key={fo ? fo.id : "none"} className="card c-pad" data-folder={fo ? fo.name : "none"}>

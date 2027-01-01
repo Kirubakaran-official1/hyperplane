@@ -8,10 +8,12 @@ import time
 import websockets
 
 from ... import dhan as dh
+from ... import vendors
 from ...db import pool
 from ...engine import core
 from .. import hours
 from ..universe import SEG_NUM
+from . import signin
 
 URL = "wss://api-feed.dhan.co"
 SEG_NAME = {v: k for k, v in SEG_NUM.items()}
@@ -22,9 +24,8 @@ FATAL = {806: "Data APIs not subscribed", 807: "access token expired", 808: "aut
 def creds():
     with pool.connection() as c:
         r = dh.row(c)
-    if r.get("mode") == "paused" or not r["client_id"] or "access_token" not in r["sealed"]:
-        return None
-    return r["client_id"], dh.unseal("access_token", r["sealed"]["access_token"])
+    why = vendors.off_why("dhan", {**r, "token_exp": None})      # (an ended token is Dhan's to refuse: its own words are shown)
+    return (None, why) if why else ((r["client_id"], dh.unseal("access_token", r["sealed"]["access_token"])), None)
 
 
 class Disconnected(Exception):
@@ -56,11 +57,12 @@ async def run(hub, stop):
             hub.state("dhan", "reconnecting", f"its settings could not be read ({type(e).__name__})")
             await asyncio.sleep(5)
             continue
-        if not cr:
-            hub.state("dhan", "off", "Dhan is not set up, or Paused")
-            await asyncio.sleep(30)
+        if cr[0] is None:
+            hub.state("dhan", "off", cr[1])
+            await signin.wait(creds, cr, 30, stop)
             continue
-        cid, tok = cr
+        cid, tok = cr[0]
+        watch = None
         try:
             hub.state("dhan", "connecting")
             async with websockets.connect(f"{URL}?version=2&token={tok}&clientId={cid}&authType=2", max_size=2 ** 23, ping_interval=None,
@@ -72,6 +74,7 @@ async def run(hub, stop):
                 hub.feed["dhan"]["subscribed"] = len(subs)
                 hub.state("dhan", "connected")
                 backoff = 2
+                watch = signin.Watch(creds, cr)
                 last_ts, got = {}, 0.0
                 while not stop.is_set():
                     try:
@@ -84,6 +87,9 @@ async def run(hub, stop):
                         raise ConnectionError(f"no prices for {QUIET_S} s — connecting again")
                     if not hours.feeds_on(hub.markets):          # the day's last session ended: close the socket
                         hub.state("dhan", "off", hours.why_off(hub.markets))
+                        break
+                    if watch.now[0] is None:                     # switched off (2027-01-01: it stayed connected until the night before)
+                        hub.state("dhan", "off", watch.now[1])
                         break
                     if not isinstance(msg, (bytes, bytearray)):
                         continue
@@ -104,9 +110,12 @@ async def run(hub, stop):
             code = e.args[0]
             why = FATAL.get(code, f"code {code}")
             hub.state("dhan", "error" if code in FATAL else "reconnecting", f"Dhan closed the feed: {why}")
-            await asyncio.sleep(300 if code in FATAL else backoff)
+            await signin.wait(creds, cr, 300 if code in FATAL else backoff, stop)
             continue
         except Exception as e:                                   # noqa: BLE001 — network: try again
             hub.state("dhan", "reconnecting", f"{type(e).__name__}: {e}")
+        finally:
+            if watch:
+                watch.stop()
         await asyncio.sleep(backoff)
         backoff = min(60, backoff * 2)

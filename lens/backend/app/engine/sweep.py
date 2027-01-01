@@ -29,6 +29,7 @@ import time
 import numpy as np
 
 from . import core, native
+from .cores import shut as shut_cores
 from .sim import Run, reads_legs
 from .indicators import DAILY, compute_bars, compute_bars_many, core_source, on_core
 from .strategy import Invalid, normalize
@@ -176,6 +177,7 @@ class Plan:
         n0 = _strip(s0)
         cache = _IndOnly(S.cache)
         r0 = Run(s0, self.mk, self.lot, cache=cache, lean=True)
+        self.s0 = s0                                               # the quant as normalize reads it (gmplan.py)
         if r0._kern is None:
             raise core.Unsupported("the kernel does not take this quant")
         tb = native.tables(r0)
@@ -287,6 +289,8 @@ class Plan:
 
         def ids(o):
             if isinstance(o, dict):
+                if "cond" in o:                                # (a Signal is read as a condition, not by the trade loop — 2026-12-27)
+                    return
                 if "ind" in o:
                     direct.add(o["ind"])
                 for x in o.values():
@@ -298,6 +302,10 @@ class Plan:
             for cd in [c.get("exit")] + [a["when"] for a in c.get("adjustments") or []]:
                 if cd and reads_legs(cd):
                     ids(cd)
+        # (2026-12-27: two indicators with the same settings share one array, and the trade loop's values are named by their address — with one
+        # of them varied, the loop read the wrong one's: the CHECK refused the plan and the slower Python engine ran it) an array of its own each
+        for iid in direct:
+            r0.vals[iid] = {k: x.copy() if isinstance(x, np.ndarray) else x for k, x in r0.vals[iid].items()}
         self.tfs, self.vbytes = {}, {}
         for iid, (keys, spec) in self.specs.items():
             ok = [x for x in spec if x is not None]
@@ -386,8 +394,11 @@ class Plan:
             for t, tm in enumerate(c["terms"]):
                 op = core.OPS[tm["op"]]
                 unary = tm["op"] in ("is_true", "is_false")
-                td = np.array([op] + prog(tm["left"], path + ("terms", t, "left")) +
-                              prog(None if unary else tm.get("right"), path + ("terms", t, "right")), np.float64)
+                if reads_legs({"terms": [tm], "joins": []}):       # (2026-12-30, S.leg_exit: a name only — the trade loop reads it, sweep.rs Mix)
+                    td = np.array([core.OPS["below"], 1, 1, 1, 0, 1, 1, 0, 0], np.float64)
+                else:
+                    td = np.array([op] + prog(tm["left"], path + ("terms", t, "left")) +
+                                  prog(None if unary else tm.get("right"), path + ("terms", t, "right")), np.float64)
                 self.keep.append(td)
                 x = L.lc_sw_term(self.h, _a(td), len(td))
                 if x < 0:
@@ -437,6 +448,11 @@ class Plan:
         # round 70 (the adjustment mutation on Rust, engine/adjplan.py): S.gates = {(case, adjustment): "and" | "or"} — each a condition of its
         # own (a placeholder term: always true for "and", never for "or"; the candidates' genes replace it, gm.rs dynmap) read after the
         # adjustment's own condition (kern.rs Adj.gate)
+        # (2026-12-30, the genetic mutation: S.leg_exit) an Exit when that reads a leg: its rows get their term ids and the case two places for a
+        # candidate's ordinary Exit (sweep.rs Mix; gmplan.py names them)
+        self.mix_at = {}
+        mixc = {ci: cond(c["exit"], ("cases", ci, "exit")) for ci, c in enumerate(s0["cases"])
+                if getattr(S, "leg_exit", False) and c.get("exit") and ext[ci] is None}
         self.gate_cid, self.gate_tid = {}, {}
         for (gci, gk), kind_ in sorted((getattr(S, "gates", None) or {}).items()):
             td = np.array([core.OPS["above" if kind_ == "and" else "below"], 1, 3, 0, 0, 1, 1, -1e9, 0], np.float64)
@@ -480,8 +496,9 @@ class Plan:
                 d0 = r0._kern._case(ci)
                 cd0 = d0["cd"]
                 sv = []
-                for a in d0["ptrs"][:d0["n"]].tolist():
-                    s_ = src.get(int(a))
+                for j_, a in enumerate(d0["ptrs"][:d0["n"]].tolist()):
+                    # a Signal beside a leg's number (2026-12-27): a condition of the plan, like every other one
+                    s_ = (1, cond(*d0["sigs"][j_]), 0) if j_ in d0["sigs"] else src.get(int(a))
                     if s_ is None:                              # (2026-12-21: say WHICH value — an indicator output in another type / layout …)
                         who = next((f"{iid}.{key} ({getattr(v, 'dtype', type(v).__name__)}{'' if getattr(getattr(v, 'flags', None), 'c_contiguous', True) else ', not contiguous'})"
                                     for iid, outs in r0.vals.items() for key, v in outs.items() if isinstance(v, np.ndarray) and _a(v) == int(a)), "not an indicator output")
@@ -489,6 +506,9 @@ class Plan:
                     if s_[0] == 3 and any(self.slot_of[iid][0] == s_[1] for iid in self.tfs):
                         raise core.Unsupported("the trade loop reads an indicator held one value a candle")   # (kept out above: `direct`)
                     sv += list(s_)
+                if ci in mixc:
+                    self.mix_at[ci] = len(sv) // 3
+                    sv += [1, mixc[ci], 0, 1, mixc[ci], 1]
                 patch = []
                 for k, r in nalt.items():
                     cd1 = r._kern._case(ci)["cd"]
@@ -701,8 +721,7 @@ class Plan:
                 chunks = [list(range(1 + i * step, min(len(todo), 1 + (i + 1) * step))) for i in range(w)]
                 all_in = _pool_done(pool, _load_part, [c for c in chunks if c])
             finally:
-                pool.terminate()
-                pool.join()
+                shut_cores(pool)
                 gc.unfreeze()
                 _LD.clear()
             if not all_in:
@@ -807,10 +826,41 @@ class Plan:
                 return di[:n].copy(), pnl[:n].copy()
             cap = int(n)
 
-    def many(self, combos, rows=False, trades=False, threads=1):
+    def batches(self, combos, n):
+        """combos in parts of at most n that this plan can work out together (variants in groups: each part's own variants fit the memory)"""
+        combos = [tuple(int(x) for x in c) for c in combos]
+        lz = [x for x in (self.lazy, self.lazy2) if x]
+        if not lz:
+            return [combos[i:i + n] for i in range(0, len(combos), n)]
+        per = {x: max(1, int(GB * 1e9 / (2 if len(lz) > 1 else 1) // max(1, len(self.specs[x][0]) * max(1, max(self.vbytes[x]))))) for x in lz}
+        at = {c: tuple(self._variants_of(x, [c])[0] for x in lz) for c in combos}
+        out, part, held = [], [], [set() for _ in lz]
+        for c in sorted(combos, key=lambda c: at[c]):
+            new = [h | {v} for h, v in zip(held, at[c])]
+            if part and (len(part) >= n or any(len(h) > per[x] for h, x in zip(new, lz))):
+                out.append(part)
+                part, new = [], [{v} for v in at[c]]
+            part.append(c)
+            held = new
+        return out + [part] if part else out
+
+    def many_any(self, combos, rows=False, trades=False, threads=1):
+        """many() — also when the plan's variants are in groups: this part's own are worked out first (batches() keeps them small enough)"""
+        lz = [x for x in (self.lazy, self.lazy2) if x]
+        if not self.h:
+            return False
+        for x in lz:
+            self._load(x, self._variants_of(x, combos))
+        try:
+            return self.many(combos, rows=rows, trades=trades, threads=threads, loaded=True)
+        finally:
+            for x in lz:
+                self._load(x, [])
+
+    def many(self, combos, rows=False, trades=False, threads=1, loaded=False):
         """many settings on the Rust sweep's threads → {combo: (row or None, trades or None)} (None: not valid) — or False when this plan
         cannot work them out any more (its variants in groups were let go)"""
-        if not self.h or self.lazy or self.lazy2:
+        if not self.h or ((self.lazy or self.lazy2) and not loaded):
             return False
         combos = [tuple(int(x) for x in c) for c in combos]
         if not combos:
@@ -835,7 +885,7 @@ class Plan:
                 continue
             t = None
             if trades:
-                t = (di[k, :n].copy(), pn[k, :n].copy()) if n <= cap else self.trades(cb)
+                t = (di[k, :n].copy(), pn[k, :n].copy()) if n <= cap else None if loaded else self.trades(cb)
             out[cb] = (ro[k].copy() if rows else None, t)
         return out
 
@@ -1075,7 +1125,7 @@ def clean_work(keep_ids):
         return 0
     n = 0
     for f in names:
-        m = re.match(r"(?:sweep|gm|smart)_run(\d+)\.", f)
+        m = re.match(r"(?:sweep|gm|smart|cf)_run(\d+)\.", f)
         if m and int(m.group(1)) not in keep_ids:
             try:
                 os.remove(os.path.join(d, f))
@@ -1180,8 +1230,7 @@ def quick_prepare(plans, cores):
                 if not _pool_done(pool, _quick_part, items, out=got):
                     return
             finally:
-                pool.terminate()
-                pool.join()
+                shut_cores(pool)
                 gc.unfreeze()
         else:
             got = [_quick_part(it) for it in items]

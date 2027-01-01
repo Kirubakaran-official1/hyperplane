@@ -10,8 +10,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDT, inr, Info, QuantName, StatusChip, TfRule } from "./ui.jsx";
 import { go, markNav } from "./app.jsx";
 import { EquityChart, Spark, VsChart, fmtDay } from "./charts.jsx";
-import { SecondCard, SecondPick } from "./second.jsx";
-import { COMMODITY_HINT, KINDS } from "./builder.jsx";
+import { FinderV2 } from "./finder.jsx";
+import { QuantmanBadge } from "./quantman.jsx";
+import { LinePick, SecondCard, SecondPick } from "./second.jsx";
+import { startJob } from "./queue.jsx";
+import { KINDS, mktOf } from "./builder.jsx";
 import { AgentSteps } from "./tpl.jsx";
 import { summarize, view, withSlippage } from "./stats.js";
 import { PremReport } from "./premfind.jsx";              // older per-quant Premium Finder runs still open (the finder itself moved to its own app)
@@ -57,6 +60,28 @@ function GoalPicker({ goals, onChange }) {
         {GOALS.filter(([k]) => !goals.includes(k)).map(([k, l]) => <button key={k} type="button" className="fchip sm" data-add={k} onClick={() => onChange([...goals, k])}>+ {l}</button>)}</div>
     </div>);
 }
+// owner 2026-12-27 ("I choose more profit at the top and good Kelly, fewer trades, less drawdown at the bottom … more profit with the higher Kelly, with
+// less trades and drawdown … interconnect both"): with one aim at the top, the list here = what must ALSO be better than the quant now (engine
+// optimise.wins). What is on until the owner changes it, per aim:
+const MUST0 = { profit: ["kelly", "trades", "drawdown"], drawdown: ["kelly"], kelly: ["drawdown"], trades: ["kelly"] };
+const AIM_NAME = { profit: "More profit", drawdown: "Less drawdown", kelly: "Higher Kelly", trades: "Fewer trades" };
+const andList = xs => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+const mustSay = (k, tg) => k === "trades" && tg && tg.trades ? `around ${tg.trades} trades` : k === "kelly" && tg && tg.kelly != null ? `a Kelly of ${tg.kelly} or more`
+  : { kelly: "a higher Kelly", trades: "fewer trades", drawdown: "a smaller worst fall", profit: "more profit", smooth: "steadier growth", sharpe: "a better Sharpe ratio", win: "more winning trades", ratio: "more profit for each rupee of fall" }[k];
+const aimText = (f, must) => `${mustSay(f)}${must.length ? ` with ${andList(must.map(k => mustSay(k)))}` : ""}`;
+function MustPicker({ focus, must, onChange }) {
+  return (
+    <div className="fld sw-goals" id="opt-must"><span>And these must be better too <Info label="About these conditions">Your aim at the top is what it improves the most. Every
+      condition you tick here must <b>also be better than your quant now</b>: a setting with more profit but a lower Kelly, or with more trades, is refused when you tick
+      Good Kelly and Fewer trades. The more you tick, the fewer settings pass. When none passes, the result says so and shows the closest one, with a ✓ or ✗ for each
+      condition.</Info></span>
+      <div className="goal-list"><span className="goal" data-aim-goal={focus}><b>1</b>{AIM_NAME[focus]}<em>your aim, chosen at the top</em></span>
+        {GOALS.filter(([k]) => k !== focus).map(([k, l]) => { const on = must.includes(k);
+          return <button key={k} type="button" className={`fchip sm ${on ? "on" : ""}`} aria-pressed={on} data-must={k} onClick={() => onChange(on ? must.filter(x => x !== k) : [...must, k])}>{on ? "✓ " : "+ "}{l}</button>; })}</div>
+      <small className="muted" id="opt-must-say">{must.length ? <>It looks for <b>{mustSay(focus)}</b> with <b>{andList(must.map(k => mustSay(k)))}</b>, all compared with your quant now.</>
+        : <>Nothing ticked: it looks for {mustSay(focus)} only, while profit, Kelly and the worst fall each stay within 2% of your quant now.</>}</small>
+    </div>);
+}
 // owner 2026-12-15 ("if i choose the less trades … the option to bring the trades count … non mandatory … same for the kelly"): optional
 // targets for two goals — empty = as before (engine/optimise.targets)
 function GoalTargets({ trades, kelly, gt, onChange }) {
@@ -64,8 +89,8 @@ function GoalTargets({ trades, kelly, gt, onChange }) {
   const set = (k, v) => onChange({ ...gt, [k]: v });
   return (
     <div className="fld" id="opt-gtargets"><span>Goal targets (optional) <Info label="About the goal targets"><b>Trades around:</b> with Fewer trades, settings
-      closest to this many trades rank first (not simply the fewest). <b>Kelly at least:</b> with Good Kelly, settings below it are not ranked (0 – 5,
-      as the Kelly shown on the results). Leave a box empty to rank as usual.</Info></span>
+      closest to this many trades in the whole period rank first (not simply the fewest). <b>Kelly at least:</b> with Good Kelly, settings below it are not ranked (0 – 5,
+      as the Kelly shown on the results). Leave a box empty for "better than now".</Info></span>
       <div className="row gap">
         {trades && <label className="fld sm"><span>Trades around</span><input id="opt-gt-trades" type="number" min="1" step="1" placeholder="Any"
           value={gt.trades} onChange={e => set("trades", e.target.value)}/></label>}
@@ -85,9 +110,9 @@ const nice = x => { const m = 10 ** Math.floor(Math.log10(Math.max(x, 1e-9))); r
 // minutes of the session, 0 = 09:15 … 375 = 15:30 (optimise.hhmm on the engine), shown and typed as HH:MM
 // round 58: the quant's market sets the day — NSE 09:15 + 375 minutes, MCX 09:00 + 895 (setDay, from the quant's instrument)
 const DAY = { t0: 9 * 60 + 15, n: 375, open: "09:15", close: "15:30" };
-export const setDay = mcx => Object.assign(DAY, mcx ? { t0: 9 * 60, n: 895, open: "09:00", close: "23:55" } : { t0: 9 * 60 + 15, n: 375, open: "09:15", close: "15:30" });
-export const hhmm = m => { const t = DAY.t0 + Math.round(+m); return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
-const minOf = x => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(x || "")); return m ? Math.min(DAY.n, Math.max(0, +m[1] * 60 + +m[2] - DAY.t0)) : NaN; };
+export const setDay = mkt => Object.assign(DAY, mkt === "delta" ? { t0: 17 * 60 + 30, n: 1440, open: "17:30", close: "17:30" } : mkt === "mcx" ? { t0: 9 * 60, n: 895, open: "09:00", close: "23:55" } : { t0: 9 * 60 + 15, n: 375, open: "09:15", close: "15:30" });
+export const hhmm = m => { const t = (DAY.t0 + Math.round(+m)) % 1440; return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
+const minOf = x => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(x || "")); const v = m ? +m[1] * 60 + +m[2] - DAY.t0 : NaN; return m ? DAY.n === 1440 ? (v + 1440) % 1440 : Math.min(DAY.n, Math.max(0, v)) : NaN; };
 const isTime = k => k.path[k.path.length - 1] === "time";
 // a CPR level a condition reads (owner 2026-11-28: "bring the CPR levels for the optimization"): the values are level names, low → high
 // (optimise.CPR_LEVELS); Fibonacci has no R4 / S4
@@ -100,7 +125,7 @@ const kv = (k, v) => v == null ? "—" : k.path[k.path.length - 1] === "tf" ? `$
 // the numbers of a quant that can vary, each with its section (indicators · entry levels · exit levels · legs) and group: indicator
 // settings and candle intervals, the numbers in the conditions, stop loss / take profit, the ITM / OTM step and the premium
 export function knobsOf(s) {
-  setDay(COMMODITY_HINT.has(s.index));
+  setDay(mktOf(null, s.index));
   markNav(s.index);                           // (its times on its own market: NSE · MCX, round 58)
   const nm = id => { const x = s.indicators.find(i => i.id === id); return x ? (x.name || x.id) : id; };
   const opnd = o => !o ? "" : "ind" in o ? `${nm(o.ind)}${o.out && o.out !== "value" ? ` ${o.out}` : ""}` : "num" in o ? String(o.num) : "clock" in o ? "time of day" : o.time || "";
@@ -248,10 +273,21 @@ function valuesOf(k, r) {
   if (k.time) return [...new Set(out.filter(v => v >= 0 && v <= DAY.n))];
   return [...new Set(out)];
 }
+// owner 2026-12-27 ("most of the quants start to fade in the recent, unseen days … I only need to remove the unseen fade, with more profit and a good
+// drawdown"): the search then also reads the unseen days — said plainly, they are no clean test any more
+function UnseenFade({ on, set, oos, off }) {
+  return <div className="fld uf-box" id="opt-nuf-box"><span>Fade on the unseen days <Info label="About removing the unseen fade">Many settings earn well on the days used to choose and then slow down on the last {oos}% of the
+    period. With this on, a setting is kept only when it still earns at least 80% of its earlier pace on those days. Profit, Kelly, the worst fall and everything you ask for are judged over the whole period. An older slow
+    stretch is not a reason to refuse a setting, so more profit is kept than with “Remove the fade”.</Info></span>
+    <button type="button" id="opt-nuf" className={`fchip uf-b${on && !off ? " on" : ""}`} aria-pressed={on && !off} disabled={off} onClick={() => set(!on)}>{on && !off ? "✓ Remove the unseen fade" : "Remove the unseen fade"}</button>
+    {off ? <small className="muted">Not needed with the aim “Remove the fade”: it already looks at every part of the period.</small>
+      : on ? <small className="muted" id="opt-nuf-note">The last {oos}% is now used to choose as well, so it is <b>no longer a clean test</b>. Paper-trade the result before you use real money.</small>
+      : <small className="muted">Keeps only settings that still earn on the last {oos}% of the period.</small>}</div>;
+}
 const FOCUS_TXT = { trades: "fewer trades", drawdown: "a smaller worst fall", profit: "more profit", kelly: "a higher Kelly" };
 const Seg = ({ id, value, options, onChange }) => <span className="seg sm" id={id}>{options.map(([v, l]) =>
   <button key={v} type="button" data-v={v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>{l}</button>)}</span>;
-const PAUSABLE = ["grid", "smart", "genmut", "smartauto"];   // (every kind: each engine saves its place)
+const PAUSABLE = ["grid", "smart", "genmut", "smartauto", "corrfind"];   // (every kind: each engine saves its place)
 const SECS = [["ind", "Indicators"], ["sig", "Signal levels"], ["entry", "Entry levels"], ["exit", "Exit levels"], ["legs", "Legs"], ["adj", "Adjustment levels"], ["trade", "Trade & day"]];
 
 // the Adjustment Research (owner 2026-12-15: "the money from the adjustment legs … all the research in my control"): the families it may add
@@ -299,7 +335,8 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   // a second script (owner 2026-12-16): another index / stock / commodity the research may read in a few conditions — not the manual optimizer
   const [sec, setSec] = useState(pre && pre.second ? pre.second : null), [secBad, setSecBad] = useState("");
   const secOn = !!sec && (isSmart || isAr), secAm = secOn && isAr && am !== "mutate";
-  const secBody = secOn ? { second: sec } : {};
+  const [ln, setLn] = useState(pre && pre.lines ? pre.lines : "both");         // the price lines the search reads: the index, its future, or both (2026-12-31)
+  const secBody = { ...(secOn ? { second: sec } : {}), lines: ln };
   const tfBody = tfOn ? { tf_same: tfPct } : {};
   useEffect(() => { if (isAr && own == null) api(`/api/quants/${q.id}/adjustments`).then(x => setOwn(x.units || [])).catch(() => setOwn([])); }, [isAr, q.id]);
   const shTot = af.reduce((a, f) => a + (ash[f] != null && ash[f] !== "" ? +ash[f] : 100 / Math.max(1, af.length)), 0) || 1;
@@ -307,9 +344,20 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   // "Still strong lately" (owner 2026-11-27: "recent trades are not faded — give a better name"), ticked by default
   const [noFade, setNoFade] = useState(pre && pre.noFade != null ? pre.noFade : true);
   const [aim, setAim] = useState(pre && pre.aim ? pre.aim : "better");
+  const [nuf, setNuf] = useState(!!(pre && pre.nuf));                        // remove the fade on the unseen days only (owner 2026-12-27)
   const [bySteps, setBySteps] = useState(!!(pre && pre.steps));             // step by step with both engines (owner 2026-12-26)
   const [gt, setGt] = useState(pre && pre.gt ? pre.gt : { trades: "", kelly: "" });
-  const gOn = isSmart && aim.startsWith("f:") ? { trades: aim === "f:trades", kelly: aim === "f:kelly" } : { trades: goals.includes("trades"), kelly: goals.includes("kelly") };
+  // one aim at the top (fo) → the list below is what must also be better; "Remove the fade" has its own ranking
+  const fo = (isSmart || (isAr && am !== "ready")) && aim.startsWith("f:") ? aim.slice(2) : null, fadeAim = !finder && (isSmart || (isAr && am !== "ready")) && aim === "fade";
+  const [mustBy, setMustBy] = useState(pre && pre.must && pre.aim.startsWith("f:") ? { [pre.aim.slice(2)]: pre.must } : {});
+  const must = fo ? mustBy[fo] || MUST0[fo] : [], setMust = v => setMustBy({ ...mustBy, [fo]: v });
+  const gList = fo ? [fo, ...must] : fadeAim ? [] : goals, gOn = { trades: gList.includes("trades"), kelly: gList.includes("kelly") };
+  const nufOn = nuf && !fadeAim, nufBody = nufOn ? { no_unseen_fade: true } : {};
+  const nufBox = <UnseenFade on={nuf} set={setNuf} oos={+oos} off={fadeAim}/>;
+  const aimBody = { aim: fadeAim ? "fade" : "better", ...(fo ? { focus: fo, must } : {}) };
+  const foNote = fo && finder ? <small className="muted" data-focus-note>Among the quants that move on their own, it prefers {FOCUS_TXT[fo]}{must.length ? <> and asks for <b>{andList(must.map(k => mustSay(k)))}</b> than your quant now</> : ""}. Change this in “And these must be better too” below.</small>
+    : fo && <small className="muted" data-focus-note>Improves this the most: {FOCUS_TXT[fo]}. {must.length ? <>It must also bring <b>{andList(must.map(k => mustSay(k)))}</b></> : "Nothing else must improve"} — change
+    this in “And these must be better too” below. Profit, Kelly and the worst fall are never more than 2% worse than now.</small>;
   const both = useMemo(() => Object.fromEntries(q.strategy.indicators.map(x => { const u = usedIn(q.strategy, x.id); return [x.id, u.entry && u.exit]; })), [q]);
   const chosen = knobs.map((k, i) => on[i] ? { ...k, values: valuesOf(k, rg[i] || range0(k)), scope: (k.ind && both[k.ind] && scope[i]) || "both" } : null).filter(Boolean);
   const total = chosen.reduce((a, k) => a * Math.max(1, k.values.length), chosen.length ? 1 : 0);
@@ -341,17 +389,17 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
   const start = async () => {
     setBusy(true); setErr("");
     try {
-      const r = await api(`/api/quants/${q.id}/optimise`, { method: "POST", json: isAr
+      const r = await startJob(`/api/quants/${q.id}/optimise`, isAr
         ? { knobs: [], method: "adjres", budget: +ab, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent,
           no_fade: noFade, adj_focus: af, adj_shares: Object.fromEntries(af.filter(f => ash[f] != null && ash[f] !== "").map(f => [f, Math.round(+ash[f])])),
-          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, aim: aim.startsWith("f:") ? "better" : aim, ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...gtBody(gt, gOn), ...tfBody, ...secBody }
+          adj_mode: am, adj_math: allow.math !== false, adj_when: aw, allow, ...aimBody, ...nufBody, ...gtBody(gt, gOn), ...tfBody, ...secBody }
         : isSmart
-        ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, aim: aim.startsWith("f:") ? "better" : aim,
-          ...(aim.startsWith("f:") ? { focus: aim.slice(2) } : {}), ...(bySteps && !finder ? { steps: true } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt, aim: "better", focus: null } : gtBody(gt, gOn)), ...tfBody, ...secBody }
+        ? { knobs: [], method: isGm ? "genmut" : "smartauto", budget: +sb, allow, goals, slippage_pct: +slip || 0, oos_pct: +oos, min_trades: +minT, only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...aimBody, ...nufBody,
+          ...(bySteps && !finder ? { steps: true } : {}), ...(finder ? { corr_refs: refs, corr_target: +ct, period_from: pf, period_to: pt } : {}), ...gtBody(gt, gOn), ...tfBody, ...secBody }
         : { knobs: chosen.map(k => ({ path: k.path, values: k.values, label: (k.label || "").slice(0, 300), scope: k.scope, also: k.also || [], ...(k.miss ? { create: true } : {}) })),
           method: method === "auto" ? (smart ? "smart" : "grid") : method, goals, slippage_pct: +slip || 0, budget: +budget, oos_pct: +oos, min_trades: +minT,
-          only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...gtBody(gt, gOn) } });
-      onStarted(r.id);
+          only_better: onlyBetter, recent_pct: +recent, no_fade: noFade, ...nufBody, ...gtBody(gt, gOn) });
+      if (r) onStarted(r.id, r.queued);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const tick = (i, v) => { setOn({ ...on, [i]: v }); if (v && !rg[i]) setRg({ ...rg, [i]: range0(knobs[i]) }); };
@@ -364,8 +412,8 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
           onClick={() => setR(i, { tfs: (r.tfs || []).includes(t) ? r.tfs.filter(x => x !== t) : [...(r.tfs || []), t] })}>{t < 60 ? `${t}m` : "1h"}</button>)}</span>
         : k.level ? <span className="tf-pick lv-pick">{k.levels.map(l => <button key={l} type="button" data-lv={l} className={`fchip ${(r.lv || []).includes(l) ? "on" : ""}`}
             onClick={() => setR(i, { lv: (r.lv || []).includes(l) ? r.lv.filter(x => x !== l) : [...(r.lv || []), l] })}>{lvName(l)}</button>)}</span>
-        : k.time ? <span className="rng rng-time"><input type="time" min={DAY.open} max={DAY.close} value={hhmm(r.from)} onChange={e => e.target.value && setR(i, { from: minOf(e.target.value) })} aria-label="From"/>→
-          <input type="time" min={DAY.open} max={DAY.close} value={hhmm(r.to)} onChange={e => e.target.value && setR(i, { to: minOf(e.target.value) })} aria-label="To"/>every
+        : k.time ? <span className="rng rng-time"><input type="time" {...(DAY.n === 1440 ? {} : { min: DAY.open, max: DAY.close })} value={hhmm(r.from)} onChange={e => e.target.value && setR(i, { from: minOf(e.target.value) })} aria-label="From"/>→
+          <input type="time" {...(DAY.n === 1440 ? {} : { min: DAY.open, max: DAY.close })} value={hhmm(r.to)} onChange={e => e.target.value && setR(i, { to: minOf(e.target.value) })} aria-label="To"/>every
           <input type="number" step="1" min="1" value={r.step} onChange={e => setR(i, { step: e.target.value })} aria-label="Step in minutes"/>min</span>
         : <span className="rng"><input type="number" step="any" value={r.from} onChange={e => setR(i, { from: e.target.value })} aria-label="From"/>→
           <input type="number" step="any" value={r.to} onChange={e => setR(i, { to: e.target.value })} aria-label="To"/>step
@@ -389,10 +437,9 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
       {pre.rebuilt ? ` ${pre.rebuilt} value list${pre.rebuilt > 1 ? "s were" : " was"} not evenly spaced and became a range — check from → to, step.` : ""}</div>}
     {finder && <div className="card c-pad" id="opt-corr-set">
       <div className="c-h"><h3>1 · Stay uncorrelated with</h3><span className="chip" id="opt-corr-n">{refs.length} of 10</span>
-        <Info label="How the finder works">It runs the genetic mutation on this quant — it removes conditions that give little value and adds or replaces indicators — and
-          its score also asks for days that do NOT move with the quants you tick here: the correlation of the daily profit and loss on the ranked days. Under your target first,
-          then the best and steadiest. The strike, premium, expiry, lots and legs never change, so the new quant is the same instrument and the same type (for example a CE
-          buy). Two quants with a low correlation rarely lose on the same day, so together they fall less.</Info></div>
+        <Info label="How the finder works">It looks for a good, steady quant that wins and loses on other days than the ones you tick here. "Correlation" is measured day by day and week by week, and the
+          higher of the two counts. The strike, premium, expiry, lots and legs never change, so the new quant is the same instrument and the same type (for example a CE buy). Two
+          quants with a low correlation rarely lose at the same time, so together they fall less.</Info></div>
       <small className="muted">Quants of {q.strategy.index} only (the same instrument). This quant is ticked; add your others on {q.strategy.index} to stay away from all of them.</small>
       <div className="row" style={{ gap: 8, margin: "8px 0", flexWrap: "wrap", alignItems: "center" }}>
         <input type="search" id="opt-corr-q" placeholder="Search your quants" value={rs} onChange={e => setRs(e.target.value)} style={{ maxWidth: 260 }}/>
@@ -406,16 +453,19 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
           return <label key={y.id} className={`corr-q ${on ? "on" : ""}`} data-ref={y.id}><input type="checkbox" checked={on} disabled={!on && refs.length >= 10}
             onChange={e => setRefs(e.target.checked ? [...refs, y.id] : refs.filter(z => z !== y.id))}/><b>Q{y.id}</b><span>{y.name}</span>{y.id === q.id && <em className="chip">this quant</em>}</label>; })}</div>
       {!refs.length && <div className="err-box">Tick at least one quant to stay uncorrelated with.</div>}
-      <div className="row" style={{ gap: 12, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} id="opt-corr-period">
+      <div className="row cf-per" style={{ gap: 12, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} id="opt-corr-period">
         <span className="muted small">Period</span>
         <input type="date" id="opt-corr-from" value={pf} onChange={e => setPf(e.target.value)} aria-label="From"/>→
         <input type="date" id="opt-corr-to" value={pt} onChange={e => setPt(e.target.value)} aria-label="To"/>
         <label className="chk"><input type="checkbox" id="opt-corr-math" checked={allow.math !== false} onChange={e => setAllow({ ...allow, math: e.target.checked })}/><span>Use Math formulas too</span></label></div>
-      <p className="note" id="opt-corr-how" style={{ marginBottom: 0 }}>It walks step by step: the genetic mutation finds a quant that moves on its own, then it reads the result and
-        uses the genetic optimization to fix what it sees — the fade on the unseen days, too many trades or a low Kelly — or to make it better in every way. A step is kept only
-        when it really helps. It stays within the budget, using up to 10% more only to finish a needed step.</p>
+      <p className="note" id="opt-corr-how" style={{ marginBottom: 0 }}><b>First it looks in different places:</b> each look starts from another idea on your quant's own legs (a trend, a breakout, a dip) and builds a whole quant
+        from it. <b>Then it makes the best one better</b>, tuning and trying new ideas in turns. A step is kept only when the two quants together become better. You get the pick and up to 10 other
+        quants, each moving on its own.</p>
     </div>}
     {kindCard}
+    {(isSmart || isAr) && <div className="card c-pad"><LinePick id="ln" index={q.strategy.index} from={finder ? pf : q.strategy.from} to={finder ? pt : q.strategy.to} value={ln} onChange={setLn}/>
+      <div className="row ln-pick" style={{ marginTop: 8 }}><span className="muted small">This quant</span><QuantmanBadge strategy={q.strategy} id="opt-qmok"/>
+        <small className="muted">A part Quantman does not have stays in every result: fix it first with Copy and edit → Match Quantman.</small></div></div>}
     {(isSmart || isAr) && <SecondPick id="sec" index={q.strategy.index} quantId={q.id} from={finder ? pf : undefined} to={finder ? pt : undefined} value={sec} onBad={setSecBad}
       onChange={v => { setSec(v); if (v && isAr && am !== "mutate") setAm("mutate"); }}
       note={isAr ? (am === "mutate" ? "In the adjustment research the second script is used by the Mutation: it may add conditions on it to when your adjustments open and close (your entry, exit and legs stay as they are)."
@@ -430,13 +480,13 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
           — a better neighbour: a step there; none: other neighbours, then a step back to try another way. <b>3 · Tune (the rest):</b> the winner's numbers on the fast
           engine, then re-run as an ordinary backtest. Every choice is made on the ranked days only; the unseen days check the finalists. It never changes the strike,
           premium, expiry, lots, legs, re-entries or adjustments.</Info></div>
-      {!finder && <div className="fld"><span>What to aim for <Info label="What to aim for"><b>Better in every way:</b> more profit, the same Kelly or better, no bigger fall, no recent
+      <div className="fld"><span>What to aim for <Info label="What to aim for"><b>Better in every way:</b> more profit, the same Kelly or better, no bigger fall, no recent
         fade. <b>Remove the fade:</b> a quant that earns at the same pace in every part of the period. <b>Fewer trades · Less drawdown · More profit · Higher Kelly:</b>
-        improve only that one, while profit, Kelly and the worst fall each stay within 2% of your quant now.</Info></span>
-        <span className="seg sm seg-wrap" id="opt-gm-aim">{[["better", "Better in every way"], ["f:trades", "Fewer trades"], ["f:drawdown", "Less drawdown"], ["f:profit", "More profit"], ["f:kelly", "Higher Kelly"], ["fade", "Remove the fade — steady in every part"]].map(([v, l]) =>
-          <button key={v} type="button" data-aim={v} className={aim === v ? "on" : ""} onClick={() => setAim(v)}>{l}</button>)}</span>
-        {aim.startsWith("f:") && <small className="muted" data-focus-note>Improves only this: {FOCUS_TXT[aim.slice(2)]} — while profit, Kelly and the worst fall each
-          stay within 2% of your quant now. Your goals below are not used for this.</small>}</div>}
+        improve that one the most; what else must be better is ticked under "And these must be better too" below.</Info></span>
+        <span className="seg sm seg-wrap" id="opt-gm-aim">{[["better", "Better in every way"], ["f:trades", "Fewer trades"], ["f:drawdown", "Less drawdown"], ["f:profit", "More profit"], ["f:kelly", "Higher Kelly"], ["fade", "Remove the fade — steady in every part"]].filter(([v]) => !finder || v !== "fade").map(([v, l]) =>
+          <button key={v} type="button" data-aim={v} className={aim === v ? "on" : ""} onClick={() => setAim(v)}>{finder && v === "better" ? "The best beside your quant" : l}</button>)}</span>
+        {foNote}{fadeAim && <small className="muted">Ranked by steadiness over the whole period (60%), with profit and the worst fall (20% each).</small>}</div>
+      {nufBox}
       <div className="fld"><span>Quants it may try in all <Info label="About the budget">Every quant tried is a full backtest. More lets it explore more ways; 1 lakh is a
         good start, 10 lakh and more go deeper. The time is shown below.</Info></span>
         <span className="row" style={{ gap: 6, flexWrap: "wrap" }} id="opt-gm-sb">{[[100000, "1 L"], [500000, "5 L"], [1000000, "10 L"], [2000000, "20 L"], [5000000, "50 L"], [10000000, "1 Cr"]]
@@ -509,11 +559,12 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
           <button key={v} type="button" data-amode={v} className={am === v ? "on" : ""} onClick={() => setAm(v)}>{l}</button>)}</span></div>
       {am !== "ready" && <div className="adj-mode-box" id={am === "optimize" ? "opt-adj-opt" : "opt-adj-mut"}>
         <div className="fld"><span>What to aim for <Info label="What to aim for"><b>Better in every way:</b> more profit, the same Kelly or better, no bigger fall, no recent fade.
-          <b> Fewer trades · Less drawdown · More profit · Higher Kelly:</b> improve only that one, while profit, Kelly and the worst fall each stay within 2% of your
-          quant now. <b>Remove the fade:</b> earning at the same pace in every part of the period.</Info></span>
+          <b> Fewer trades · Less drawdown · More profit · Higher Kelly:</b> improve that one the most; what else must be better is ticked under "And these must be
+          better too" below. <b>Remove the fade:</b> earning at the same pace in every part of the period.</Info></span>
           <span className="seg sm seg-wrap" id="opt-adj-aim">{[["better", "Better in every way"], ["f:trades", "Fewer trades"], ["f:drawdown", "Less drawdown"], ["f:profit", "More profit"], ["f:kelly", "Higher Kelly"], ["fade", "Remove the fade — steady in every part"]].map(([v, l]) =>
             <button key={v} type="button" data-aim={v} className={aim === v ? "on" : ""} onClick={() => setAim(v)}>{l}</button>)}</span>
-          {aim.startsWith("f:") && <small className="muted" data-focus-note>Improves only this: {FOCUS_TXT[aim.slice(2)]} — while profit, Kelly and the worst fall each stay within 2% of your quant now.</small>}</div>
+          {foNote}</div>
+        {nufBox}
         {am === "optimize" ? <div className="sw-allow" id="opt-adj-allow">{[["remove", "Remove adjustment conditions that give little value"], ["add", "Try a better exit for the adjustment legs, and a filter on when they open, only if really needed"],
           ["target", "Try a target on the adjustment legs, only if really needed"]].map(([k, l]) => <label key={k} className="chk"><input type="checkbox" data-allow={k} checked={allow[k] !== false}
             onChange={e => setAllow({ ...allow, [k]: e.target.checked })}/><span>{l}</span></label>)}</div>
@@ -540,18 +591,18 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
           strike, premium, expiry, lots, re-entries or adjustments.</Info></div>
       {/* owner 2026-11-27: "a specific option only to remove the fade — its ultimate goal to remove the current fade, a quant common for all the period" */}
       <div className="fld"><span>What to aim for <Info label="What to aim for"><b>Better in every way:</b> more profit, the same Kelly or better, no bigger fall, no
-        recent fade — chosen on the first part of the period and checked on the unseen days. <b>Fewer trades · Less drawdown · More profit · Higher Kelly:</b> improve only that one, while profit,
-        Kelly and the worst fall each stay within 2% of your quant now (fewer trades: the same profit with fewer trades). <b>Remove the fade:</b> one goal only — a quant that earns in every part of
+        recent fade — chosen on the first part of the period and checked on the unseen days. <b>Fewer trades · Less drawdown · More profit · Higher Kelly:</b> improve that one the most;
+        what else must be better is ticked under "And these must be better too" below. <b>Remove the fade:</b> one goal only — a quant that earns in every part of
         the period, the recent part as well as the earlier. The period is cut in 5 equal pieces; it aims for every piece earning at the same pace, the recent part at
         least 80% of the earlier pace, and steady growth — never a deeper worst fall than your quant now, and keeping at least 90% of your quant's profit
         whenever a setting can. Because the fade is in the recent days, it looks at the whole
         period to fix it; the checks against luck (neighbouring settings, walk-forward) still apply.</Info></span>
         <span className="seg sm seg-wrap" id="opt-aim">{[["better", "Better in every way"], ["f:trades", "Fewer trades"], ["f:drawdown", "Less drawdown"], ["f:profit", "More profit"], ["f:kelly", "Higher Kelly"], ["fade", "Remove the fade — steady in every part"]].map(([v, l]) =>
           <button key={v} type="button" data-aim={v} className={aim === v ? "on" : ""} onClick={() => setAim(v)}>{l}</button>)}</span>
-        {aim.startsWith("f:") && <small className="muted" data-focus-note>Improves only this: {FOCUS_TXT[aim.slice(2)]} — while profit, Kelly and the worst fall each
-          stay within 2% of your quant now. Your goals below are not used for this.</small>}
+        {foNote}
         {aim === "fade" && <small className="muted" id="opt-aim-note">Ranked by steadiness over the whole period (60%), with profit and the worst fall (20% each). "Only better than
           now" and "Still strong lately" do not apply: the aim itself is the fade gone.</small>}</div>
+      {nufBox}
       <div className="fld"><span>Settings it may test in all <Info label="About the budget">More settings let it try more values of more numbers together. 1 lakh is a good
         start; the time is shown below.</Info></span>
         <span className="row" style={{ gap: 6, flexWrap: "wrap" }} id="opt-sb">{[[100000, "1 L"], [500000, "5 L"], [1000000, "10 L"], [2000000, "20 L"], [5000000, "50 L"], [10000000, "1 Cr"]]
@@ -591,10 +642,11 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         </details>; })}
     </div>}
     <div className="card c-pad" id="opt-how">
-      <div className="c-h"><h3>2 · Rank and test</h3></div>
+      <div className="c-h"><h3>{finder ? 3 : 2} · Rank and test</h3></div>
       <div className="sw-how">
-        <GoalPicker goals={goals} onChange={setGoals}/>
-        {!finder && <GoalTargets trades={gOn.trades} kelly={gOn.kelly} gt={gt} onChange={setGt}/>}
+        {fo ? <MustPicker focus={fo} must={must} onChange={setMust}/> : fadeAim ? <div className="fld sw-goals" id="opt-fade-goals"><span>Rank by</span><small className="muted">Your aim at the top is “Remove the fade”: settings are
+          ranked by how evenly they earn in every part of the period. No other goal is used.</small></div> : <GoalPicker goals={goals} onChange={setGoals}/>}
+        {<GoalTargets trades={gOn.trades} kelly={gOn.kelly} gt={gt} onChange={setGt}/>}
         {!isSmart && !isAr && <label className="fld"><span>Search <Info label="About the search types"><b>Every combination</b> backtests every mix of the values — sure to find the best,
           but slow when there are thousands. <b>Sampled</b> is approximate: it tests a sample — a few hundred mixes, keeping the best and combining them, round after round —
           usually nearly as good, much faster, but the very best mix can be missed. <b>Automatic</b> picks every combination whenever it fits the admin's
@@ -613,14 +665,14 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
         <label className="fld"><span>Recent part <Info label="About the recent part">The last part of the period, to see if a setting is fading. A setting is marked
           <b> Recent fade</b> when it lost money there, or earned less than half its earlier profit a day. The result page shows each setting's earlier and
           recent profit side by side.</Info></span><Seg id="opt-recent" value={+recent} onChange={setRecent} options={[[10, "Last 10%"], [20, "20%"], [30, "30%"]]}/></label>
-        <label className="fld chk-fld"><span>Only better than now <Info label="About only better than now">Keeps only the settings that beat the quant as it is now in
-          every way on the days used to choose: more profit, a Kelly as good or better, a drawdown as small or smaller — and no recent fade. The unseen days are
+        <label className="fld chk-fld"><span>Only better than now <Info label="About only better than now">{fo ? "Keeps only the settings that improve your aim and every condition you ticked, on the days used to choose, with no recent fade." : "Keeps only the settings that beat the quant as it is now in every way on the days used to choose: more profit, a Kelly as good or better, a drawdown as small or smaller — and no recent fade."} The unseen days are
           never used to choose, so they stay an honest test of what comes next. If none does, the result says so.</Info></span><label className="chk"><input type="checkbox" id="opt-better" checked={onlyBetter} onChange={e => setOnlyBetter(e.target.checked)}/>
-          <span>In every way</span></label></label>
+          <span>{fo ? "On your aim and every condition" : "In every way"}</span></label></label>
         <label className="fld chk-fld"><span>Still strong lately <Info label="About still strong lately">Keeps only the settings whose latest trades on the days used to choose
           (their last quarter) still earn at least half their earlier profit a day, and do not lose money there. A setting that worked well years ago but
           faded later is left out, even if its total looks good. The unseen days are not used for this: they stay an honest test.</Info></span><label className="chk"><input type="checkbox" id="opt-nofade" checked={noFade} onChange={e => setNoFade(e.target.checked)}/>
           <span>No recent fade</span></label></label>
+        {!isSmart && !(isAr && am !== "ready") && nufBox}
       </div>
       {!isSmart && !isAr && chosen.length > 0 && total > 1 && <p className="note" id="opt-times"><b>Every combination</b>: {total.toLocaleString("en-IN")} tests · {durS(eg.all)}
         {" "}· <b>Sampled</b> (approximate): about {smartN.toLocaleString("en-IN")} tests · {durS(es.all)}{total <= +budget ? ` (only ${total.toLocaleString("en-IN")} combinations — it tests them all too)` : ""}
@@ -637,7 +689,7 @@ function Setup({ q, info, onStarted, lim, list, pre: preJob, corr, adj }) {
     <div className="row sw-foot">
       <span className="opt-total" id="opt-total">{isAr ? <><b>Adjustment research</b> · {af.length} famil{af.length === 1 ? "y" : "ies"} · up to <b>{(+ab).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(arAll)}</b>
         <small className="muted" id="opt-est-parts" style={{ display: "block" }}>{lastAr ? `measured on this quant's O${lastAr.id}` : "a first estimate — it is measured from this quant's first run on"}</small></>
-        : isSmart ? <><b>{isGm ? "Genetic mutation" : "Genetic optimization"}</b> · up to <b>{(+sb).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(smartAll)}</b>
+        : isSmart ? <><b>{finder ? "Non-correlated finder" : isGm ? "Genetic mutation" : "Genetic optimization"}</b> · up to <b>{(+sb).toLocaleString("en-IN")}</b> settings · <b id="opt-est">{durS(smartAll)}</b>
         {isGm ? <small className="muted" id="opt-est-parts" style={{ display: "block" }}>preparing {durS(gmPrep).replace("about ", "")} · the search {durS(gmSearch).replace("about ", "")} ·
           the final tuning and report {durS(gmRest).replace("about ", "")} — {gp ? `measured on this quant's O${lastGmR.id}` : "a first estimate; it is measured from this quant's first run on"}</small>
         : <small className="muted" id="opt-est-parts" style={{ display: "block" }}>loading the data {durS(esm.load).replace("about ", "")} · testing {durS(esm.test + 30).replace("about ", "")} ·
@@ -838,7 +890,7 @@ function GenMutCard({ g: g0, run, slip, pl, own }) {
         <tbody>{g.hall.map((h, i) => <React.Fragment key={i}><tr><td>{i + 1}</td><td className="num"><b>{money(h.profit)}</b></td><td className="num">{money(h.is_profit)}</td>
           <td className={`num ${h.oos_ok ? "" : "down"}`}>{money(h.oos_profit)}</td><td className="num down">{money(h.max_dd)}</td><td className="num">{h.kelly}</td><td className="num">{h.trades}</td>
           {h.corr != null && <td className={`num ${h.corr > (g.corr_t != null ? g.corr_t : 0.3) ? "down" : "up"}`}>{h.corr.toFixed(2)}</td>}
-          <td>{h.beats ? <span className="up">{g.focus ? `✓ ${FOCUS_TXT[g.focus]}` : "✓ in every way"}</span> : <span className="muted">{g.focus ? "not yet" : "not in every way"}</span>}</td>
+          <td>{isBetter(h) ? <span className="up">{g.focus ? ((g.must || []).length ? "✓ all you asked" : `✓ ${FOCUS_TXT[g.focus]}`) : "✓ in every way"}</span> : h.beats ? <span className="muted" title="Better on the days used to choose, not over the whole period">first part only</span> : <span className="muted">{g.focus ? "not yet" : "not in every way"}</span>}</td>
           <td><button type="button" className="ghost sm" data-hall={i} onClick={() => run(h.quant, `mutation #${i + 1}`)}>Run as a quant ↗</button></td></tr>
           {open && <tr className="gm-cond"><td/><td colSpan={h.corr != null ? 9 : 8}>{h.adj ? h.adj.join(" · ") : <><span className="muted small">Entry: </span>{h.entry.join(" · ")}{h.exit.length ? <><span className="muted small"> · Exit: </span>{h.exit.join(" · ")}</> : null}</>}</td></tr>}
         </React.Fragment>)}</tbody></table></div></>}
@@ -880,8 +932,9 @@ function SmartSteps({ au, orig, runSimple, gm, ar, slip }) {
     <div className="c-h"><h3>{ar ? "What the adjustment research did" : gm ? "What the genetic mutation did" : "What the genetic optimization did"}</h3>{slip > 0 && <span className="chip">after {slip}% slippage</span>}
       {au.kind && <span className="chip" id="opt-kind-chip" title={au.kind_text}>{KIND_TXT[au.kind] || au.kind}</span>}
       {au.aim === "fade" && <span className="chip" id="opt-aim-chip">Aim: remove the fade</span>}
+      {au.nuf && <span className="chip" id="opt-nuf-chip">Unseen fade removed</span>}
       {au.tf_rule && <span className="chip" id="opt-tf-chip" title="The timeframe rule: settings that mixed more intervals were not tested">Timeframes: at least {Math.round(au.tf_rule.pct)}% on one{au.tf_rule.main ? ` (${au.tf_rule.main} min)` : ""}</span>}
-      {au.focus && <span className="chip" id="opt-focus-chip">Aim: {FOCUS_TXT[au.focus]} · profit, Kelly, worst fall kept</span>}
+      {au.focus && <span className="chip" id="opt-focus-chip">Aim: {FOCUS_TXT[au.focus]}{(au.must || []).length ? ` with ${andList(au.must.map(k => mustSay(k)))}` : " · profit, Kelly, worst fall kept"}</span>}
       <span className="chip">{ar ? "adjustment conditions" : "conditions"} {e0} → {e1}</span><span className="chip">indicators {n0} → {n1}</span>
       <span className="chip">{(au.tested || 0).toLocaleString("en-IN")} settings tested · {(au.tested_alone || 0).toLocaleString("en-IN")} quick tests</span></div>
     {au.verified && <p className={`small ${au.verified.ok ? "up" : "down"}`} id="opt-verified">{au.verified.ok
@@ -901,7 +954,7 @@ function SmartSteps({ au, orig, runSimple, gm, ar, slip }) {
         <td className="num down">{money(j.max_dd)}</td><td className="num">{j.cycles ?? "—"}</td><td className="num">{j.kelly}</td><td className="num">{j.trades}</td>
         {au.journey[0].steady != null && <><td className="num">{j.steady}</td><td className={`num ${j.pace == null ? "" : j.pace >= 80 ? "up" : j.pace < 50 ? "down" : ""}`}>{j.pace == null ? "—" : `${j.pace}%`}</td></>}
         <td>{au.aim === "fade" ? (j.fade_gone ? <span className="up">✓ gone</span> : <span className="down">still fading</span>)
-          : i === 0 ? <span className="muted">—</span> : j.beats ? <span className="up">✓ in every way</span> : <span className="muted">not yet</span>}</td></tr>)}</tbody></table></div>}
+          : i === 0 ? <span className="muted">—</span> : isBetter(j) ? <span className="up">{au.focus ? "✓ reached" : "✓ in every way"}</span> : <span className="muted" title={j.beats ? "Better on the days used to choose, not over the whole period" : undefined}>{j.beats ? "first part only" : "not yet"}</span>}</td></tr>)}</tbody></table></div>}
     <details className="opt-more"><summary>Every step it took ({au.steps.length}{au.rounds ? `, ${au.rounds} rounds` : ""})</summary>
     <ol className="smart-steps">{au.steps.map((x, i) => <li key={i} data-step={x.step}><span>{x.text}</span>
       {x.items && x.items.length > 0 && <details><summary>{x.items.length} item{x.items.length > 1 ? "s" : ""}</summary><ul>{x.items.map((t, j) => <li key={j}>{t}</li>)}</ul></details>}</li>)}</ol></details>
@@ -936,31 +989,36 @@ function Changes({ knobs, base, combo, id, extra }) {
   </div>);
 }
 
-function Ranking({ rows, knobs, T, sel, onSel, onRun, busy, te, tl, mark, corrT, jt, only }) {   // only: just the rows better than now — a row keeps its place in the ranking (#31 here = #31 in the comparison)
+function Ranking({ rows, knobs, T, sel, onSel, onRun, busy, te, tl, mark, corrT, jt, only, un, nuf }) {   // un: the list chosen on the unseen days — their numbers first   // only: just the rows better than now — a row keeps its place in the ranking (#31 here = #31 in the comparison)
     // jt: "after 1% slippage" when the numbers shown are not the ones it was ranked by
   const [sorts, setSorts] = useState([]), [show, setShow] = useState(25);
   const W = r => r.all || r.is;                                   // the whole period (older optimizations without it: the ranked days)
   // owner 2026-11-28: "only the first page of the ranking has the P&L line — I found it while sorting": every ranking row has its line now
   // (rep.top_lines); older optimizations keep only the top ones' (te.curves)
-  const lines = useMemo(() => new Map([...(tl || []), ...((te && te.curves) || [])].map(c => [keyOf(c.combo), c.curve])), [te, tl]);
+  const lines = useMemo(() => new Map([...rows.filter(r => r.curve), ...(tl || []), ...((te && te.curves) || [])].map(c => [keyOf(c.combo), c.curve])), [te, tl, rows]);
   const nLines = lines.size;
   // the non-correlated finder (owner 2026-12-13: "add the correlation column in the existing table … sort and get the top 10 from there, and
   // the correlation rank"): each row's correlation with your quant(s) on the ranked days, from its P&L line (rep.top_lines[].corr)
-  const cmap = useMemo(() => new Map((tl || []).filter(c => c.corr != null).map(c => [keyOf(c.combo), c.corr])), [tl]);
+  const cmap = useMemo(() => new Map([...(tl || []), ...rows].filter(c => c.corr != null).map(c => [keyOf(c.combo), c.corr])), [tl, rows]);
   const crank = useMemo(() => { const v = rows.map(r => cmap.get(keyOf(r.combo))).filter(x => x != null).sort((a, b) => a - b);
     return r => { const c = cmap.get(keyOf(r.combo)); return c == null ? null : v.indexOf(c) + 1; }; }, [rows, cmap]);
   const corrCols = cmap.size ? [{ k: "cr", label: "Correlation", title: "How much this setting's days move with your quant(s): 0 = not at all, 1 = the same days (the ranked days). Lower is better.",
       get: r => { const c = cmap.get(keyOf(r.combo)); return c == null ? 9 : c; }, fmt: v => v === 9 ? "—" : <b className={corrT != null && v <= corrT + 1e-9 ? "up" : "down"}>{v.toFixed(corrT != null && Math.abs(v - corrT) < 0.01 ? 3 : 2)}</b>, num: true, low: true },
     { k: "crk", label: "Corr. rank", title: "1 = the least correlated setting in this list", get: r => { const k = crank(r); return k == null ? 1e9 : k; }, fmt: v => v === 1e9 ? "—" : v, num: true, low: true }] : [];
+  const unCols = [{ k: "op", label: "Unseen profit", title: "Profit on the unseen days (the last part of the period)", get: r => r.oos.profit, fmt: v => <b>{inr(Math.round(v))}</b>, sign: true, num: true },
+    { k: "uk", label: "Unseen Kelly", title: "Kelly on the unseen days", get: r => r.oos.kelly, fmt: v => <b>{v}</b>, num: true },
+    { k: "ud", label: "Unseen worst fall", title: "The worst fall inside the unseen days", get: r => r.oos.max_dd, fmt: v => inr(-Math.round(v)), cls: "down", num: true, low: true },
+    { k: "ut", label: "Unseen trades", get: r => r.oos.trades, num: true }, { k: "os", label: "Unseen Sharpe", get: r => r.oos.sharpe, num: true }];
+  const hasT = rows.some(r => r.is && r.is[T] != null);         // (a list of settings outside the requested ranking has no score: no empty column)
   const cols = [...knobs.map((k, j) => ({ k: `k${j}`, label: k.label.replace(/^.*· /, ""), title: k.label, get: r => k.values[r.combo[j]], num: true, ...(isTime(k) ? { fmt: v => hhmm(v) } : isLevel(k) ? { get: r => r.combo[j], fmt: v => lvName(k.values[v]) } : {}) })),
-    { k: "t", label: TNAME[T], title: `The ranking number — worked out on the ranked days only (the days used to choose)${jt ? `, ${jt}` : ""}; every other number is the whole period`, get: r => r.is[T], fmt: v => <b>{fmtT(T, v)}</b>, num: true },
-    ...corrCols,
+    ...(!hasT ? [] : [{ k: "t", label: TNAME[T], title: `The ranking number — worked out on the ranked days only (the days used to choose)${jt ? `, ${jt}` : ""}; every other number is the whole period`, get: r => r.is[T] == null ? -1 : r.is[T], fmt: v => v === -1 ? <span className="muted" title="Not in the requested ranking: it does not meet everything you asked for">—</span> : <b>{fmtT(T, v)}</b>, num: true }]),
+    ...corrCols, ...(un ? unCols : []),
     ...(nLines ? [{ k: "pl", label: "P&L line", nosort: true, cls: "spark-td", title: "The profit over the whole period, each line on its own scale — the dashed line is where the unseen days begin",
       get: r => r, fmt: r => { const c = lines.get(keyOf(r.combo)), a = W(r);
         return c ? <span className="spark-w" title={`Profit ${inr(Math.round(a.profit))} · worst fall ${inr(-Math.round(a.max_dd))} · whole period`}><Spark curve={c} days={te.days} mark={mark}/></span>
           : <span className="muted small" title={`This optimization kept the line of its top ${nLines} settings only — click Run ↗ to see this one's`}>—</span>; } }] : []),
-    ...(rows[0] && rows[0].recent ? [{ k: "tg", label: "Tags", title: "Better = beats the quant now in every way · Fade = weak in the recent part",
-      get: r => (r.beats ? 2 : 0) + (r.fade ? 0 : 1), fmt: v => <span className="opt-tags">{v >= 2 && <i className="tg ok">Better</i>}{v % 2 === 0 && <i className="tg bad">Fade</i>}{v === 1 ? "—" : null}</span> }] : []),
+    ...(rows[0] && rows[0].recent ? [{ k: "tg", label: "Tags", title: "Better = better than your quant now over the whole period and on the days used to choose · First part only = better only on the days used to choose · Fade = weak in the recent part",
+      get: r => (corrT != null ? 0 : isBetter(r) ? 4 : rankedOnly(r) ? 2 : 0) + (r.fade ? 0 : 1), fmt: v => <span className="opt-tags">{v >= 4 ? <i className="tg ok">Better</i> : v >= 2 ? <i className="tg wait">First part only</i> : null}{v % 2 === 0 && <i className="tg bad">Fade</i>}{v === 1 ? "—" : null}</span> }] : []),
     // owner 2026-11-27: "I chose #1 for its very small drawdown — after the test it shows 4 K, why?": these columns showed the RANKED days only
     // (₹1,836), the backtest the whole period (₹4,116 — the fall came on the unseen days). They are the whole period now: what a backtest shows.
     { k: "p", label: "Profit", title: "Whole period — the same as a backtest of this setting", get: r => W(r).profit, fmt: v => inr(Math.round(v)), sign: true, num: true },
@@ -972,13 +1030,13 @@ function Ranking({ rows, knobs, T, sel, onSel, onRun, busy, te, tl, mark, corrT,
     { k: "ke", label: "Kelly", title: "Whole period", get: r => W(r).kelly, num: true }, { k: "wp", label: "Win %", title: "Whole period", get: r => W(r).win_pct, num: true },
     { k: "sh", label: "Sharpe", title: "Whole period", get: r => W(r).sharpe, num: true },
     { k: "tr", label: "Trades", title: "Whole period", get: r => W(r).trades, num: true },
-    { k: "op", label: "Unseen profit", title: "Profit on the days never used to choose (the last part of the period)", get: r => r.oos.profit, fmt: v => inr(Math.round(v)), sign: true, num: true },
-    { k: "os", label: "Unseen Sharpe", get: r => r.oos.sharpe, num: true }, { k: "h", label: "Holds", get: r => r.holds ? 1 : 0, fmt: v => v ? <span className="up">✓</span> : <span className="down">✗</span> },
+    ...(un ? [] : [{ k: "op", label: "Unseen profit", title: nuf ? "Profit on the last part of the period" : "Profit on the days never used to choose (the last part of the period)", get: r => r.oos.profit, fmt: v => inr(Math.round(v)), sign: true, num: true },
+    { k: "os", label: "Unseen Sharpe", get: r => r.oos.sharpe, num: true }]), { k: "h", label: "Holds", get: r => r.holds ? 1 : 0, fmt: v => v ? <span className="up">✓</span> : <span className="down">✗</span> },
 
     { k: "rb", label: "Robust", title: "Robustness score out of 100: neighbours · walk-forward · deflated Sharpe · consistency", get: r => r.robust ? r.robust.score : -1,
       fmt: v => v < 0 ? "—" : <b className={v >= 60 ? "up" : v < 40 ? "down" : ""}>{v}</b>, num: true }];
   const sorted = useMemo(() => {
-    const idx = rows.map((r, i) => i).filter(i => !only || rows[i].beats);
+    const idx = rows.map((r, i) => i).filter(i => !only || isBetter(rows[i]));
     if (!sorts.length) return idx;
     return idx.sort((a, b) => { for (const [k, dir] of sorts) { const c = cols.find(x => x.k === k), va = c.get(rows[a]), vb = c.get(rows[b]); if (va !== vb) return (va < vb ? -1 : 1) * dir; } return a - b; });
   }, [rows, sorts, only]);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -990,14 +1048,14 @@ function Ranking({ rows, knobs, T, sel, onSel, onRun, busy, te, tl, mark, corrT,
   };
   return (<>
     <div className="row" style={{ gap: 8 }}><span className="muted small" id="opt-rank-note">Every number is the <b>whole period</b> — what a backtest of that setting shows —
-      except {TNAME[T]}, worked out on the ranked days{jt ? ` ${jt}` : ""}, and the Unseen profit / Sharpe columns.{nLines ? " The P&L line shows how the profit grew: smooth and rising is steady; long flat or falling stretches are drawdowns." : ""} Click a column to sort; <b>Shift + click</b> to sort by more columns.</span>
+      except {!hasT ? "" : nuf ? `${TNAME[T]}${jt ? ` (${jt})` : ""}, and ` : `${TNAME[T]}, worked out on the ranked days${jt ? ` ${jt}` : ""}, and `}the Unseen columns.{nLines ? " The P&L line shows how the profit grew: smooth and rising is steady; long flat or falling stretches are drawdowns." : ""} Click a column to sort; <b>Shift + click</b> to sort by more columns.</span>
       {sorts.length > 0 && <button type="button" className="ghost sm" id="opt-unsort" onClick={() => setSorts([])}>Back to the ranking</button>}</div>
     <div className="tw"><table className="t sw-t"><thead><tr><th>#</th>{cols.map(c => { const at = sorts.findIndex(x => x[0] === c.k);
       return <th key={c.k} className={`${c.num ? "num" : ""}${c.nosort ? "" : " srt"}${at >= 0 ? " on" : ""}`} title={c.title || `Sort by ${c.label}`} data-col={c.k} onClick={e => click(e, c)}
         aria-sort={at >= 0 ? (sorts[at][1] > 0 ? "ascending" : "descending") : "none"}>{c.label}{at >= 0 && <i>{sorts[at][1] > 0 ? "▲" : "▼"}{sorts.length > 1 ? at + 1 : ""}</i>}</th>; })}<th/></tr></thead>
       <tbody>{sorted.slice(0, show).map(i => { const r = rows[i];
-        return <tr key={r.combo.join("-")} data-rank={i + 1} className={`click${keyOf(r.combo) === sel ? " picked" : ""}`} onClick={() => onSel(keyOf(r.combo))}>
-          <td>{i + 1}</td>{cols.map(c => { const v = c.get(r); return <td key={c.k} className={`${c.num ? "num" : ""} ${c.sign ? (v >= 0 ? "up" : "down") : c.cls || ""}`}>{c.fmt ? c.fmt(v) : v}</td>; })}
+        return <tr key={r.combo.join("-")} data-rank={r.rk || i + 1} className={`click${keyOf(r.combo) === sel ? " picked" : ""}`} onClick={() => onSel(keyOf(r.combo))}>
+          <td>{r.rk || i + 1}</td>{cols.map(c => { const v = c.get(r); return <td key={c.k} className={`${c.num ? "num" : ""} ${c.sign ? (v >= 0 ? "up" : "down") : c.cls || ""}`}>{c.fmt ? c.fmt(v) : v}</td>; })}
           <td><button type="button" className="ghost sm" disabled={busy} onClick={e => { e.stopPropagation(); onRun(r.combo); }}>Run ↗</button></td></tr>; })}</tbody></table></div>
     {sorted.length > show && <button type="button" className="ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => setShow(show + 50)}>Show more ({sorted.length - show} left)</button>}
   </>);
@@ -1045,7 +1103,7 @@ function Progress({ job, model }) {
   // the smart optimizer: its step — the message before " · N of M settings tested" (e.g. "Remove first · round 2 · tuning 8 numbers together")
   const smartJob = ["smartauto", "genmut", "corrfind", "agent", "adjres", "steps"].includes(job.strategy.method);
   const stepTxt = smartJob && msg && !/^[\d,]+ /.test(msg) && !/^Loading/.test(msg) ? msg.split(/ · [\d,]+ (?:of [\d,]+ )?settings tested/)[0].replace(/[ ·]+$/, "") : null;
-  const word = stepTxt ? stepTxt : { wait: "Waiting for the engine", load: "Loading the data", test: "Testing the settings", report: "Preparing the report" }[phase];
+  const word = stepTxt ? stepTxt : { wait: "Waiting its turn in the queue", load: "Loading the data", test: "Testing the settings", report: "Preparing the report" }[phase];
   // smart: the first guess from the budget, then — once a tenth of the budget is used — what the pace so far says (it may finish early)
   const ran = began ? (now - began) / 1000 : 0, frac = total ? done / total : 0;
   const guess = estOf(model, job.strategy.budget || 0).all + 30 + 2 * model.rb - ran;
@@ -1076,16 +1134,53 @@ function Progress({ job, model }) {
 const money = v => v == null || !isFinite(v) ? "—" : inr(Math.round(v));
 const pctTxt = (a, b) => a > 0 ? ` (${b >= a ? "+" : "−"}${Math.abs(Math.round(100 * (b - a) / a))}%)` : "";
 
+// ── what was asked (owner 2026-12-27, the two choosers together): the aim, every ticked condition, and what may never be given up — the same rule as the
+// engine's (optimise.wins / beat). `whole` on a row = the rule over the whole period; `beats` = on the days used to choose. Better = both.
+const GF = { smooth: ["smooth", 1], drawdown: ["max_dd", -1], profit: ["profit", 1], kelly: ["kelly", 1], sharpe: ["sharpe", 1], trades: ["trades", -1], win: ["win_pct", 1], ratio: ["ratio", 1] };
+const GLABEL = { smooth: "Steady growth", drawdown: "Worst fall", profit: "Profit", kelly: "Kelly", sharpe: "Sharpe ratio", trades: "Trades", win: "Winning trades", ratio: "Profit ÷ worst fall" };
+const isBetter = r => !!r.beats && r.whole !== false, rankedOnly = r => !!r.beats && r.whole === false;
+const goalMet = (g, a, b, tg) => { const [f, sg] = GF[g], x = a[f], y = b[f];
+  if (g === "trades" && tg && tg.trades != null) return Math.abs(x - tg.trades) <= 0.1 * tg.trades || Math.abs(x - tg.trades) < Math.abs(y - tg.trades);
+  return g === "kelly" && tg && tg.kelly != null ? x >= tg.kelly : sg * x > sg * y; };
+const askedOf = sm => { const must = sm.must || [];
+  return [[sm.focus, "aim"], ...must.map(g => [g, "must"]), ...["profit", "kelly", "drawdown"].filter(g => g !== sm.focus && !must.includes(g)).map(g => [g, "keep"])]; };
+function condRows(rep, s) {
+  const nuf = nufOf(rep), sm = rep.summary, c = rep.current, share = rep.in_days / Math.max(1, rep.in_days + rep.out_days);
+  const one = (g, how, a, b, tg) => { if (!a || !b) return null; const [f, sg] = GF[g]; return how === "keep" ? sg * a[f] >= sg * b[f] - 0.02 * Math.abs(b[f]) : goalMet(g, a, b, tg); };
+  return askedOf(sm).map(([g, how]) => ({ g, how, now: c.all[GF[g][0]], v: s.all[GF[g][0]], whole: one(g, how, s.all, c.all, sm.tg),
+    ranked: nuf ? one(g, how, s.all, c.all, sm.tg) : one(g, how, s.is, c.is, sm.tg && sm.tg.trades != null ? { ...sm.tg, trades: Math.max(1, sm.tg.trades * share) } : sm.tg) }));
+}
+const connected = rep => !!(rep.summary && rep.summary.focus && Array.isArray(rep.summary.must) && rep.current);
+function CondCard({ rep, s, name, id = "opt-conds", title, chip, children }) {
+  const rows = condRows(rep, s), asked = rows.filter(r => r.how !== "keep"), n = asked.filter(r => r.whole).length, tg = rep.summary.tg;
+  const f = (g, v) => v == null || !isFinite(v) ? "—" : g === "profit" || g === "drawdown" ? money(v) : g === "win" ? `${v}%` : g === "trades" ? Number(v).toLocaleString("en-IN") : String(v);
+  const ic = ok => ok == null ? <span className="muted">—</span> : ok ? <span className="up">✓</span> : <span className="down">✗</span>;
+  const say = r => r.how === "keep" ? "not worse (2% allowed)" : mustSay(r.g, tg);
+  return <div className="card c-pad" id={id}>
+    <div className="c-h"><h3>{title || "What you asked for"}</h3><span className={`chip ${n === asked.length ? "ok" : "bad"}`} data-met={`${n}/${asked.length}`}>{n} of {asked.length} better over the whole period</span>{chip}
+      <Info label="About what you asked for">Your aim and every condition you ticked, for {name}, against your quant now. <b>Whole period</b> is what a backtest of the setting shows. <b>Days used to
+        choose</b> is the part the search could see{nufOf(rep) ? " (here the whole period, because you asked for no fade at the end)" : ""}. A setting counts as better only when both agree. The rows “not worse” were not ticked; they are only kept from getting worse.</Info></div>
+    <div className="tw"><table className="t vs-t cond-t"><thead><tr><th>You asked for</th><th className="num">Now</th><th className="num">{name}</th><th>Whole period</th><th>Days used to choose</th></tr></thead>
+      <tbody>{rows.map(r => <tr key={r.g} data-cond={r.g} data-how={r.how} data-ok={r.whole ? 1 : 0}><td>{r.how === "keep" ? <span className="muted">{GLABEL[r.g]} {say(r)}</span> : <><b>{GLABEL[r.g]}</b> <span className="muted small">{say(r)}{r.how === "aim" ? " · your aim" : ""}</span></>}</td>
+        <td className="num">{f(r.g, r.now)}</td><td className="num"><b>{f(r.g, r.v)}</b></td><td>{ic(r.whole)}</td><td>{ic(r.ranked)}</td></tr>)}</tbody></table></div>
+    {children}</div>;
+}
+
 function checklist(rep, b) {
   const c = rep.current, mc = rep.mc, mn = rep.mc_now, out = [];
-  if (c) {
+  if (connected(rep)) {
+    const money2 = g => g === "profit" || g === "drawdown", T = { profit: ["More profit", "Less profit"], kelly: ["Higher Kelly", "Kelly not higher"], drawdown: ["Smaller fall", "Fall not smaller"], trades: ["Fewer trades", "Not fewer trades"],
+      smooth: ["Steadier", "Not steadier"], sharpe: ["Better Sharpe", "Sharpe not better"], win: ["Wins more often", "Wins less often"], ratio: ["Better profit ÷ fall", "Profit ÷ fall not better"] };
+    condRows(rep, b).forEach(r => { const tt = r.g === "trades" && rep.summary.tg && rep.summary.tg.trades != null ? ["Near your trade count", "Far from your trade count"] : T[r.g], v = x => money2(r.g) ? money(x) : x;
+      out.push([r.g === "drawdown" ? "dd" : r.g, !!r.whole, `${GLABEL[r.g]} over the whole period: ${v(r.now)} → ${v(r.v)}`, r.how === "keep" ? `${GLABEL[r.g]} ${r.whole ? "kept" : "worse"}` : tt[r.whole ? 0 : 1]]); });
+  } else if (c) {
     const up = b.all.profit > c.all.profit;
     out.push(["profit", up, `${up ? "More profit over the whole period" : "No more profit than your quant now"}: ${money(c.all.profit)} → ${money(b.all.profit)}${pctTxt(c.all.profit, b.all.profit)}`, up ? "More profit" : "Less profit"]);
     out.push(["dd", b.all.max_dd <= c.all.max_dd, `${b.all.max_dd <= c.all.max_dd ? "A worst fall as small or smaller" : "A bigger worst fall"}: ${money(c.all.max_dd)} → ${money(b.all.max_dd)}`, b.all.max_dd <= c.all.max_dd ? "Smaller fall" : "Bigger fall"]);
     out.push(["kelly", b.all.kelly >= c.all.kelly, `Risk per trade (Kelly) ${b.all.kelly >= c.all.kelly ? "as good or better" : "worse"}: ${c.all.kelly} → ${b.all.kelly}`, b.all.kelly >= c.all.kelly ? "Kelly as good" : "Lower Kelly"]);
   }
-  out.push(["holds", !!b.holds, b.holds ? `It made money on the unseen days: ${money(b.oos.profit)} on days it never saw while it was chosen${c && c.oos ? ` (your quant now: ${money(c.oos.profit)})` : ""}`
-    : `It did not hold up on the unseen days (${money(b.oos.profit)}), the days it never saw while it was chosen`, b.holds ? "Holds on unseen days" : "Fails on unseen days"]);
+  out.push(["holds", !!b.holds, b.holds ? `It made money on the unseen days: ${money(b.oos.profit)}${nufOf(rep) ? " (those days were used to refuse fading settings)" : " on days it never saw while it was chosen"}${c && c.oos ? ` (your quant now: ${money(c.oos.profit)})` : ""}`
+    : `It did not hold up on the unseen days (${money(b.oos.profit)})${nufOf(rep) ? "" : ", the days it never saw while it was chosen"}`, b.holds ? "Holds on unseen days" : "Fails on unseen days"]);
   if (rep.years) { const y = rep.years; out.push(["years", y.grade === 2 && y.worst > 0, y.worst > 0 ? `Every year made money after ${y.slip}% slippage; the weakest made ${money(y.worst)}`
     : `${y.up} of ${y.of} years made money after ${y.slip}% slippage; the worst lost ${money(Math.abs(y.worst))}`, y.worst > 0 ? "Every year made money" : "A losing year"]); }
   if (b.recent) out.push(["fade", !b.fade, b.fade ? `It is fading: the recent part (last ${rep.recent_pct}%) earned only ${money(b.recent.profit)}`
@@ -1102,8 +1197,8 @@ function checklist(rep, b) {
 // nothing said so. The comparison starts at the slippage of the quant's own page (engine/plain.py works both quants out there too); the switch shows it as
 // the search judged it. An optimization made before that: a plain note.
 const slipOf = s => +((s && s.options) || {}).slippage_pct || 0;
-const slipTxt = v => v > 0 ? `${v}% slippage` : "no slippage";
-const SlipSeg = ({ id, own, judged, at, set }) => <Seg id={id} value={at} onChange={set} options={[["own", `As on your quant's page · ${slipTxt(own)}`], ["judged", `As judged · ${slipTxt(judged)}`]]}/>;
+export const slipTxt = v => v > 0 ? `${v}% slippage` : "no slippage";
+export const SlipSeg = ({ id, own, judged, at, set }) => <Seg id={id} value={at} onChange={set} options={[["own", `As on your quant's page · ${slipTxt(own)}`], ["judged", `As judged · ${slipTxt(judged)}`]]}/>;
 function SlipSwitch({ judged, own, pl, at, set, now, pick }) {
   if (Math.abs(judged - own) < 1e-9) return judged > 0 ? <p className="muted small" id="opt-slip-note">All numbers are after {judged}% slippage on every buy and sell, the same as on your quant's page.</p> : null;
   if (!pl) return <div className="note" id="opt-slip-note">These numbers are after <b>{slipTxt(judged)}</b>{judged > 0 ? " on every buy and sell" : ""}; your quant's own page shows {slipTxt(own)}, so its profit there is different. Edit and run again to see both here.</div>;
@@ -1152,7 +1247,7 @@ function Insights({ rep, s, withMc }) {
   const out = [];
   if (c) {
     const d = s.all.profit - c.all.profit, ddb = s.all.max_dd <= c.all.max_dd;
-    out.push(tile("ins-better", "Is it really better?", s.beats ? "ok" : d > 0 ? "wait" : "bad", s.beats ? "Yes, in every way" : d > 0 ? "Partly" : "No",
+    out.push(tile("ins-better", "Is it really better?", isBetter(s) ? "ok" : d > 0 || s.beats ? "wait" : "bad", isBetter(s) ? (connected(rep) ? "Yes, on all you asked" : "Yes, in every way") : d > 0 || s.beats ? "Partly" : "No",
       `${d >= 0 ? "+" : "−"}${money(Math.abs(d))}${pctTxt(c.all.profit, s.all.profit)} profit · ${ddb ? "a smaller" : "a bigger"} worst fall (${money(s.all.max_dd)} vs ${money(c.all.max_dd)})`));
   }
   const sc = s.robust ? s.robust.score : null;
@@ -1504,6 +1599,23 @@ function FinderReport({ rep, st0, st, knobs, okTop, runAs, busy, err, own, judge
 function Report(props) {                                         // a Premium Finder run has its own page (premfind.jsx)
   return props.job.result && props.job.result.premfind ? <PremReport {...props}/> : <ReportMain {...props}/>;
 }
+// ── the lists above the ranking (owner 2026-12-27: "only 100 is visible … bring 1000 in the output page with the different categories, requested is the default …
+// one better tab called unseen based output"): engine/views.py keeps up to 1,000 settings a list; a list is read when its tab is opened
+const VIEWS = { req: ["Requested", () => "Everything you asked for, in the order you asked for it."],
+  unseen: ["Best on unseen days", p => `The strongest on the last ${p}% of the period: a high Kelly and profit there, with a small fall.`],
+  steady: ["No recent fade", p => `Still earning at least 80% of their earlier pace on the last ${p}% of the period, the most profit first.`],
+  profit: ["More profit", () => "The most profit over the whole period."],
+  kelly: ["Higher Kelly", () => "The highest Kelly, among settings that keep at least half of your quant's profit."],
+  drawdown: ["Less drawdown", () => "The smallest worst fall, among settings that keep at least half of your quant's profit."] };
+const nufOf = rep => !!(rep.summary && rep.summary.no_unseen_fade);
+function RankTabs({ list, view, set, out }) {
+  const v = list.find(x => x.k === view);
+  return <div className="rk-tabs"><div className="rk-row" id="opt-views" role="tablist" aria-label="Lists of settings">{list.map(x => <button key={x.k} type="button" role="tab" aria-selected={view === x.k} data-view={x.k}
+      className={`fchip${view === x.k ? " on" : ""}`} onClick={() => set(x.k)}>{VIEWS[x.k][0]} <b>{x.n.toLocaleString("en-IN")}</b></button>)}</div>
+    {v && <p className="muted small" id="opt-view-say">{VIEWS[view][1](out)}{v.total > v.n ? ` The first ${v.n.toLocaleString("en-IN")} of ${v.total.toLocaleString("en-IN")}.` : ""}
+      {view !== "req" && " They do not have to meet everything you asked for, so read the tags and the numbers before you run one."}</p>}</div>;
+}
+
 function ReportMain({ job, q }) {
   const rep = job.result, st0 = job.strategy, au = rep.auto, T = st0.target, sm = rep.summary;
   // the smart optimizer: the final ranking's numbers and the quant they apply to (conditions removed / added); the "now" of each is the
@@ -1512,9 +1624,19 @@ function ReportMain({ job, q }) {
   const okTop = rep.top.filter(r => r.ok);
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [selK, setSel] = useState(null);
   // the ranking shows only the settings better than your quant now when there are any (owner 2026-11-27: "should be the default selection")
-  const [better, setBetter] = useState(() => okTop.some(r => r.beats));
+  const [better, setBetter] = useState(() => !!rep.corrfind || okTop.some(isBetter));
   // which slippage the comparison shows · a new quant gets the slippage of the quant it came from (2026-12-26: at the search's 1 % its page showed another
   // profit than the old quant's page for the same trades)
+  const vw = (rep.views || []).filter(v => v.n && VIEWS[v.k]), nuf = nufOf(rep), outPct = Math.round(100 * rep.out_days / Math.max(1, rep.in_days + rep.out_days)) || job.strategy.oos_pct;
+  const [view, setView] = useState(vw.length && !okTop.length ? vw[0].k : "req"), [pool, setPool] = useState({}), [vErr, setVErr] = useState(""), [allV, setAllV] = useState("a");
+  const needs = k => vw.some(v => v.k === k && (k !== "req" || v.n > okTop.length)) && !pool[k];
+  const loadView = k => { setVErr(""); if (needs(k)) api(`/api/opt/${job.id}/rows?view=${k}`).then(x => setPool(p => ({ ...p, [k]: x }))).catch(e => setVErr(e.message)); };
+  useEffect(() => { loadView(view); }, [view, job.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const listOf = useMemo(() => { const top = new Set(okTop.map(r => keyOf(r.combo))), o = { req: [...okTop, ...((pool.req && pool.req.rows) || []).filter(r => !top.has(keyOf(r.combo)))] };
+    Object.keys(pool).forEach(k => { if (k !== "req") o[k] = pool[k].rows; }); Object.keys(o).forEach(k => { o[k] = o[k].map((r, i) => ({ ...r, rk: i + 1 })); }); return o; }, [pool, rep]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const found = k => { for (const v of [view, ...Object.keys(listOf)]) { const r = (listOf[v] || []).find(x => keyOf(x.combo) === k); if (r) return { r, v }; } return null; };
+  const corrOf = r => r.corr != null ? r.corr : (((rep.top_lines || []).find(x => keyOf(x.combo) === keyOf(r.combo)) || {}).corr);
+  const [fSel, setFSel] = useState(0);
   const [slipAt, setSlipAt] = useState("own"), own = slipOf(q.strategy), judged = slipOf(st0.base);
   const atOwn = x => ({ ...x, options: { ...(x.options || {}), slippage_pct: own } });
   const runQuant = async (strat, tag = "simpler") => {        // a whole quant (a simpler one, or one the genetic mutation found) as a new quant, in a new tab
@@ -1535,63 +1657,107 @@ function ReportMain({ job, q }) {
   if (rep.agent) return <AgentReport ag={rep.agent} rep={rep}/>;   // (the agent's own page: no "your quant now", no step internals)
   if (rep.adjres && !rep.adjres.sensed) return <AdjReport rep={rep} run={runQuant}/>;     // (an Adjustment Research before 15 Dec round 3: its own page)
   const ar = rep.adjres, arSrc = ar ? adjStatSrc(ar) : [];
-  if (rep.corr_refs && st0.corr) return <FinderReport rep={rep} st0={st0} st={st} knobs={knobs} okTop={okTop} runAs={runAs} busy={busy} err={err} own={own} judged={judged}/>;
+  const fin = !!(rep.corrfind && rep.corrfind.v === 2 && rep.corr), finT = fin ? rep.corrfind.target : null;
+  if (rep.corr_refs && st0.corr && !fin) return <FinderReport rep={rep} st0={st0} st={st} knobs={knobs} okTop={okTop} runAs={runAs} busy={busy} err={err} own={own} judged={judged}/>;
   const b = sm.robust || okTop[0], best = sm.best;
-  if (!best || !b) return <>{rep.steps && <StepsCard x={rep.steps} slip={judged}/>}{rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}{ar && <AdjSense a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}<div className="card c-pad"><div className="err-box">{ar && !au ? "This quant has no adjustment number to search (no adjustment of the families chosen, and no ready-made one fitted). Tick other families, or check the quant's legs." : !sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
+  const cn = connected(rep), near = cn && sm.closest, nearOk = near && near.fade && condRows(rep, near).every(r => r.ranked);   // (all it was asked for, but fading)
+  const rankCard = (rowsOf, more) => { const raw = listOf[view], unt = view === "unseen", bt = view === "req" ? better : allV === "b", setBt = v => view === "req" ? setBetter(v === "b") : setAllV(v);
+    const { rows: rows0, at, seg, days, tl, te: te_ } = rowsOf(raw || []), low = r => { const x = corrOf(r); return x != null && x <= finT + 0.02; }, rows = fin && bt && rows0.some(low) ? rows0.filter(low) : rows0, wait = !raw || (view === "req" && needs("req") && !vErr);
+    return <div className="card c-pad" id="opt-top">
+      <div className="c-h"><h3>{fin ? "Every setting of the last search" : "Ranking"}</h3>{seg || (at && <span className="chip" id="opt-rank-at">{at}</span>)}<span className="chip" id="opt-counts">{fin ? `${Math.max(sm.valid, ...vw.map(v => v.total)).toLocaleString("en-IN")} settings` : `${sm.tested.toLocaleString("en-IN")} tested · ${sm.valid.toLocaleString("en-IN")} ${sm.only_better ? "passed everything you asked" : "with enough trades"}`}{!fin && sm.better != null && !(sm.only_better && sm.better === sm.valid) ? ` · ${sm.better.toLocaleString("en-IN")} better than now${nuf ? "" : " on the days used to choose"}${more || ""}` : ""}</span>
+        {(fin ? rows0.some(low) && !rows0.every(low) : rows[0] && rows[0].recent) && <Seg id="opt-better-f" value={bt ? "b" : "a"} onChange={setBt} options={[["b", fin ? "Under your target" : "Better than now"], ["a", "All"]]}/>}
+        <Info label="About the ranking">{view === "req" ? <>Ranked by {T === "score" ? "your goals (and a quarter for a steady day-to-day edge)" : TNAME[T]} {nuf ? "over the whole period, the last part included (you asked for no fade there)." : `on the first part of the period only. "Unseen" is the same setting on the last part, never used to
+          rank.`} ✓ = it also made money there with at least half its first-part Sharpe ratio.</> : <>{VIEWS[view][1](outPct)} Taken from every setting with enough trades; settings with the same result are shown once.</>} Click a row to compare it with your quant above.{seg ? ` The order is always the one judged ${jt || "by the search"}; the switch changes the numbers and the tags you see.` : ""}</Info></div>
+      {vw.length > 0 && <RankTabs list={vw} view={view} set={setView} out={outPct}/>}
+      {unt && !nuf && <p className="note" id="opt-unseen-note">Picking from this list uses the unseen days to choose, so they are no longer a clean test for that setting. Paper-trade it before you use real money.</p>}
+      {vErr && <div className="err-box" role="alert">{vErr} <button type="button" className="ghost sm" onClick={() => loadView(view)}>Try again</button></div>}
+      {wait && !vErr && <p className="muted small" id="opt-view-wait">Loading the list…</p>}
+      {bt && !fin && rows.length > 0 && !rows.some(isBetter) && <p className="muted small">None of these settings is better than your quant now {connected(rep) ? "on everything you asked" : "in every way"} over the whole period. Choose All to see them.</p>}
+      {rows.length > 0 && <Ranking key={view} rows={rows} only={bt && !fin} corrT={fin ? finT : undefined} knobs={knobs} T={T} sel={selK || (b && keyOf(b.combo))} onSel={showSel} onRun={runAs} busy={busy} te={te_ || (days ? { days, curves: [] } : null)} tl={tl} mark={rep.split_day} jt={seg && slipAt === "own" ? jt : ""} un={unt} nuf={nuf}/>}
+    </div>; };
+  const jt = judged > 0 ? `after ${judged}% slippage` : "", showSel = k => { setSel(k); const el = document.getElementById("opt-compare"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  if (fin) { const some = own !== judged && (listOf[view] || []).some(r => r.own), on = some && slipAt === "own", hit = selK ? found(selK) : null, m = r => on && r.own ? { ...r, ...r.own } : r;
+    const line = hit && ((rep.top_lines || []).find(x => keyOf(x.combo) === selK) || {}).curve;
+    return <FinderV2 rep={rep} names={(rep.corr.names && rep.corr.names.length ? rep.corr.names : (st0.corr || {}).names) || ["your quant"]} own={own} judged={judged} runQuant={runQuant} slipAt={slipAt} setSlipAt={setSlipAt} busy={busy} err={err} days={rep.top_equity.days}
+      sel={fSel} setSel={i => { setFSel(i); setSel(null); }} row={hit ? { r: { ...m(hit.r), corr: corrOf(hit.r) }, line, name: `${hit.v === "req" ? "" : `${VIEWS[hit.v][0]} `}#${hit.r.rk}`, text: settingsText(knobs, hit.r.combo), run: () => runAs(hit.r.combo) } : null}
+      rankCard={rankCard(raw => ({ rows: on ? raw.filter(r => r.own).map(r => ({ ...m(r), is: { ...r.own.is, [T]: r.is[T] } })) : raw, at: jt, tl: on ? [] : rep.top_lines, te: rep.top_equity, days: pool[view] && pool[view].days,
+        seg: some ? <SlipSeg id="opt-slip-rank" own={own} judged={judged} at={slipAt} set={setSlipAt}/> : null }))}/>; }
+  if (!best || !b) return <>{near && <CondCard rep={rep} s={near} name="Closest one" id="opt-closest" title={nearOk ? "Better on what you asked, but fading" : "Nothing passed everything you asked"} chip={judged > 0 ? <span className="chip">after {judged}% slippage</span> : null}>
+      <p className="note">{nearOk ? `Settings like this one were better on everything you asked, but ${nuf ? `on the last ${outPct}% of the period they earned under 80% of their earlier pace` : "their latest trades earned under half their earlier pace"}, so none was accepted and your quant stays the best. This is the one that came closest.`
+        : `No setting was better on your aim and on every condition together, so your quant stays the best. This is the one that came closest${near.fade ? "; its latest trades are also fading" : ""}.`} You can run it to look at its trades, or run the
+        search again with one condition less or a bigger budget.</p>
+      {err && <div className="err-box" role="alert">{err}</div>}
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}><button type="button" className="primary sm" id="opt-run-closest" disabled={busy} onClick={() => runAs(near.combo)}>Run the closest one ↗</button>
+        <button type="button" className="ghost sm" id="opt-closest-edit" onClick={() => go(`/quants/${q.id}/optimise?from=${job.id}`)}>Change the conditions</button></div>
+      <Changes knobs={knobs} base={st.base} combo={near.combo} id="opt-closest-changes" extra={au ? smartRows(au) : null}/></CondCard>}{rep.steps && <StepsCard x={rep.steps} slip={judged}/>}{rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus, must: au && au.must }} run={runQuant}/>}{au && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar}/>}{ar && <AdjSense a={ar}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc}/>}{!near && <div className="card c-pad"><div className="err-box">{ar && !au ? "This quant has no adjustment number to search (no adjustment of the families chosen, and no ready-made one fitted). Tick other families, or check the quant's legs." : !sm.only_better && sm.no_fade ? "Every setting with enough trades has faded lately (its recent trades earned under half its earlier pace). Edit and run again without \"Still strong lately\" to see them anyway."
+    : sm.only_better && nuf ? `No setting was better on everything you asked and also kept its pace on the last ${outPct}% of the period, so your quant stays the best of what was tried. Edit and run again with fewer conditions, a bigger budget, or without “Remove the unseen fade”.`
+    : sm.only_better && sm.focus ? "No setting was better on your aim and on every condition you ticked, with no recent fade, so your quant stays the best of what was tried. Edit and run again with fewer conditions or a bigger budget."
     : sm.only_better ? "No setting beat your quant as it is now in every way (more profit, a Kelly as good, a drawdown as small, no recent fade) — your quant is already the best of what was tried. Edit and run again without \"Only better than now\" to see the best ones anyway."
-    : `No setting had at least ${st.min_trades} trades in the first part of the period — lower "Fewest trades to count", or widen the dates.`}</div></div></>;
+    : `No setting had at least ${st.min_trades} trades in the first part of the period — lower "Fewest trades to count", or widen the dates.`}</div></div>}
+    {vw.length > 0 && rankCard(raw => { const some = own !== judged && raw.some(r => r.own), on = some && slipAt === "own";      // (the same switch as with a winner)
+      return { rows: on ? raw.filter(r => r.own).map(r => ({ ...r, ...r.own, is: { ...r.own.is, [T]: r.is[T] } })) : raw, at: jt, days: pool[view] && pool[view].days,
+        seg: some ? <SlipSeg id="opt-slip-rank" own={own} judged={judged} at={slipAt} set={setSlipAt}/> : null }; })}</>;
   const w = rep.walk, te = rep.top_equity, cur = rep.current;
   const recK = keyOf(b.combo), sel = selK || recK;
-  const s = okTop.find(r => keyOf(r.combo) === sel) || (keyOf(b.combo) === sel ? b : null) || b;
+  const hit = selK ? found(sel) : null, s = okTop.find(r => keyOf(r.combo) === sel) || (keyOf(b.combo) === sel ? b : null) || (hit && hit.r) || b;
   // the page at the quant page's own slippage (owner 2026-12-26: "the bottom table is not yet resolved … check the complete output page"): every block follows
   // one switch. A result that has not every row there (time ran out) keeps its ranking as judged
   const pl = cur && rep.plain && rep.plain.current ? rep.plain : null, pmap = new Map((pl ? pl.rows : []).map(r => [keyOf(r.combo), r])), ownOn = !!pl && slipAt === "own";
-  const mergeOwn = r => { const p = pmap.get(keyOf(r.combo)); return p ? { ...r, ...p, is: { ...p.is, [T]: r.is[T] } } : r; };
-  const fullOwn = !!pl && okTop.every(r => pmap.has(keyOf(r.combo))), rankOwn = ownOn && fullOwn, okV = rankOwn ? okTop.map(mergeOwn) : okTop, plOn = ownOn ? pl : null;
+  const ownRow = r => pmap.get(keyOf(r.combo)) || r.own || null, mergeOwn = r => { const p = ownRow(r); return p ? { ...r, ...p, is: { ...p.is, [T]: r.is[T] } } : r; };
+  const fullOwn = !!pl && okTop.every(r => pmap.has(keyOf(r.combo))), rankOwn = ownOn && fullOwn, plOn = ownOn ? pl : null;
   const rank = okTop.indexOf(s), isRec = keyOf(s.combo) === recK && !!sm.robust;
-  const name = isRec ? "★ Recommended" : rank >= 0 ? `#${rank + 1}` : "This setting";
-  const curve = te && (te.curves.find(c => keyOf(c.combo) === keyOf(s.combo)) || (rep.top_lines || []).find(c => keyOf(c.combo) === keyOf(s.combo)) || null);
+  const name = isRec ? "★ Recommended" : rank >= 0 ? `#${rank + 1}` : hit ? (hit.v === "req" ? `#${hit.r.rk}` : `${VIEWS[hit.v][0]} #${hit.r.rk}`) : "This setting";
+  const curve = te && (te.curves.find(c => keyOf(c.combo) === keyOf(s.combo)) || (rep.top_lines || []).find(c => keyOf(c.combo) === keyOf(s.combo)) || (s.curve ? s : null));
   // the comparison at the quant page's own slippage (pl), or as the search judged it
-  const pr = pl && pmap.get(keyOf(s.combo)), asOwn = !!pr && ownOn;
-  const vRep = asOwn ? { ...rep, current: pl.current, cur_equity: pl.cur_equity, ...(pl.mc ? { mc: pl.mc, mc_now: pl.mc_now } : {}) } : rep, vS = asOwn ? mergeOwn(s) : s, vCurve = asOwn ? pr : curve;
-  const mcOwn = ownOn && !!pl.mc, mc = mcOwn ? pl.mc : rep.mc, mcNow = mcOwn ? pl.mc_now : rep.mc_now, jt = judged > 0 ? `after ${judged}% slippage` : "", adjSlip = Math.abs(own - judged) > 1e-9 ? judged : 0;
+  const pr = pl && ownRow(s), asOwn = !!pr && ownOn;
+  const vRep = asOwn ? { ...rep, current: pl.current, cur_equity: pl.cur_equity, ...(pl.mc ? { mc: pl.mc, mc_now: pl.mc_now } : {}) } : rep, vS = asOwn ? mergeOwn(s) : s, vCurve = asOwn && pr.curve ? pr : curve;
+  const mcOwn = ownOn && !!pl.mc, mc = mcOwn ? pl.mc : rep.mc, mcNow = mcOwn ? pl.mc_now : rep.mc_now, adjSlip = Math.abs(own - judged) > 1e-9 ? judged : 0;
   const atChip = own_ => (judged > 0 || own_) && <span className="chip">{own_ ? slipTxt(own) : jt}</span>;
   const picks = te ? te.curves.map(c => ({ k: keyOf(c.combo), l: sm.robust && keyOf(c.combo) === recK ? "★ Recommended" : `#${okTop.findIndex(r => keyOf(r.combo) === keyOf(c.combo)) + 1}` }))
     .sort((x, y) => (y.l[0] === "★") - (x.l[0] === "★")) : [];
   const list = checklist(rep, b), fails = list.filter(x => !x[1]).length;
-  const key = (!cur || b.all.profit > cur.all.profit) && b.holds && !b.fade;
-  const V = key && fails <= 1 ? ["ok", "The optimized setting looks better than your quant now", "It passes the checks below. Run it as a new quant, look through its trades, and start it small."]
+  // the two choosers together: judged on what was asked, over the whole period too (a setting better only on the days used to choose is not called better)
+  const key = (cn ? isBetter(b) : !cur || b.all.profit > cur.all.profit) && b.holds && !b.fade;
+  const lost = cn ? condRows(rep, b).filter(r => !r.whole).map(r => ["kelly", "sharpe"].includes(r.g) ? GLABEL[r.g] : GLABEL[r.g].toLowerCase()) : [];
+  const alt = !key && cn ? okTop.find(r => isBetter(r) && r.holds && !r.fade) : null, altN = alt ? okTop.indexOf(alt) + 1 : 0;
+  const V = cn ? (key && fails <= 1 ? ["ok", "Better than your quant now on everything you asked", "It is better on your aim and on every condition, over the whole period and on the days used to choose. Run it as a new quant, look through its trades, and start it small."]
+    : key ? ["wait", "Better on everything you asked, with warnings", `${fails} of the ${list.length} checks below are not met. Read them before you trust it.`]
+      : ["bad", lost.length ? `Keep your quant for now: over the whole period it did not hold on ${andList(lost)}` : "Keep your quant for now: it did not hold up on the days it never saw", "It was better on the days used to choose, but that did not carry over to the whole period. So it is not called better."])
+    : key && fails <= 1 ? ["ok", "The optimized setting looks better than your quant now", "It passes the checks below. Run it as a new quant, look through its trades, and start it small."]
     : key ? ["wait", "Better on profit, with warnings: try it carefully", `${fails} of the ${list.length} checks below are not met. Read them before you trust it.`]
       : ["bad", "Keep your quant as it is for now", "The optimized setting is not clearly better: it does not earn more, did not hold up on the days it never saw, or is fading lately."];
   const pbo = rep.robustness && rep.robustness.pbo;
-  const showSel = k => { setSel(k); const el = document.getElementById("opt-compare"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
   return (<>
     <div className={`card c-pad opt-verdict v-${V[0]}`} id="opt-best">
       <div className="opt-v1"><i className="opt-dot"/><b id="opt-verdict">{V[1]}</b>
         <Info label="About the verdict">{V[2]} {sm.robust ? "The recommended setting is the most robust one among the top quarter by your goals, not simply the top score (that is often a lucky spike)." : ""}
           {sm.robust && !sm.robust.same_as_best ? ` The highest first-part score was ${settingsText(knobs, best.combo)}: it ranks #1 but is less robust.` : ""}
-          {" "}{sm.tested.toLocaleString("en-IN")} settings tested, {sm.valid.toLocaleString("en-IN")} with enough trades{sm.better != null ? `, ${sm.better.toLocaleString("en-IN")} better than your quant now in every way` : ""}.
+          {" "}{sm.tested.toLocaleString("en-IN")} settings tested, {sm.valid.toLocaleString("en-IN")} {sm.only_better ? "passed everything you asked" : "with enough trades"}{sm.better != null ? `, ${sm.better.toLocaleString("en-IN")} better than your quant now in every way` : ""}.
           {sm.stopped === "time" ? " The optimization reached its time limit: these are the settings it tested." : ""}{rep.late ? ` Traded from ${fmtDay(rep.days[0])}: the longest setting needed that much history first.` : ""}</Info>
         <ul className="opt-pills" id="opt-checks">{list.map(([k, ok, t, short]) => <li key={k} data-check={k} className={ok ? "ok" : "no"} title={t}>{ok ? "✓" : "✗"} {short}</li>)}</ul>
         {judged > 0 && <span className="chip" id="opt-judged">Judged after {judged}% slippage</span>}
         <button type="button" className="primary sm" id="opt-run-best" disabled={busy} onClick={() => runAs(b.combo)}>Run {sm.robust ? "the recommended" : "the best"} ↗</button></div>
       {err && <div className="err-box" role="alert">{err}</div>}
+      {nuf && <p className="note" id="opt-nuf-say" style={{ marginBottom: 0 }}>You asked to remove the fade on the last {outPct}% of the period, so those days were used to choose as well. They are no longer a clean test: paper-trade the new quant before you use real money.</p>}
+      {alt && <div className="note row" id="opt-alt" style={{ gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 0 }}><span>#{altN} in the ranking is better on everything you asked over the whole period too: {money(alt.all.profit)} profit, worst fall {money(alt.all.max_dd)}, Kelly {alt.all.kelly}, {alt.all.trades} trades.</span>
+        <button type="button" className="sm" id="opt-alt-see" onClick={() => showSel(keyOf(alt.combo))}>See #{altN}</button></div>}
     </div>
+    {cn && <CondCard rep={vRep} s={vS} name={name} chip={atChip(asOwn)}/>}
 
     {rep.steps && <StepsCard x={rep.steps} added={au && au.new} slip={judged} own={own} pl={plOn}/>}
-    {rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus }} run={runQuant} slip={judged} own={own} pl={plOn}/>}
+    {rep.corr && <CorrCard c={rep.corr}/>}<SecondCard s={rep.second}/>{rep.genmut && <GenMutCard g={{ ...rep.genmut, ar: !!ar, corr_t: rep.corr && rep.corr.target, focus: au && au.focus, must: au && au.must }} run={runQuant} slip={judged} own={own} pl={plOn}/>}
     {au && !rep.agent && <SmartSteps au={au} orig={st0.base} runSimple={runQuant} gm={!!rep.genmut && !ar} ar={!!ar} slip={judged}/>}
     {ar && <AdjSense a={ar} slip={adjSlip}/>}
     <div className="card c-pad" id="opt-compare">
       <div className="c-h"><h3 id="opt-compare-h">Old quant vs researched</h3>
         <Info label="About this comparison">Your quant exactly as it is, and one optimized setting, both over the same days. "Unseen days" = the last {100 - Math.round(100 * rep.in_days / (rep.in_days + rep.out_days))}% of the
-          period, never used to choose the setting. Pick another setting with the buttons, or click a row of the ranking.</Info>
+          period, {nuf ? "used here to refuse settings that fade" : "never used to choose the setting"}. Pick another setting with the buttons, or click a row of the ranking.</Info>
         <button type="button" className="primary sm" id="opt-sel-run" disabled={busy} onClick={() => runAs(s.combo)}>Run {name} as a new quant ↗</button></div>
       {picks.length > 1 && <div className="row sw-ranks" id="opt-picks">{picks.map(p => <button key={p.k} type="button" className={`fchip ${p.k === keyOf(s.combo) ? "on" : ""}`} data-pick={p.l}
         onClick={() => setSel(p.k)}>{p.l}</button>)}</div>}
       <div className="row opt-sel-h" id="opt-sel"><b>{name}</b><span className="muted small">{settingsText(knobs, s.combo)}</span>
         <span className={`chip ${s.holds ? "ok" : "bad"}`}>{s.holds ? "✓ holds up on unseen days" : "✗ did not hold up on unseen days"}</span>
-        {s.recent && <span className={`chip ${s.beats ? "ok" : "bad"}`}>{s.beats ? "✓ better than now in every way" : "✗ not better than now in every way"}{judged > 0 ? ` after ${judged}% slippage` : ""}</span>}
+        {s.recent && <span className={`chip ${isBetter(s) ? "ok" : "bad"}`} id="opt-sel-beats">{isBetter(s) ? (cn ? "✓ better on all you asked" : "✓ better than now in every way") : s.beats ? "✗ better on the first part only, not over the whole period" : cn ? "✗ not better on all you asked" : "✗ not better than now in every way"}{judged > 0 ? ` after ${judged}% slippage` : ""}</span>}
         {s.fade && <span className="chip bad">Recent fade</span>}</div>
       {cur && <SlipSwitch judged={judged} own={own} pl={pr ? pl : null} at={slipAt} set={setSlipAt} now={cur} pick={pr ? { ...pr, judged: s.all } : null}/>}
       <h4 className="sub-h">Profit over the whole period <span className="muted small">(the dashed line marks where the unseen days begin)</span></h4>
@@ -1607,21 +1773,16 @@ function ReportMain({ job, q }) {
     </div>
 
     {ar && <AdjLegs a={ar} slip={adjSlip}/>}{ar && arSrc.length > 0 && <AdjStats src={arSrc} slip={adjSlip}/>}
-    <div className="card c-pad" id="opt-top">
-      <div className="c-h"><h3>Ranking</h3>{fullOwn ? <SlipSeg id="opt-slip-rank" own={own} judged={judged} at={slipAt} set={setSlipAt}/> : jt && <span className="chip" id="opt-rank-at">{jt}</span>}<span className="chip">{sm.tested.toLocaleString("en-IN")} tested · {sm.valid.toLocaleString("en-IN")} with enough trades{sm.better != null ? ` · ${sm.better.toLocaleString("en-IN")} better than now${rankOwn && jt ? ` ${jt}` : ""}` : ""}</span>
-        {okTop[0] && okTop[0].recent && <Seg id="opt-better-f" value={better ? "b" : "a"} onChange={v => setBetter(v === "b")} options={[["b", "Better than now"], ["a", "All"]]}/>}
-        <Info label="About the ranking">Ranked by {T === "score" ? "your goals (and a quarter for a steady day-to-day edge)" : TNAME[T]} on the first part of the period only. "Unseen" is the same setting on the last part, never used to
-          rank. ✓ = it also made money there with at least half its first-part Sharpe ratio. Click a row to compare it with your quant above.{fullOwn ? ` The order is always the one judged ${jt || "by the search"}; the switch changes the numbers and the tags you see.` : ""}</Info></div>
-      {better && !okV.some(r => r.beats) && <p className="muted small">None of the top settings is better than your quant now in every way. Choose All to see them.</p>}
-      <Ranking rows={okV} only={better} knobs={knobs} T={T} sel={keyOf(s.combo)} onSel={showSel} onRun={runAs} busy={busy} te={rankOwn && te ? { ...te, curves: [] } : te} tl={rankOwn ? pl.rows : rep.top_lines} mark={rep.split_day} jt={rankOwn ? jt : ""}/>
-    </div>
+    {rankCard(raw => { const some = !!pl && raw.length > 0 && (view === "req" ? fullOwn : raw.some(ownRow)), on = ownOn && some;
+      return { rows: on ? raw.filter(ownRow).map(mergeOwn) : raw, seg: some ? <SlipSeg id="opt-slip-rank" own={own} judged={judged} at={slipAt} set={setSlipAt}/> : null, at: jt,
+        te: on && te ? { ...te, curves: [] } : te, days: pool[view] && pool[view].days, tl: on ? pl.rows : rep.top_lines }; }, rankOwn && jt ? ` ${jt}` : "")}
     {ar && <AdjAlts a={ar} run={runQuant} slip={adjSlip}/>}
 
     <h3 className="sw-h">Can you trust it?</h3>
     {/* owner 2026-11-28: "remove this part, put it somewhere else" — the four answers moved here from above the profit chart */}
     <div className="card c-pad" id="opt-ins"><div className="c-h"><h3>{name} at a glance</h3>{atChip(asOwn)}
       <Info label="About these answers">The selected setting ({name}) against your quant now: is it better, how reliable, is it fading lately, and what it made on the days
-        never used to choose it. Pick another setting in the comparison above or the ranking to see its answers.</Info></div>
+        {nuf ? "at the end of the period" : "never used to choose it"}. Pick another setting in the comparison above or the ranking to see its answers.</Info></div>
       <Insights rep={vRep} s={vS} withMc={keyOf(s.combo) === keyOf(b.combo)}/></div>
     <div className="opt-trust">
       {rep.years && <YearsCard y={rep.years} name={sm.robust ? "★ Recommended" : "Best setting"}/>}
@@ -1710,7 +1871,7 @@ function prefillOf(job, q, knobs) {
     }
   });
   const o = rq || {};
-  return { id: job.id, on, rg, scope, miss, rebuilt, noFade: rq && rq.no_fade != null ? rq.no_fade : (st.no_fade != null ? !!st.no_fade : null), sbudget: ["smartauto", "genmut", "corrfind", "agent", "adjres", "steps"].includes(st.method) ? st.budget : null, allow: st.allow || null, aim: (rq && rq.focus) || st.focus ? `f:${(rq && rq.focus) || st.focus}` : (rq && rq.aim) || st.aim || "better", goals: (o.goals || st.goals || []).length ? (o.goals || st.goals) : ["smooth", "drawdown", "profit"],
+  return { id: job.id, on, rg, scope, miss, rebuilt, nuf: !!((rq && rq.no_unseen_fade) || st.no_unseen_fade), noFade: rq && rq.no_fade != null ? rq.no_fade : (st.no_fade != null ? !!st.no_fade : null), sbudget: ["smartauto", "genmut", "corrfind", "agent", "adjres", "steps"].includes(st.method) ? st.budget : null, allow: st.allow || null, aim: (rq && rq.focus) || st.focus ? `f:${(rq && rq.focus) || st.focus}` : (rq && rq.aim) || st.aim || "better", must: rq && rq.must ? rq.must : st.must || null, goals: (o.goals || st.goals || []).length ? (o.goals || st.goals) : ["smooth", "drawdown", "profit"],
     gt: o.goal_targets ? { trades: o.goal_targets.trades != null ? String(o.goal_targets.trades) : "", kelly: o.goal_targets.kelly != null ? String(o.goal_targets.kelly) : "" } : null,
     method: o.method || st.method || "auto", budget: o.budget || st.budget || 300, oos: o.oos_pct || st.oos_pct || 30, minT: o.min_trades || st.min_trades || 20,
     slip: String(o.slippage_pct != null ? o.slippage_pct : ((st.base.options || {}).slippage_pct || 0)), onlyBetter: (rq ? o.only_better : st.only_better) !== false,
@@ -1718,7 +1879,7 @@ function prefillOf(job, q, knobs) {
     tfSame: o.tf_same || st.tf_same || null, adjMode: o.adj_mode || st.adj_mode || null, adjMath: o.adj_math != null ? o.adj_math : st.adj_math != null ? st.adj_math : null, adjWhen: o.adj_when || st.adj_when || null,
     second: (o.second || st.second) ? { script: (o.second || st.second).script, sources: (o.second || st.second).sources || [(o.second || st.second).source || "spot"],
       pct: (o.second || st.second).pct != null ? (o.second || st.second).pct : 20 } : null,
-    steps: !!(o.steps || st.steps), recent: o.recent_pct || st.recent_pct || 20, corr: o.corr_refs && o.corr_refs.length ? { refs: o.corr_refs, target: o.corr_target != null ? o.corr_target : 0.3, from: o.period_from || null, to: o.period_to || null,
+    lines: o.lines || null, steps: !!(o.steps || st.steps), recent: o.recent_pct || st.recent_pct || 20, corr: o.corr_refs && o.corr_refs.length ? { refs: o.corr_refs, target: o.corr_target != null ? o.corr_target : 0.3, from: o.period_from || null, to: o.period_to || null,
       math: !!(o.allow && o.allow.math) } : null };
 }
 
@@ -1726,7 +1887,7 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
   const [q, setQ] = useState(null), [list, setList] = useState([]), [job, setJob] = useState(null), [run, setRun] = useState(null), [err, setErr] = useState("");
   // the admin's limits decide the budget chips: nothing of the setup is drawn until they are known (owner 2026-12-05: "at first only 1 L, other
   // options after a few minutes" — it drew with a 2-lakh default and never asked again when the first answer failed)
-  const [lim, setLim] = useState(null), [limErr, setLimErr] = useState(false), [onlyStar, setOnlyStar] = useState(false), [pre, setPre] = useState(null), [net, setNet] = useState(false);
+  const [lim, setLim] = useState(null), [limErr, setLimErr] = useState(false), [onlyStar, setOnlyStar] = useState(false), [pre, setPre] = useState(null), [net, setNet] = useState(false), [askStop, setAskStop] = useState(false);   // (askStop, 2026-12-27: Stop ended a long search on one click)
   // the live polling (every 1.5 s) never leaves a red error for a dropped request: a network blip is a small "reconnecting" note that goes
   // away by itself on the next answer (owner 2026-11-27: "most of the time it shows Failed to fetch")
   const soft = e => e && e.network ? setNet(true) : setErr(e.message);
@@ -1739,7 +1900,7 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
     loadList();
   }, [id]);
   const loadJob = () => jobId && api(`/api/opt/${jobId}`).then(x => { setJob(x); setNet(false); }).catch(soft);
-  useEffect(() => { setJob(null); loadJob(); }, [jobId]);
+  useEffect(() => { setJob(null); setAskStop(false); loadJob(); }, [jobId]);
   useEffect(() => { setPre(null); if (from && !jobId) api(`/api/opt/${from}`).then(setPre).catch(e => setErr(e.message)); }, [from, jobId]);
   const live = job && ["queued", "running"].includes(job.status);
   // owner 2026-12-05 ("a pause button for all the optimizations, restart from the pause"): the methods whose engine saves its place; while the
@@ -1771,12 +1932,12 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
             <td><button type="button" className={`star-b${x.starred ? " on" : ""}`} aria-label={x.starred ? `Unstar O${x.id}` : `Star O${x.id}`} title={x.starred ? "Starred — click to unstar" : "Star this optimization"} onClick={e => star(x, e)}>{x.starred ? "★" : "☆"}</button></td>
             <td><b>O{x.id}</b></td><td>{fmtDT(x.created_at)}</td><td className="opt-knobs" title={(x.knobs || []).join(" · ")}>{x.corr ? <span><b>Non-correlated finder</b> · against {x.corr.join(", ")}</span> : x.method === "premfind" ? <span><b>Premium Finder</b> · the most liquid premium</span> : x.method === "adjres" ? <span><b>Adjustment research</b> · {x.adj_mode === "optimize" ? "+ optimization" : x.adj_mode === "mutate" ? "+ mutation" : "your adjustments and the ready-made ones"}</span> : x.method === "steps" ? <span><b>Step by step</b> · tuning and new ideas in turns</span> : x.method === "genmut" ? <span><b>Genetic mutation</b> · it built the quant</span> : x.method === "smartauto" ? <span><b>Genetic optimization</b> · it chose the numbers</span> : (x.knobs || []).join(" · ")}</td><td>{x.goals && x.goals.length ? goalsText(x.goals) : TNAME[x.target]}</td><td className="num">{x.summary ? (x.summary.tested_all || x.summary.tested).toLocaleString("en-IN") : "—"}</td>
             <td className="num">{x.ms ? clockS(x.ms / 1000) : "—"}</td>
-            <td className="num">{b ? fmtT(x.target, b.is[x.target]) : "—"}</td><td>{b ? (b.holds ? <span className="up">✓ held up</span> : <span className="down">✗ did not</span>) : "—"}</td>
+            <td className="num">{b ? fmtT(x.target, b.is[x.target]) : "—"}</td><td>{b ? ((x.summary.pick_holds ?? b.holds) ? <span className="up">✓ held up</span> : <span className="down">✗ did not</span>) : "—"}</td>
             <td><StatusChip status={x.status} progress={x.progress}/></td>
             <td><button type="button" className="ghost sm" data-edit={x.id} title="Open this optimization's setup filled in — change it and run it as a new optimization" onClick={e => edit(x.id, e)}>Edit</button></td></tr>; })}
           {!shown.length && <tr><td colSpan={11} className="muted">No starred optimization yet — click ☆ on a row.</td></tr>}</tbody></table></div>
     </div>}
-    {!jobId && (!from || pre) && (lim ? <Setup key={(from || "new") + (corr ? "c" : "")} q={q} info={info} lim={lim} list={list} pre={pre} corr={corr} adj={adj} onStarted={rid => { loadList(); open(rid); }}/>
+    {!jobId && (!from || pre) && (lim ? <Setup key={(from || "new") + (corr ? "c" : "")} q={q} info={info} lim={lim} list={list} pre={pre} corr={corr} adj={adj} onStarted={(rid, waits) => { loadList(); if (!waits) open(rid); }}/>
       : <div className="card c-pad row" id="opt-lim-wait" style={{ gap: 10, alignItems: "center" }}><span className="muted">{limErr ? "Lens could not be reached for your search limits — trying again…" : "Getting your search limits…"}</span>
         {limErr && <button type="button" className="ghost sm" onClick={loadLim}>Try again</button>}</div>)}
     {!jobId && from && !pre && !err && <p className="muted">Loading O{from}'s setup…</p>}
@@ -1788,21 +1949,28 @@ export function Optimise({ id, job: jobId, from, corr, adj }) {
           Tested on the {job.origin === "server" ? "server" : "laptop"} · copied here</span>}
         {live && canPause && <button type="button" className="sm" id="opt-pause" title="Pause: it saves where it is within a few seconds and frees the computer — Resume carries on from there, with the same result as one run straight through"
           onClick={() => api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "pause" } }).then(() => { loadJob(); loadList(); }).catch(e => setErr(e.message))}>Pause</button>}
-        {live && <button type="button" className="ghost sm" onClick={() => api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "cancel" } })
-          .then(() => { loadJob(); setTimeout(loadJob, 4000); })}>Stop</button>}
+        {live && <button type="button" className="ghost sm" id="opt-stop" onClick={() => setAskStop(true)}>Stop</button>}
+        {live && askStop && <div className="modal-back" onMouseDown={e => e.target === e.currentTarget && setAskStop(false)}>
+          <div className="modal" style={{ maxWidth: 440 }} role="dialog" aria-label={`Stop O${job.id}?`} id="opt-stop-pop">
+            <div className="modal-h"><h3>Stop O{job.id}?</h3><button type="button" className="x" onClick={() => setAskStop(false)} aria-label="Close">×</button></div>
+            <div className="modal-b"><p>{canPause ? "It ends here without a result. To free the computer and carry on later, use Pause instead." : "It ends here without a result, and this type of search cannot carry on later: it would start again from the beginning."}</p></div>
+            <div className="modal-f"><button type="button" className="ghost" onClick={() => setAskStop(false)}>Keep it running</button>
+              <button type="button" className="primary sm" id="opt-stop-ok" onClick={() => { setAskStop(false); api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "cancel" } })
+                .then(() => { loadJob(); setTimeout(loadJob, 4000); }).catch(e => setErr(e.message)); }}>Stop it</button></div>
+          </div></div>}
         {pausing && <span className="muted small" id="opt-pausing">Saving its place…</span>}
         {(["failed", "cancelled"].includes(job.status) || (job.status === "paused" && !pausing)) && <button type="button" className="primary sm" id="opt-resume"
           title="Carry on from the settings already tested — they are not tested again"
-          onClick={() => api(`/api/bt/runs/${job.id}`, { method: "POST", json: { action: "resume" } }).then(() => { loadJob(); loadList(); }).catch(e => setErr(e.message))}>
+          onClick={() => startJob(`/api/bt/runs/${job.id}`, { action: "resume" }).then(() => { loadJob(); loadList(); }).catch(e => setErr(e.message))}>
           {job.resume_from ? `Resume · from ${Number(job.resume_from).toLocaleString("en-IN")} tested` : "Start again"}</button>}
         {!live && job.strategy.method !== "agent" && job.strategy.method !== "premfind" && <button type="button" className="ghost sm" id="opt-edit" title="Its setup filled in: change the numbers, ranges or goals and run it as a new optimization (this one stays as it is)"
           onClick={() => edit(job.id)}>Edit and run again</button>}</div>
       {live && <Progress job={job} model={timeModel(list, info, job.strategy.method)}/>}
-      <small className="muted">{["smartauto", "genmut", "corrfind", "agent", "adjres", "steps"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "adjres" ? `Adjustment research (${(job.strategy.adj_focus || []).map(f => ADJ_NAME[f]).join(", ")})${job.strategy.adj_mode === "optimize" ? " + Optimization" : job.strategy.adj_mode === "mutate" ? ` + Mutation${(job.strategy.allow && job.strategy.allow.math === false) || job.strategy.adj_math === false ? " (no Math)" : ""}` : ""}${job.strategy.adj_when === "after" && (job.strategy.adj_focus || []).includes("reverse") ? " · reverse trade only after your trade closes" : ""}` : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "steps" ? "Step by step" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.second ? ` · second script ${job.strategy.second.script}${job.strategy.second.kind === "index" ? ` ${(job.strategy.second.sources || ["spot"]).map(x => x === "fut" ? "futures" : "spot").join(" + ")}` : ""} (up to ${job.strategy.second.pct != null ? job.strategy.second.pct : 20}% of the conditions)` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · ranked by {job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "adjres" ? (job.strategy.adj_mode && job.strategy.adj_mode !== "ready" ? "your adjustments and the ready-made ones, then the adjustments worked on — your entry, exit and legs unchanged" : "your adjustments and the ready-made ones — your entry, exit and legs unchanged") : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
+      <small className="muted">{["smartauto", "genmut", "corrfind", "agent", "adjres", "steps"].includes(job.strategy.method) ? `${job.strategy.method === "agent" ? "LENS Agent (deep research)" : job.strategy.method === "adjres" ? `Adjustment research (${(job.strategy.adj_focus || []).map(f => ADJ_NAME[f]).join(", ")})${job.strategy.adj_mode === "optimize" ? " + Optimization" : job.strategy.adj_mode === "mutate" ? ` + Mutation${(job.strategy.allow && job.strategy.allow.math === false) || job.strategy.adj_math === false ? " (no Math)" : ""}` : ""}${job.strategy.adj_when === "after" && (job.strategy.adj_focus || []).includes("reverse") ? " · reverse trade only after your trade closes" : ""}` : job.strategy.method === "corrfind" ? "Non-correlated finder" : job.strategy.method === "steps" ? "Step by step" : job.strategy.method === "genmut" ? "Genetic mutation" : "Genetic optimization"} · up to ${Number(job.strategy.budget).toLocaleString("en-IN")} settings${job.strategy.method === "genmut" && job.strategy.allow && job.strategy.allow.math === false ? " · indicators only, no Math" : job.strategy.method === "genmut" && job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.math_side) ? ` · Math only in the ${job.strategy.allow.math_side === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.allow && ["entry", "exit"].includes(job.strategy.allow.focus) ? ` · changes only the ${job.strategy.allow.focus === "entry" ? "Entry" : "Exit"}` : ""}${job.strategy.second ? ` · second script ${job.strategy.second.script}${job.strategy.second.kind === "index" ? ` ${(job.strategy.second.sources || ["spot"]).map(x => x === "fut" ? "futures" : "spot").join(" + ")}` : ""} (up to ${job.strategy.second.pct != null ? job.strategy.second.pct : 20}% of the conditions)` : ""}` : job.strategy.knobs.map(k => k.label).join(" · ")} · {job.strategy.focus && job.strategy.must ? "aim: " : "ranked by "}{job.strategy.focus && job.strategy.must ? aimText(job.strategy.focus, job.strategy.must) : job.strategy.goals && job.strategy.goals.length ? goalsText(job.strategy.goals) : TNAME[job.strategy.target]}{job.strategy.base && job.strategy.base.options && job.strategy.base.options.slippage_pct ? ` · slippage ${job.strategy.base.options.slippage_pct}%` : ""} · {job.strategy.method === "grid" ? "every combination" : job.strategy.method === "adjres" ? (job.strategy.adj_mode && job.strategy.adj_mode !== "ready" ? "your adjustments and the ready-made ones, then the adjustments worked on — your entry, exit and legs unchanged" : "your adjustments and the ready-made ones — your entry, exit and legs unchanged") : job.strategy.method === "smartauto" ? "it chooses the numbers" : job.strategy.method === "genmut" ? "it builds the quant" : "sampled search"}
         {job.message && !live ? ` · ${job.message}` : ""}</small>
       {job.status === "failed" && <div className="err-box">{job.message}</div>}
     </div>}
     {job && job.status === "done" && job.result && <Report job={job} q={q}/>}
   </div>);
 }
-const clockS = v => v >= 3600 ? `${Math.floor(v / 3600)} h ${Math.round(v % 3600 / 60)} min` : v >= 60 ? `${Math.floor(v / 60)} min ${Math.round(v % 60)} s` : `${Math.round(v)} s`;
+export const clockS = v => v >= 3600 ? `${Math.floor(v / 3600)} h ${Math.round(v % 3600 / 60)} min` : v >= 60 ? `${Math.floor(v / 60)} min ${Math.round(v % 60)} s` : `${Math.round(v)} s`;

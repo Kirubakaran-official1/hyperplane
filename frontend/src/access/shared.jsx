@@ -27,7 +27,7 @@ export const LENS_WORDS = { one: "person", One: "Person", many: "people", Many: 
   app: "page", apps: "pages", App: "Page", stop: "take them out of lens/.env to stop all access",
   statuses: [["approved", "Active"], ["off", "Removed"]], STATUS: { approved: ["active", "var(--long)"], off: ["removed", "var(--t3)"] }, store: "ln_access_tab",
   sub: "Who can use what in the Lens app. People sign in from lens/.env (the role on their line is only their starting role); here they get roles, roles hold permissions — one per Lens page, plus actions — and a permission can be given straight to one person (with a reason and an end date). Nothing is saved until you review it.",
-  ownerTip: "People who can sign in the market data (Fyers / Dhan) or get the system notices" };
+  ownerTip: "People who can sign in the market data (Fyers / Dhan / Upstox) or get the system notices" };
 export const AxWords = React.createContext(HP_WORDS);
 export const useW = () => React.useContext(AxWords);
 

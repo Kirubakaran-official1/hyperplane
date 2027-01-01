@@ -176,14 +176,6 @@ impl Prices {
     fn le(&self, i: usize, x: f64) -> bool {
         if self.f32mode { (self.v[i] as f32) <= (x as f32) } else { self.v[i] <= x }
     }
-    #[inline]
-    fn gt(&self, i: usize, x: f64) -> bool {
-        if self.f32mode { (self.v[i] as f32) > (x as f32) } else { self.v[i] > x }
-    }
-    #[inline]
-    fn lt(&self, i: usize, x: f64) -> bool {
-        if self.f32mode { (self.v[i] as f32) < (x as f32) } else { self.v[i] < x }
-    }
     /// abs(p − X) in the prices' own type
     #[inline]
     fn dist(&self, i: usize, x: f64) -> f64 {
@@ -191,75 +183,35 @@ impl Prices {
     }
 }
 
-/// sim.by_premium: walk out from the ATM, stop where the premium crosses ₹X — the crossing nearest the ATM wins
-fn by_premium(pr: &Prices, atm: usize, ci: usize, x: f64, side: u8) -> Option<usize> {
+/// sim.by_premium: from the cheap end, the first strike costing ₹X or more; "below" = the one before it, "nearest" = the closer of the two
+fn by_premium(pr: &Prices, ci: usize, x: f64, side: u8) -> Option<usize> {
     let s = pr.v.len();
-    let order: Vec<usize> = if ci == 0 { (0..s).collect() } else { (0..s).rev().collect() };
-    let order: Vec<usize> = order.into_iter().filter(|&k| !pr.v[k].is_nan()).collect();
-    if order.is_empty() {
-        return None;
-    }
-    let p = |i: usize| order[i];
-    // a = argmin |order − atm| (the first smallest)
-    let mut a = 0usize;
-    let mut best = i64::MAX;
-    for (i, &o) in order.iter().enumerate() {
-        let dlt = (o as i64 - atm as i64).abs();
-        if dlt < best {
-            best = dlt;
-            a = i;
-        }
-    }
-    let step: i64 = if pr.ge(p(a), x) { 1 } else { -1 };
-    let mut walked = vec![a];
-    let mut j = a as i64;
-    while j + step >= 0 && ((j + step) as usize) < order.len() && (if step == 1 { pr.gt(p(j as usize), x) } else { pr.lt(p(j as usize), x) }) {
-        j += step;
-        walked.push(j as usize);
-    }
-    let dabs = |i: usize| (i as i64 - a as i64).abs();
-    // hi = min(above, key=(p, |i − a|)); lo = max(below, key=(p, −|i − a|)) — the first one wins ties
-    let mut hi: Option<usize> = None;
     let mut lo: Option<usize> = None;
-    for &i in &walked {
-        if pr.ge(p(i), x) {
-            hi = match hi {
-                None => Some(i),
-                Some(h) => {
-                    let (pi, ph) = (pr.v[p(i)], pr.v[p(h)]);
-                    if pi < ph || (pi == ph && dabs(i) < dabs(h)) { Some(i) } else { Some(h) }
-                }
-            };
+    let mut hi: Option<usize> = None;
+    for i in 0..s {
+        let k = if ci == 0 { s - 1 - i } else { i }; // the premium rises along the way
+        if pr.v[k].is_nan() {
+            continue;
         }
-        if pr.le(p(i), x) {
-            lo = match lo {
-                None => Some(i),
-                Some(l) => {
-                    let (pi, pl) = (pr.v[p(i)], pr.v[p(l)]);
-                    if pi > pl || (pi == pl && -dabs(i) > -dabs(l)) { Some(i) } else { Some(l) }
-                }
-            };
+        if pr.ge(k, x) {
+            hi = Some(k);
+            break;
+        }
+        lo = Some(k);
+    }
+    if let Some(h) = hi {
+        if pr.le(h, x) {
+            return hi; // exactly ₹X
         }
     }
-    let k = match side {
+    match side {
         2 => hi,
         1 => lo,
-        _ => {
-            // min([lo, hi], key=(|p − X|, |i − a|)), lo first
-            let mut out: Option<usize> = None;
-            for c in [lo, hi].into_iter().flatten() {
-                out = match out {
-                    None => Some(c),
-                    Some(o) => {
-                        let (dc, d0) = (pr.dist(p(c), x), pr.dist(p(o), x));
-                        if dc < d0 || (dc == d0 && dabs(c) < dabs(o)) { Some(c) } else { Some(o) }
-                    }
-                };
-            }
-            out
-        }
-    };
-    k.map(|k| order[k])
+        _ => match (lo, hi) {
+            (Some(l), Some(h)) => Some(if pr.dist(h, x) < pr.dist(l, x) { h } else { l }),
+            (l, h) => l.or(h),
+        },
+    }
 }
 
 /// optind.pick: ATM / ITM n / OTM n by the index level (rounded to the strike step), or the premium
@@ -275,21 +227,11 @@ fn pick_strike(strikes: &[f64], pr: &Prices, spot: f32, ps: &PickSpec, step0: f6
         1.0
     };
     let at = ((spot / step as f32).round_ties_even() as f64) * step; // round(np.float32 / step) · step
-    let spot64 = spot as f64;
-    let mut near = 0usize;
-    let mut bd = f64::INFINITY;
-    for (i, &k) in strikes.iter().enumerate() {
-        let dlt = (k - spot64).abs();
-        if dlt < bd {
-            bd = dlt;
-            near = i;
-        }
-    }
     if ps.by == 3 {
         if pr.v.iter().all(|v| v.is_nan()) {
             return None;
         }
-        return by_premium(pr, near, ps.ci, ps.premium, ps.side);
+        return by_premium(pr, ps.ci, ps.premium, ps.side);
     }
     let lower = (ps.by == 1) == (ps.ci == 0); // CE ITM and PE OTM are the lower strikes
     let want = if ps.by == 0 { at } else if lower { at - ps.n * step } else { at + ps.n * step };
@@ -299,8 +241,13 @@ fn pick_strike(strikes: &[f64], pr: &Prices, spot: f32, ps: &PickSpec, step0: f6
 
 /// Run.pick_contract — `same`: a re-entry at cost takes that contract (its minutes today); `exps_monthly` etc. come from the descriptor
 #[allow(clippy::too_many_arguments)]
-pub fn pick_contract(mks: &[Mkt], ps: &PickSpec, di: usize, t: usize, em: usize, same: Option<(Ser, Contract)>, at_open: bool, at_signal: bool)
+pub fn pick_contract(mks: &[Mkt], ps: &PickSpec, di: usize, t: usize, em: usize, same: Option<(Ser, Contract)>, at: u8, at_signal: bool)
                      -> Result<Picked, Skip> {
+    // at: 0 the prices at the signal's close · 1 the minute's first price · 2 + j the prices at step j inside minute em (its open, high or
+    // low along the index — a PE's low comes first: sim.FIELD)
+    let at_open = at >= 1;
+    let step = if at >= 2 { at as usize - 2 } else { 0 };
+    let px = if !ps.fut && ps.ci == 1 { [0, 2, 1][step] } else { step };
     let mk = &mks[ps.script];
     let dd = mk.day_of(di).ok_or(Skip::NoDay)?;
     let (ser, con, carry) = if let Some((s, c)) = same {
@@ -339,7 +286,7 @@ pub fn pick_contract(mks: &[Mkt], ps: &PickSpec, di: usize, t: usize, em: usize,
             unsafe { lc_ltp_rows(base.add(3 * ch.st[3]), ch.s, ch.st[0], ch.st[2], em, v.as_mut_ptr()) };
             if at_open && em < mk.nm {
                 for (k, x) in v.iter_mut().enumerate() {
-                    let o = unsafe { *base.add(k * ch.st[0] + em * ch.st[2]) };
+                    let o = unsafe { *base.add(k * ch.st[0] + em * ch.st[2] + px * ch.st[3]) };
                     if !o.is_nan() {
                         *x = o as f64;
                     }
@@ -357,7 +304,13 @@ pub fn pick_contract(mks: &[Mkt], ps: &PickSpec, di: usize, t: usize, em: usize,
             unsafe { lc_with_carry(v.as_ptr(), yd.as_ptr(), ch.s, ci as i32, (ps.by != 3 || t <= 1) as i32, o.as_mut_ptr()) };
             v = o;
         }
-        let spot = mk.spot_close(dd, t);
+        let mut spot = mk.spot_close(dd, t);
+        if at >= 2 {
+            let s = unsafe { *mk.spot.add((dd * mk.nm + em) * 5 + step) };
+            if !s.is_nan() {
+                spot = s;
+            }
+        }
         if spot.is_nan() {
             return Err(Skip::NoIndex);
         }
@@ -379,7 +332,7 @@ pub fn pick_contract(mks: &[Mkt], ps: &PickSpec, di: usize, t: usize, em: usize,
     };
     let mut raw = if at_signal { ltp(&ser, em as i64 - 1) } else { ser.at(em, 0) as f64 };
     if at_open && at_signal && em < mk.nm {
-        let o = ser.at(em, 0);
+        let o = ser.at(em, px);
         if !o.is_nan() {
             raw = o as f64;
         }
